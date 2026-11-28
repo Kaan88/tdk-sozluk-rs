@@ -46,7 +46,7 @@ fn main() {
     }
     if let Some(w) = arg("--word") {
         app.open_word(&w, true);
-        app.search_focus = false;
+        app.set_focus(None);
     }
     if let Some(t) = arg("--check") {
         // A literal `\n` on the command line is a line break.
@@ -62,7 +62,7 @@ fn main() {
             _ => app::Tab::Lookup,
         };
         app.set_tab(tab);
-        app.search_focus = false;
+        app.set_focus(None);
     }
     app.demo_switch = args.iter().any(|a| a == "--demo-switch");
     if let Some(q) = arg("--search") {

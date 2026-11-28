@@ -9,6 +9,7 @@ use mdshared_app::backdrop::Backdrop;
 
 use crate::lang::Lang;
 use crate::theme::Mode;
+use crate::turkish::{is_word_char, lower};
 
 pub const APP: &str = "sozluk";
 
@@ -78,6 +79,13 @@ impl Default for Prefs {
 }
 
 const SEP: char = '\u{1f}';
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum NameError {
+    NotAWord,
+    Duplicate,
+    Missing,
+}
 
 fn list(v: &str) -> Vec<String> {
     unescape(v)
@@ -192,6 +200,48 @@ impl Prefs {
         self.backdrop.key()
     }
 
+    /// Add or rename a single token, using the same casing rules as the checker.
+    pub fn set_ignored_name(&mut self, old: Option<&str>, name: &str) -> Result<bool, NameError> {
+        let name = name.trim();
+        if name.is_empty() || !name.chars().all(is_word_char) {
+            return Err(NameError::NotAWord);
+        }
+        let edit = match old {
+            Some(old) => Some(
+                self.ignore
+                    .iter()
+                    .position(|n| n == old)
+                    .ok_or(NameError::Missing)?,
+            ),
+            None => None,
+        };
+        if old == Some(name) {
+            return Ok(false);
+        }
+        let key = lower(name);
+        if self
+            .ignore
+            .iter()
+            .enumerate()
+            .any(|(i, saved)| Some(i) != edit && lower(saved) == key)
+        {
+            return Err(NameError::Duplicate);
+        }
+        if let Some(i) = edit {
+            self.ignore[i] = name.to_string();
+        } else {
+            self.ignore.push(name.to_string());
+        }
+        Ok(true)
+    }
+
+    pub fn remove_ignored_name(&mut self, name: &str) -> bool {
+        let old_len = self.ignore.len();
+        let key = lower(name);
+        self.ignore.retain(|n| lower(n) != key);
+        self.ignore.len() != old_len
+    }
+
     /// Puts `w` at the front of the history (kept to 50).
     pub fn visited(&mut self, w: &str) {
         self.history.retain(|h| h != w);
@@ -240,5 +290,27 @@ mod tests {
         p.tray_min = true;
         let back = Prefs::parse(&p.render());
         assert!(!back.tray_close && back.tray_min);
+    }
+
+    #[test]
+    fn ignored_names_are_validated_and_saved() {
+        let mut p = Prefs::default();
+        assert_eq!(p.set_ignored_name(None, " İpek "), Ok(true));
+        assert_eq!(p.set_ignored_name(None, "ipek"), Err(NameError::Duplicate));
+        for invalid in [" ", "İpek Su", "İpek'in"] {
+            assert_eq!(p.set_ignored_name(None, invalid), Err(NameError::NotAWord));
+        }
+        assert_eq!(p.set_ignored_name(Some("İpek"), "İpek"), Ok(false));
+        assert_eq!(p.set_ignored_name(Some("İpek"), "İPEK"), Ok(true));
+        assert_eq!(p.set_ignored_name(None, "Işıl"), Ok(true));
+        assert_eq!(
+            p.set_ignored_name(Some("İPEK"), "ışıl"),
+            Err(NameError::Duplicate)
+        );
+        assert_eq!(p.set_ignored_name(Some("İPEK"), "Ekin"), Ok(true));
+        let mut back = Prefs::parse(&p.render());
+        assert_eq!(back.ignore, ["Ekin", "Işıl"]);
+        assert!(back.remove_ignored_name("ışıl"));
+        assert_eq!(Prefs::parse(&back.render()).ignore, ["Ekin"]);
     }
 }

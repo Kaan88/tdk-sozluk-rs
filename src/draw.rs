@@ -4,7 +4,7 @@
 
 use crate::lang::{en, tl};
 use crate::tf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use mdshared_ui::anim::{Animator, fluent};
 use mdshared_ui::chrome::{self, WinButton};
@@ -13,9 +13,9 @@ use mdshared_ui::glyph;
 use mdshared_ui::host::Cx;
 use mdshared_ui::keys::label;
 use mdshared_ui::overlay::Bubble;
-use mdshared_ui::textfield::FieldColors;
+use mdshared_ui::textfield::{FieldColors, TextField};
 
-use crate::app::{Hit, Msg, Sozluk, Tab};
+use crate::app::{Field, Hit, Msg, Sozluk, Tab};
 use crate::check::Kind;
 use crate::dict::{Entry, Lookup};
 use crate::download::Event;
@@ -46,6 +46,7 @@ struct Pg<'a> {
     c: Colors,
     anim: &'a mut Animator,
     hits: Vec<(Rect, Hit)>,
+    dx: f32,
     dy: f32,
     clip: Rect,
     hover: Option<Hit>,
@@ -53,8 +54,12 @@ struct Pg<'a> {
 }
 
 impl Pg<'_> {
+    fn screen_rect(&self, r: Rect) -> Rect {
+        Rect::new(r.x + self.dx, r.y + self.dy, r.w, r.h)
+    }
+
     fn hit(&mut self, r: Rect, h: Hit) {
-        let r = meet(Rect::new(r.x, r.y + self.dy, r.w, r.h), self.clip);
+        let r = meet(self.screen_rect(r), self.clip);
         if r.w > 0.0 && r.h > 0.0 {
             self.hits.push((r, h));
         }
@@ -193,6 +198,7 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
         c,
         anim,
         hits: Vec::new(),
+        dx: 0.0,
         dy: 0.0,
         clip: win,
         hover: s.hover.clone(),
@@ -322,7 +328,8 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
         ww - 86.0
     };
     let field = Rect::new(76.0, bar.y + 8.0, field_w, 34.0);
-    let ft = w::hover_t(g.anim, "search-focus", s.search_focus && focused);
+    let search_focus = s.focus == Some(Field::Search) && focused;
+    let ft = w::hover_t(g.anim, "search-focus", search_focus);
     p.frame(field, RADIUS, pal.field, pal.line);
     let under = Rect::new(field.x + 1.0, field.bottom() - 2.0, field.w - 2.0, 2.0);
     // The accent line grows from the middle as the field takes the keyboard.
@@ -338,8 +345,7 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
         field.w - 32.0 - 34.0,
         field.h - 8.0,
     );
-    s.search_x = inner.x;
-    s.search_area = Rect::new(inner.x, inner.y + g.dy, inner.w, inner.h);
+    s.search_area = g.screen_rect(inner);
     let colors = FieldColors {
         text: pal.text,
         placeholder: pal.muted,
@@ -356,9 +362,8 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
         14.0,
         &colors,
         &tf!("TDK'de ara  ({})", "Search TDK  ({})", label("Ctrl+K")),
-        s.search_focus && focused,
+        search_focus,
     );
-    s.search_stops = p.caret_stops(Face::Ui, 14.0, &s.search.display());
     g.hit(
         Rect::new(field.x, field.y, field.w - 32.0, field.h),
         Hit::Search,
@@ -420,13 +425,14 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
         (22.0 * (1.0 - t) * s.page_dir, 0.0)
     };
     let origin = p.offset(dx, rise - scroll);
-    g.dy = -scroll;
+    g.dx = dx;
+    g.dy = rise - scroll;
     g.clip = page;
     let content_h = match s.tab {
         Tab::Lookup => draw_lookup(s, &mut g, p, page, full),
         Tab::Check => draw_check(s, &mut g, p, page),
         Tab::Pinned => draw_pinned(s, &mut g, p, page),
-        Tab::Database => draw_database(s, &mut g, p, page),
+        Tab::Database => draw_database(s, &mut g, p, page, focused),
     };
     p.restore_offset(origin);
     if t < 1.0 {
@@ -452,6 +458,7 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
         p.rbox_a(Rect::new(ww - 6.0, ty, 3.0, th), 1.5, pal.thumb, 0.7);
     }
     p.restore(clip);
+    g.dx = 0.0;
     g.dy = 0.0;
     g.clip = win;
     // Clicks on the empty page take the keyboard from the fields.
@@ -1536,7 +1543,8 @@ fn draw_check(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) -> f3
     let paste_w = 80.0;
     let field = Rect::new(x, y, wid - paste_w - 8.0, 34.0);
     p.frame(field, RADIUS, pal.field, pal.line);
-    let ft = w::hover_t(g.anim, "check-focus", s.check_focus);
+    let check_focus = s.focus == Some(Field::Check);
+    let ft = w::hover_t(g.anim, "check-focus", check_focus);
     let grow = (field.w - 2.0) * ft;
     p.fill(
         Rect::new(
@@ -1548,8 +1556,7 @@ fn draw_check(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) -> f3
         pal.accent,
     );
     let inner = Rect::new(field.x + 10.0, field.y + 4.0, field.w - 40.0, field.h - 8.0);
-    s.check_x = inner.x;
-    s.check_area = Rect::new(inner.x, inner.y + g.dy, inner.w, inner.h);
+    s.check_area = g.screen_rect(inner);
     let colors = FieldColors {
         text: pal.text,
         placeholder: pal.muted,
@@ -1569,9 +1576,8 @@ fn draw_check(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) -> f3
             "Bir satır yazın, yapıştırın ya da .srt bırakın",
             "Type a line, paste, or drop an .srt",
         ),
-        s.check_focus,
+        check_focus,
     );
-    s.check_stops = p.caret_stops(Face::Ui, 14.0, &s.check_field.display());
     g.hit(
         Rect::new(field.x, field.y, field.w - 30.0, field.h),
         Hit::CheckField,
@@ -2054,7 +2060,13 @@ fn draw_pinned(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) -> f
 
 // ---- Database ---------------------------------------------------------------------------------
 
-fn draw_database(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) -> f32 {
+fn draw_database(
+    s: &mut Sozluk,
+    g: &mut Pg<'_>,
+    p: &mut Painter,
+    page: Rect,
+    focused: bool,
+) -> f32 {
     let pal = g.c.pal;
     let x = page.x + 12.0;
     let wid = (page.w - 24.0).min(640.0);
@@ -2180,6 +2192,8 @@ fn draw_database(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) ->
         card.w - 28.0,
     );
     y += card.h + 12.0;
+
+    y += draw_saved_names(s, g, p, x, y, wid, focused) + 12.0;
 
     if let Some(until) = s.live_blocked_until
         && until > Instant::now()
@@ -2559,11 +2573,155 @@ fn draw_database(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) ->
     y + 12.0 - page.y
 }
 
+fn draw_saved_names(
+    s: &mut Sozluk,
+    g: &mut Pg<'_>,
+    p: &mut Painter,
+    x: f32,
+    y: f32,
+    width: f32,
+    focused: bool,
+) -> f32 {
+    let pal = g.c.pal;
+    let card = Rect::new(
+        x,
+        y,
+        width,
+        92.0 + 38.0 * s.prefs.ignore.len().max(1) as f32,
+    );
+    w::card(p, &g.c, card);
+    let x = x + 14.0;
+    let width = width - 28.0;
+    p.text(
+        Face::Semibold,
+        13.5,
+        x,
+        y + 20.0,
+        tl("Özel adlar", "Proper names"),
+        pal.text,
+        width,
+    );
+    p.text(
+        Face::Ui,
+        12.0,
+        x,
+        y + 40.0,
+        tl(
+            "Denetle bu sözcükleri özel ad olarak kabul eder.",
+            "Check treats these words as proper names.",
+        ),
+        pal.muted,
+        width,
+    );
+    let add = Rect::new(x, y + 52.0, width, 32.0);
+    let editing = s.name_editing.as_deref();
+    let name_focus = focused && s.focus == Some(Field::Name);
+    if editing.is_none() {
+        s.name_area = draw_name_editor(&mut s.name_field, s.blink, g, p, add, false, name_focus);
+    }
+    if s.prefs.ignore.is_empty() {
+        p.text(
+            Face::Ui,
+            12.0,
+            x,
+            y + 108.0,
+            tl("Kayıtlı özel ad yok.", "No saved names."),
+            pal.muted,
+            width,
+        );
+    }
+    for (i, name) in s.prefs.ignore.iter().enumerate() {
+        let row = Rect::new(x, y + 90.0 + 38.0 * i as f32, width, 32.0);
+        if Some(name.as_str()) == editing {
+            s.name_area = draw_name_editor(&mut s.name_field, s.blink, g, p, row, true, name_focus);
+            continue;
+        }
+        let delete = tl("Sil", "Delete");
+        let edit = tl("Düzenle", "Edit");
+        let dw = w::text_button_w(p, delete);
+        let ew = w::text_button_w(p, edit);
+        let dr = Rect::new(row.right() - dw, row.y, dw, row.h);
+        let er = Rect::new(dr.x - ew - 6.0, row.y, ew, row.h);
+        p.text(Face::Ui, 13.0, x, row.cy(), name, pal.text, er.x - x - 8.0);
+        g.btn(p, er, edit, Hit::EditName(name.clone()), false);
+        g.btn(p, dr, delete, Hit::DeleteName(name.clone()), false);
+    }
+    card.h
+}
+
+fn draw_name_editor(
+    field: &mut TextField,
+    blink: Option<Duration>,
+    g: &mut Pg<'_>,
+    p: &mut Painter,
+    row: Rect,
+    editing: bool,
+    focused: bool,
+) -> Rect {
+    let pal = g.c.pal;
+    let mut right = row.right();
+    if editing {
+        let cancel = tl("Vazgeç", "Cancel");
+        let cw = w::text_button_w(p, cancel);
+        right -= cw;
+        g.btn(
+            p,
+            Rect::new(right, row.y, cw, row.h),
+            cancel,
+            Hit::CancelName,
+            false,
+        );
+        right -= 6.0;
+    }
+    let save = if editing {
+        tl("Kaydet", "Save")
+    } else {
+        tl("Ekle", "Add")
+    };
+    let sw = w::text_button_w(p, save);
+    right -= sw;
+    g.btn(
+        p,
+        Rect::new(right, row.y, sw, row.h),
+        save,
+        Hit::SaveName,
+        true,
+    );
+    let outer = Rect::new(row.x, row.y, right - row.x - 6.0, row.h);
+    p.frame(
+        outer,
+        RADIUS,
+        pal.field,
+        if focused { pal.accent } else { pal.line },
+    );
+    let inner = Rect::new(outer.x + 8.0, outer.y + 4.0, outer.w - 16.0, outer.h - 8.0);
+    field.draw_blinking(
+        p,
+        g.anim,
+        "proper-name",
+        blink,
+        inner,
+        Face::Ui,
+        14.0,
+        &FieldColors {
+            text: pal.text,
+            placeholder: pal.muted,
+            selection: pal.selection,
+            caret: pal.text,
+        },
+        tl("Bir özel ad yazın", "Type a proper name"),
+        focused,
+    );
+    g.hit(outer, Hit::NameField);
+    g.screen_rect(inner)
+}
+
 /// The note beside a spelling fix, in the interface language.
 fn why_text(why: &str) -> &'static str {
     match why {
         "written apart" => tl("ayrı yazılır", "written apart"),
         "TDK spelling of the stem" => tl("kökün TDK yazımı", "TDK spelling of the stem"),
+        "colloquial" => tl("konuşma dili", "colloquial"),
         _ => tl("TDK yazımı", "TDK spelling"),
     }
 }

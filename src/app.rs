@@ -22,7 +22,7 @@ use crate::check::{self, Kind, Token};
 use crate::dict::{Index, Lookup, Store, fetch_live};
 use crate::download;
 use crate::history::{self, History, Note, OldSpelling, Removed, Replaced};
-use crate::prefs::Prefs;
+use crate::prefs::{NameError, Prefs};
 use crate::theme::{Colors, Mode};
 use mdshared_app::backdrop::Backdrop;
 
@@ -86,6 +86,11 @@ pub enum Hit {
     Keep(String),
     /// Take a word as a name from now on.
     Ignore(String),
+    NameField,
+    SaveName,
+    EditName(String),
+    DeleteName(String),
+    CancelName,
     DbLive,
     DbFolder,
     DbRefresh,
@@ -132,8 +137,7 @@ pub struct Sozluk {
     pub page_dir: f32,
 
     pub search: TextField,
-    pub search_focus: bool,
-    pub search_stops: Vec<f32>,
+    pub focus: Option<Field>,
     pub results: Vec<String>,
     pub sel: usize,
     /// The query the results are for; the list shows while it differs from the open word.
@@ -160,11 +164,12 @@ pub struct Sozluk {
     pub live_blocked_until: Option<Instant>,
 
     pub check_field: TextField,
-    pub check_focus: bool,
-    pub check_stops: Vec<f32>,
     pub check_text: String,
     pub check_tokens: Vec<Token>,
     pub last_clip: Option<String>,
+
+    pub name_field: TextField,
+    pub name_editing: Option<String>,
 
     pub hits: Vec<(Rect, Hit)>,
     pub hover: Option<Hit>,
@@ -176,15 +181,12 @@ pub struct Sozluk {
     pub view_h: f32,
 
     pub toast: Option<Toast>,
-    /// Where the fields' text starts, from the last frame.
-    pub search_x: f32,
-    pub check_x: f32,
     /// The fields' text rectangles in window coordinates, from the last frame.
     pub search_area: Rect,
     pub check_area: Rect,
+    pub name_area: Rect,
     /// Mouse selection (drag, double and triple click, edge scroll) for each field.
-    pub search_ptr: Pointer,
-    pub check_ptr: Pointer,
+    field_pointers: [Pointer; Field::ALL.len()],
     /// Measures text for the pointers.
     pub gfx: Gfx,
     /// A field's right-click menu, and which field it is for.
@@ -211,11 +213,25 @@ pub struct Sozluk {
 
 pub use mdshared_ui::gfx::Rect;
 
-/// The two text fields.
+/// The window's text fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     Search,
     Check,
+    Name,
+}
+
+impl Field {
+    const ALL: [Self; 3] = [Self::Search, Self::Check, Self::Name];
+
+    fn from_hit(hit: &Hit) -> Option<Self> {
+        match hit {
+            Hit::Search => Some(Self::Search),
+            Hit::CheckField => Some(Self::Check),
+            Hit::NameField => Some(Self::Name),
+            _ => None,
+        }
+    }
 }
 
 const FIELD_SCROLL: &str = "field-scroll";
@@ -293,8 +309,7 @@ impl Sozluk {
             page_epoch: 0,
             page_dir: 0.0,
             search: TextField::new(),
-            search_focus: true,
-            search_stops: Vec::new(),
+            focus: Some(Field::Search),
             results: Vec::new(),
             sel: 0,
             results_for: String::new(),
@@ -313,11 +328,11 @@ impl Sozluk {
             live_error: None,
             live_blocked_until: None,
             check_field: TextField::new(),
-            check_focus: false,
-            check_stops: Vec::new(),
             check_text: String::new(),
             check_tokens: Vec::new(),
             last_clip: None,
+            name_field: TextField::new(),
+            name_editing: None,
             hits: Vec::new(),
             hover: None,
             pressed: None,
@@ -326,12 +341,10 @@ impl Sozluk {
             content_h: 0.0,
             view_h: 0.0,
             toast: None,
-            search_x: 0.0,
-            check_x: 0.0,
             search_area: Rect::new(0.0, 0.0, 0.0, 0.0),
             check_area: Rect::new(0.0, 0.0, 0.0, 0.0),
-            search_ptr: Pointer::system(1.0),
-            check_ptr: Pointer::system(1.0),
+            name_area: Rect::new(0.0, 0.0, 0.0, 0.0),
+            field_pointers: std::array::from_fn(|_| Pointer::system(1.0)),
             gfx: Gfx::new(),
             popup: None,
             kept: HashSet::new(),
@@ -371,9 +384,9 @@ impl Sozluk {
             };
             self.tab = t;
             self.page_epoch += 1;
-            // Keys typed on another tab are not the check field's.
-            if t != Tab::Check {
-                self.check_focus = false;
+            // Only the search field is visible on every tab.
+            if self.focus != Some(Field::Search) {
+                self.set_focus(None);
             }
             if t == Tab::Database {
                 self.refresh_counts();
@@ -652,7 +665,62 @@ impl Sozluk {
 
     pub fn set_check_text(&mut self, text: &str) {
         self.check_text = text.replace("\r\n", "\n");
+        self.recheck();
+    }
+
+    fn recheck(&mut self) {
         self.check_tokens = check::check(&self.ix, &self.check_text, &self.prefs.ignore);
+    }
+
+    fn ignored_names_changed(&mut self) {
+        self.prefs.save();
+        self.recheck();
+    }
+
+    fn clear_name_editor(&mut self) {
+        self.name_editing = None;
+        self.name_field.clear();
+        if self.focus == Some(Field::Name) {
+            self.set_focus(None);
+        }
+    }
+
+    fn save_name(&mut self, cx: &mut Cx<'_, Msg>) {
+        let adding = self.name_editing.is_none();
+        match self
+            .prefs
+            .set_ignored_name(self.name_editing.as_deref(), self.name_field.text())
+        {
+            Ok(changed) => {
+                if changed {
+                    if let Some(old) = &self.name_editing {
+                        self.kept.remove(&crate::turkish::lower(old));
+                    }
+                    self.ignored_names_changed();
+                }
+                self.clear_name_editor();
+                if adding {
+                    self.set_focus(Some(Field::Name));
+                }
+            }
+            Err(err) => {
+                self.set_focus(Some(Field::Name));
+                let message = match err {
+                    NameError::NotAWord => tl("Tek bir sözcük girin.", "Enter a single word."),
+                    NameError::Duplicate => {
+                        tl("Bu ad zaten kayıtlı.", "This name is already saved.")
+                    }
+                    NameError::Missing => {
+                        self.clear_name_editor();
+                        tl(
+                            "Bu ad artık kayıtlı değil.",
+                            "This name is no longer saved.",
+                        )
+                    }
+                };
+                self.toast(cx, message);
+            }
+        }
     }
 
     pub fn findings(&self) -> Vec<usize> {
@@ -770,6 +838,7 @@ impl Sozluk {
             area: match f {
                 Field::Search => self.search_area,
                 Field::Check => self.check_area,
+                Field::Name => self.name_area,
             },
             face: Face::Ui,
             size: 14.0,
@@ -777,9 +846,42 @@ impl Sozluk {
         }
     }
 
+    fn field_mut(&mut self, f: Field) -> &mut TextField {
+        match f {
+            Field::Search => &mut self.search,
+            Field::Check => &mut self.check_field,
+            Field::Name => &mut self.name_field,
+        }
+    }
+
+    fn field_io(&mut self, f: Field) -> (&mut TextField, &mut Pointer, &mut Gfx) {
+        let field = match f {
+            Field::Search => &mut self.search,
+            Field::Check => &mut self.check_field,
+            Field::Name => &mut self.name_field,
+        };
+        (field, &mut self.field_pointers[f as usize], &mut self.gfx)
+    }
+
+    fn move_field_pointers(&mut self, cx: &mut Cx<'_, Msg>, x: f32, y: f32) {
+        let (now, scale) = (cx.now(), cx.scale());
+        for f in Field::ALL {
+            let hit = self.field_hit(f, scale);
+            let (field, ptr, gfx) = self.field_io(f);
+            if ptr.pointer_move(field, gfx, hit, (x, y), now) {
+                cx.request_redraw_all();
+            }
+        }
+    }
+
     /// Keeps the drag's edge scroll going while the pointer rests past a field's end.
     fn arm_field_scroll(&self, cx: &mut Cx<'_, Msg>) {
-        match self.search_ptr.deadline().or(self.check_ptr.deadline()) {
+        match self
+            .field_pointers
+            .iter()
+            .filter_map(Pointer::deadline)
+            .min()
+        {
             Some(at) => cx.timer_at(FIELD_SCROLL, at),
             None => {
                 cx.cancel_timer(FIELD_SCROLL);
@@ -788,12 +890,13 @@ impl Sozluk {
     }
 
     fn cancel_pointers(&mut self, cx: &mut Cx<'_, Msg>) {
-        self.search_ptr.cancel();
-        self.check_ptr.cancel();
+        for ptr in &mut self.field_pointers {
+            ptr.cancel();
+        }
         self.arm_field_scroll(cx);
     }
 
-    /// The field's text changed: search, or check the line again.
+    /// The field's text changed: search, check the line again, or leave the name draft unsaved.
     fn field_changed(&mut self, f: Field) {
         match f {
             Field::Search => self.update_results(),
@@ -801,15 +904,13 @@ impl Sozluk {
                 let t = self.check_field.text().to_string();
                 self.set_check_text(&t);
             }
+            Field::Name => {}
         }
     }
 
     fn open_field_menu(&mut self, f: Field, x: f32, y: f32) {
-        let field = match f {
-            Field::Search => &self.search,
-            Field::Check => &self.check_field,
-        };
-        let nodes = field
+        let nodes = self
+            .field_mut(f)
             .context_menu()
             .into_iter()
             .map(|mut it: Item<ContextAction>| {
@@ -830,14 +931,8 @@ impl Sozluk {
         match outcome {
             Outcome::Chosen(action) => {
                 if let Some((_, f)) = self.popup.take() {
-                    let before = match f {
-                        Field::Search => self.search.text().to_string(),
-                        Field::Check => self.check_field.text().to_string(),
-                    };
-                    let field = match f {
-                        Field::Search => &mut self.search,
-                        Field::Check => &mut self.check_field,
-                    };
+                    let field = self.field_mut(f);
+                    let before = field.text().to_string();
                     field.apply_context_action(action);
                     if field.text() != before {
                         self.field_changed(f);
@@ -849,9 +944,17 @@ impl Sozluk {
         }
     }
 
+    pub fn set_focus(&mut self, focus: Option<Field>) {
+        if self.focus != focus {
+            if let Some(old) = self.focus {
+                self.field_mut(old).set_preedit(None);
+            }
+            self.focus = focus;
+        }
+    }
+
     fn focus_search(&mut self) {
-        self.search_focus = true;
-        self.check_focus = false;
+        self.set_focus(Some(Field::Search));
         self.search.select_all();
     }
 
@@ -899,7 +1002,7 @@ impl Sozluk {
             Hit::ClearSearch => {
                 self.search.clear();
                 self.results.clear();
-                self.search_focus = true;
+                self.set_focus(Some(Field::Search));
             }
             Hit::Tab(t) => self.set_tab(t),
             Hit::Result(i) => {
@@ -943,8 +1046,7 @@ impl Sozluk {
             Hit::CheckClear => {
                 self.check_field.clear();
                 self.set_check_text("");
-                self.check_focus = true;
-                self.search_focus = false;
+                self.set_focus(Some(Field::Check));
             }
             Hit::CheckWatch => {
                 self.prefs.watch_clipboard = !self.prefs.watch_clipboard;
@@ -969,13 +1071,32 @@ impl Sozluk {
                 self.kept.insert(crate::turkish::lower(&w));
             }
             Hit::Ignore(w) => {
-                if !self.prefs.ignore.contains(&w) {
-                    self.prefs.ignore.push(w);
-                    self.prefs.save();
+                if self.prefs.set_ignored_name(None, &w) == Ok(true) {
+                    self.ignored_names_changed();
                 }
-                let t = self.check_text.clone();
-                self.set_check_text(&t);
             }
+            Hit::SaveName => self.save_name(cx),
+            Hit::EditName(w) => {
+                self.name_field.set_text(&w);
+                self.name_field.select_all();
+                self.name_editing = Some(w);
+                self.set_focus(Some(Field::Name));
+            }
+            Hit::DeleteName(w) => {
+                if self.prefs.remove_ignored_name(&w) {
+                    let key = crate::turkish::lower(&w);
+                    if self
+                        .name_editing
+                        .as_ref()
+                        .is_some_and(|n| crate::turkish::lower(n) == key)
+                    {
+                        self.clear_name_editor();
+                    }
+                    self.kept.remove(&key);
+                    self.ignored_names_changed();
+                }
+            }
+            Hit::CancelName => self.clear_name_editor(),
             Hit::DbLive => {
                 self.prefs.live = !self.prefs.live;
                 self.prefs.save();
@@ -1035,10 +1156,8 @@ impl Sozluk {
                 self.ask_live_if_missing();
             }
             Hit::Search => self.focus_search(),
-            Hit::CheckField => {
-                self.check_focus = true;
-                self.search_focus = false;
-            }
+            Hit::CheckField => self.set_focus(Some(Field::Check)),
+            Hit::NameField => self.set_focus(Some(Field::Name)),
             Hit::Title | Hit::Content => {}
         }
         cx.request_redraw_all();
@@ -1179,8 +1298,7 @@ impl Sozluk {
                 let i = (*c as usize) - ('1' as usize);
                 self.set_tab(Tab::ALL[i]);
                 if self.tab == Tab::Check {
-                    self.check_focus = true;
-                    self.search_focus = false;
+                    self.set_focus(Some(Field::Check));
                 }
                 return;
             }
@@ -1226,10 +1344,22 @@ impl Sozluk {
             }
             _ => {}
         }
-        if self.search_focus {
-            if let Some(changed) = self.search.handle_key(&name, m, k.text.as_deref(), true) {
+        if let Some(f) = self.focus {
+            if let Some(changed) = self
+                .field_mut(f)
+                .handle_key(&name, m, k.text.as_deref(), true)
+            {
                 if changed {
-                    self.update_results();
+                    self.field_changed(f);
+                }
+                return;
+            }
+            if f != Field::Search {
+                match (f, name) {
+                    (Field::Name, KeyName::Enter) if !m.ctrl && !m.alt => self.save_name(cx),
+                    (Field::Name, KeyName::Escape) => self.clear_name_editor(),
+                    (Field::Check, KeyName::Escape) => self.set_focus(None),
+                    _ => {}
                 }
                 return;
             }
@@ -1257,28 +1387,12 @@ impl Sozluk {
                         self.search.clear();
                         self.results.clear();
                     } else {
-                        self.search_focus = false;
+                        self.set_focus(None);
                     }
                 }
                 KeyName::PageDown => self.scroll_by(self.view_h * 0.85),
                 KeyName::PageUp => self.scroll_by(-self.view_h * 0.85),
                 _ => {}
-            }
-            return;
-        }
-        if self.check_focus {
-            if let Some(changed) = self
-                .check_field
-                .handle_key(&name, m, k.text.as_deref(), true)
-            {
-                if changed {
-                    let t = self.check_field.text().to_string();
-                    self.set_check_text(&t);
-                }
-                return;
-            }
-            if name == KeyName::Escape {
-                self.check_focus = false;
             }
             return;
         }
@@ -1305,7 +1419,7 @@ impl Sozluk {
                     && !m.alt
                 {
                     self.set_tab(Tab::Lookup);
-                    self.search_focus = true;
+                    self.set_focus(Some(Field::Search));
                     self.search.clear();
                     self.search.insert(t);
                     self.update_results();
@@ -1368,8 +1482,7 @@ impl App for Sozluk {
         self.live_tx = Some(spawn_live(cx.proxy()));
         self.blink = platform::caret_blink_time();
         // The double-click distance is in device px: made for the window's real scale.
-        self.search_ptr = Pointer::system(cx.scale());
-        self.check_ptr = Pointer::system(cx.scale());
+        self.field_pointers = std::array::from_fn(|_| Pointer::system(cx.scale()));
         cx.set_dark(self.dark());
         cx.set_backdrop(self.prefs.backdrop, &Colors::of(self.dark()).pal);
         set_icons(cx);
@@ -1396,18 +1509,12 @@ impl App for Sozluk {
     fn timer_fired(&mut self, cx: &mut Cx<'_, Msg>, name: &str) {
         if name == FIELD_SCROLL {
             let (now, scale) = (cx.now(), cx.scale());
-            let (sh, ch) = (
-                self.field_hit(Field::Search, scale),
-                self.field_hit(Field::Check, scale),
-            );
-            if self
-                .search_ptr
-                .tick(&mut self.search, &mut self.gfx, sh, now)
-                | self
-                    .check_ptr
-                    .tick(&mut self.check_field, &mut self.gfx, ch, now)
-            {
-                cx.request_redraw_all();
+            for f in Field::ALL {
+                let hit = self.field_hit(f, scale);
+                let (field, ptr, gfx) = self.field_io(f);
+                if ptr.tick(field, gfx, hit, now) {
+                    cx.request_redraw_all();
+                }
             }
             self.arm_field_scroll(cx);
         }
@@ -1467,31 +1574,14 @@ impl App for Sozluk {
                     return;
                 }
                 // A held drag extends the selection, inside the field or past its ends.
-                let (now, scale) = (cx.now(), cx.scale());
-                let (sh, ch) = (
-                    self.field_hit(Field::Search, scale),
-                    self.field_hit(Field::Check, scale),
-                );
-                let moved =
-                    self.search_ptr
-                        .pointer_move(&mut self.search, &mut self.gfx, sh, (x, y), now)
-                        | self.check_ptr.pointer_move(
-                            &mut self.check_field,
-                            &mut self.gfx,
-                            ch,
-                            (x, y),
-                            now,
-                        );
-                if moved {
-                    cx.request_redraw_all();
-                }
+                self.move_field_pointers(cx, x, y);
                 self.arm_field_scroll(cx);
                 let h = self.hit_at(x, y);
                 if h != self.hover {
                     self.hover = h;
                     cx.request_redraw_all();
                 }
-                let text = matches!(self.hover, Some(Hit::Search | Hit::CheckField));
+                let text = self.hover.as_ref().and_then(Field::from_hit).is_some();
                 cx.set_cursor(if text {
                     mdshared_ui::cursor::Cursor::Text
                 } else if matches!(self.hover, None | Some(Hit::Title | Hit::Content)) {
@@ -1523,30 +1613,16 @@ impl App for Sozluk {
                 ..
             } => {
                 self.popup = None;
+                self.pressed = None;
                 self.cancel_pointers(cx);
-                let field = match self.hit_at(x, y) {
-                    Some(Hit::Search) => {
-                        self.search_focus = true;
-                        self.check_focus = false;
-                        Some(Field::Search)
-                    }
-                    Some(Hit::CheckField) => {
-                        self.check_focus = true;
-                        self.search_focus = false;
-                        Some(Field::Check)
-                    }
-                    _ => None,
-                };
-                if let Some(f) = field {
+                if let Some(f) = self.hit_at(x, y).as_ref().and_then(Field::from_hit) {
+                    self.set_focus(Some(f));
                     let hit = self.field_hit(f, cx.scale());
                     let now = cx.now();
-                    let (text, ptr) = match f {
-                        Field::Search => (&mut self.search, &mut self.search_ptr),
-                        Field::Check => (&mut self.check_field, &mut self.check_ptr),
-                    };
+                    let (text, ptr, gfx) = self.field_io(f);
                     if !text.has_selection() {
                         let at = nearest_in(hit.area, (x, y));
-                        ptr.press(text, &mut self.gfx, hit, at, Default::default(), now);
+                        ptr.press(text, gfx, hit, at, Default::default(), now);
                         ptr.cancel();
                     }
                     self.open_field_menu(f, x, y);
@@ -1561,64 +1637,34 @@ impl App for Sozluk {
                 clicks,
             } => {
                 let h = self.hit_at(x, y);
-                // The other field's drag ends; the pressed field keeps its run of clicks, which
-                // makes the double and triple click.
-                match h {
-                    Some(Hit::Search) => self.check_ptr.cancel(),
-                    Some(Hit::CheckField) => self.search_ptr.cancel(),
-                    _ => {
-                        self.search_ptr.cancel();
-                        self.check_ptr.cancel();
+                let field = h.as_ref().and_then(Field::from_hit);
+                // Only the pressed field keeps its run of clicks, for double and triple click.
+                for f in Field::ALL {
+                    if Some(f) != field {
+                        self.field_pointers[f as usize].cancel();
+                    }
+                }
+                if let Some(f) = field {
+                    self.set_focus(Some(f));
+                    let hit = self.field_hit(f, cx.scale());
+                    let (mods, now) = (cx.mods(), cx.now());
+                    let (text, ptr, gfx) = self.field_io(f);
+                    ptr.press(text, gfx, hit, nearest_in(hit.area, (x, y)), mods, now);
+                } else {
+                    match h {
+                        Some(Hit::Title) => {
+                            if clicks == 2 && self.prefs.full {
+                                cx.title_double_click();
+                            } else {
+                                cx.drag_window();
+                            }
+                        }
+                        Some(Hit::Content) => self.set_focus(None),
+                        Some(h) => self.pressed = Some(h),
+                        None => {}
                     }
                 }
                 self.arm_field_scroll(cx);
-                match h {
-                    Some(Hit::Title) => {
-                        if clicks == 2 && self.prefs.full {
-                            cx.title_double_click();
-                        } else {
-                            cx.drag_window();
-                        }
-                    }
-                    // Click places the caret, drag selects, double click a word, triple all.
-                    Some(Hit::Search) => {
-                        self.search_focus = true;
-                        self.check_focus = false;
-                        let hit = self.field_hit(Field::Search, cx.scale());
-                        let (mods, now) = (cx.mods(), cx.now());
-                        self.search_ptr.press(
-                            &mut self.search,
-                            &mut self.gfx,
-                            hit,
-                            nearest_in(hit.area, (x, y)),
-                            mods,
-                            now,
-                        );
-                    }
-                    Some(Hit::CheckField) => {
-                        self.check_focus = true;
-                        self.search_focus = false;
-                        let hit = self.field_hit(Field::Check, cx.scale());
-                        let (mods, now) = (cx.mods(), cx.now());
-                        self.check_ptr.press(
-                            &mut self.check_field,
-                            &mut self.gfx,
-                            hit,
-                            nearest_in(hit.area, (x, y)),
-                            mods,
-                            now,
-                        );
-                    }
-                    Some(h) => {
-                        if !matches!(h, Hit::Content) {
-                            self.pressed = Some(h);
-                        } else {
-                            self.search_focus = false;
-                            self.check_focus = false;
-                        }
-                    }
-                    None => {}
-                }
                 cx.request_redraw_all();
             }
             Event::Press {
@@ -1640,27 +1686,11 @@ impl App for Sozluk {
                 y,
                 button: Button::Left,
             } => {
-                let (now, scale) = (cx.now(), cx.scale());
-                let (sh, ch) = (
-                    self.field_hit(Field::Search, scale),
-                    self.field_hit(Field::Check, scale),
-                );
                 // A release where no move came still selects up to it.
-                if self
-                    .search_ptr
-                    .pointer_move(&mut self.search, &mut self.gfx, sh, (x, y), now)
-                    | self.check_ptr.pointer_move(
-                        &mut self.check_field,
-                        &mut self.gfx,
-                        ch,
-                        (x, y),
-                        now,
-                    )
-                {
-                    cx.request_redraw_all();
+                self.move_field_pointers(cx, x, y);
+                for ptr in &mut self.field_pointers {
+                    ptr.release();
                 }
-                self.search_ptr.release();
-                self.check_ptr.release();
                 self.arm_field_scroll(cx);
                 if let Some(p) = self.pressed.take() {
                     if self.hit_at(x, y).as_ref() == Some(&p) {
@@ -1669,9 +1699,15 @@ impl App for Sozluk {
                     cx.request_redraw_all();
                 }
             }
-            Event::Wheel { dy, precise, .. } => {
-                let step = if precise { dy } else { dy * 1.0 };
-                self.scroll_by(-step);
+            Event::Wheel { dy, .. } => {
+                if let Some((menu, _)) = &mut self.popup {
+                    let (x, y) = self.pointer;
+                    if menu.wheel(x, y, -dy) {
+                        cx.request_redraw_all();
+                    }
+                    return;
+                }
+                self.scroll_by(-dy);
                 cx.request_redraw_all();
             }
             Event::Key(k) => {
@@ -1688,13 +1724,19 @@ impl App for Sozluk {
                 cx.request_redraw_all();
             }
             Event::Text(t) => {
-                if self.search_focus && self.search.insert(&t) {
-                    self.update_results();
-                } else if self.check_focus && self.check_field.insert(&t) {
-                    let tx = self.check_field.text().to_string();
-                    self.set_check_text(&tx);
+                if let Some(f) = self.focus
+                    && self.field_mut(f).insert(&t)
+                {
+                    self.field_changed(f);
                 }
                 cx.request_redraw_all();
+            }
+            Event::Preedit(preedit) => {
+                if let Some(f) = self.focus
+                    && self.field_mut(f).set_preedit(preedit)
+                {
+                    cx.request_redraw_all();
+                }
             }
             Event::Wake(now) => {
                 let _ = now;
@@ -1710,15 +1752,17 @@ impl App for Sozluk {
                 self.popup = None;
                 // A button held when the window lost the mouse does not act on a later release.
                 self.pressed = None;
+                if !on && let Some(f) = self.focus {
+                    self.field_mut(f).set_preedit(None);
+                }
                 // Back from another window with the open word in the box: typing replaces it.
-                if on && self.search_focus && !self.showing_results() {
+                if on && self.focus == Some(Field::Search) && !self.showing_results() {
                     self.search.select_all();
                 }
                 cx.request_redraw_all();
             }
             Event::Scale(scale) => {
-                self.search_ptr = Pointer::system(scale);
-                self.check_ptr = Pointer::system(scale);
+                self.field_pointers = std::array::from_fn(|_| Pointer::system(scale));
                 self.arm_field_scroll(cx);
                 cx.request_redraw_all();
             }

@@ -415,11 +415,16 @@ fn meaning_notes(entries: &[(usize, &Entry)], many: bool, hist: &[Version]) -> V
             continue;
         }
         for (text, p) in form.texts.iter().zip(&form.plain) {
+            // A meaning that the old form itself has as it is, besides this one, is no rewording
+            // of it: a similar survivor does not hide its removal.
+            let others = |q: &&String| *q == p || !form.plain.contains(*q);
+            let now: Vec<String> = cur_plains.iter().filter(others).cloned().collect();
             let gone = !p.is_empty()
-                && find_in(p, &cur_plains) == Match::None
-                && hist[v + 1..]
-                    .iter()
-                    .all(|w| find_in(p, &w.plain) == Match::None);
+                && find_in(p, &now) == Match::None
+                && hist[v + 1..].iter().all(|w| {
+                    let newer: Vec<String> = w.plain.iter().filter(others).cloned().collect();
+                    find_in(p, &newer) == Match::None
+                });
             if gone {
                 removed.push((
                     v,
@@ -673,13 +678,14 @@ pub fn notes(
             None => groups.push((&e.headword, vec![(i, e)])),
         }
     }
+    let heads: Vec<&str> = groups.iter().map(|g| g.0).collect();
     for (head, group) in &groups {
         // The old spellings' forms count as the word's own.
         let mut hist: Vec<Version> = Vec::new();
         let olds = olds_of.get(head).map_or(&[][..], Vec::as_slice);
         for n in std::iter::once(*head).chain(olds.iter().map(String::as_str)) {
             hist.extend(history.map_or_else(Vec::new, |h| h.versions(n)));
-            hist.extend(replaced.map_or_else(Vec::new, |r| r.versions(n)));
+            hist.extend(replaced.map_or_else(Vec::new, |r| r.versions(n, &heads)));
         }
         hist.sort_by(|a, b| a.last.cmp(&b.last));
         out.extend(meaning_notes(group, many, &hist));
@@ -762,7 +768,10 @@ impl Replaced {
 
     /// The entries of the rows where the entry changed, as forms it had: seen last when TDK
     /// gave that answer (`fetched`), so a meaning that differs from it was changed after then.
-    fn versions(&self, word: &str) -> Vec<Version> {
+    ///
+    /// `heads` are the headwords on the page: an old answer with only an entry spelled as another
+    /// of them has no form of `word`.
+    fn versions(&self, word: &str, heads: &[&str]) -> Vec<Version> {
         self.rows(word)
             .into_iter()
             .filter(|(_, _, _, now)| now == "ok")
@@ -776,6 +785,11 @@ impl Replaced {
                     es.retain(|e| e.headword == word);
                 } else {
                     keep_asked(&mut es, word);
+                    // An entry spelled exactly as another headword of the page is that one's.
+                    es.retain(|e| !heads.contains(&e.headword.as_str()));
+                    if es.is_empty() {
+                        return None;
+                    }
                 }
                 let texts = es
                     .iter()
@@ -1391,6 +1405,37 @@ mod tests {
         );
         // Other lines have nothing to show.
         assert!(got[0].old_rows().is_empty());
+    }
+
+    #[test]
+    fn an_old_answer_of_another_headword_is_not_this_ones_form() {
+        let _lang = english();
+        // TDK had only "Ali" [B, C], then added "ali" [A]: the row for "ali" holds the old answer.
+        let r = replaced_entries(&[(
+            "ali",
+            "2026-11-28 04:00:00",
+            "2026-12-01",
+            "ok",
+            vec![("Ali", &[B, C][..])],
+        )]);
+        let es = [entry("ali", &[A]), entry("Ali", &[B, C])];
+        let got: Vec<String> = notes(None, Some(&r), "ali", &es, |_| false)
+            .iter()
+            .map(Note::text)
+            .collect();
+        assert!(got.is_empty(), "{got:?}");
+    }
+
+    #[test]
+    fn a_similar_survivor_does_not_hide_a_removal() {
+        let _lang = english();
+        let one = "Bir şeyin üst yanı";
+        let two = "Bir şeyin üst yanı, yüzeyi";
+        let h = db(&[("w", "2019", "2019", "copy 2019", &[one, two])], &[]);
+        assert_eq!(
+            lines(&h, "w", &[entry("w", &[one])]),
+            ["A meaning was removed after 2019: “Bir şeyin üst yanı, yüzeyi”."]
+        );
     }
 
     #[test]

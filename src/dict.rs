@@ -427,7 +427,7 @@ impl Store {
 
 /// One live request to sozluk.gov.tr (blocking; run it on a worker).
 pub fn fetch_live(w: &str) -> Result<Option<String>, String> {
-    let url = format!("https://sozluk.gov.tr/gts?ara={}", encode(w));
+    let url = live_url(w);
     let resp = ureq::get(&url)
         .set("User-Agent", "Mozilla/5.0")
         .timeout(std::time::Duration::from_secs(20))
@@ -446,6 +446,13 @@ pub fn fetch_live(w: &str) -> Result<Option<String>, String> {
     }
 }
 
+/// The request for a word. TDK finds "buzul çağı" but not "Buzul Çağı", so the word goes in
+/// Turkish lower case (the answer is kept under the word as asked, and the lookup's filter ignores
+/// case).
+fn live_url(w: &str) -> String {
+    format!("https://sozluk.gov.tr/gts?ara={}", encode(&lower(w)))
+}
+
 fn encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
@@ -462,6 +469,18 @@ fn encode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_live_request_is_in_turkish_lower_case() {
+        assert_eq!(
+            live_url("Buzul Çağı"),
+            "https://sozluk.gov.tr/gts?ara=buzul%20%C3%A7a%C4%9F%C4%B1"
+        );
+        assert_eq!(
+            live_url("IŞIK İKİ"),
+            "https://sozluk.gov.tr/gts?ara=%C4%B1%C5%9F%C4%B1k%20iki"
+        );
+    }
 
     #[test]
     fn index_finds_variants() {

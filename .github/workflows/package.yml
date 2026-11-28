@@ -32,7 +32,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: tools/package-appimage.sh
       - run: ldd target/release/sozluk
-      - name: Smoke test: the AppImage opens a window under Xvfb
+      - name: "Smoke test: the AppImage opens a window under Xvfb"
         run: |
           sudo apt-get install -y --no-install-recommends xvfb imagemagick x11-utils
           export DISPLAY=:99

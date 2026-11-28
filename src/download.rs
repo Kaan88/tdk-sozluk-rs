@@ -22,7 +22,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 /// The crawl's server (through a Cloudflare tunnel): `status.json`, `gts.sqlite.gz` and
-/// `history.sqlite.gz`.
+/// `replaced.sqlite.gz`.
 pub const BASE: &str = "https://sozluk.kweb.ovh";
 /// The most an unpacked snapshot may be: a broken or hostile file stops here, not at a full disk.
 const MAX_UNPACKED: u64 = 1 << 30;
@@ -62,12 +62,12 @@ pub fn parse_status(json: &str) -> Option<Snapshot> {
     Some(Snapshot { written, sha256 })
 }
 
-/// The checksum of the replaced-entries database in a `status.json` (its `history.sha256`, of the
+/// The checksum of the replaced-entries database in a `status.json` (its `replaced.sha256`, of the
 /// unpacked file). Older servers have none.
 pub fn parse_replaced_status(json: &str) -> Option<String> {
     let v: Value = serde_json::from_str(json).ok()?;
     let sha256 = v
-        .get("history")?
+        .get("replaced")?
         .get("sha256")?
         .as_str()?
         .trim()
@@ -386,7 +386,7 @@ fn fetch_replaced(dir: &Path, sha256: &str) -> Result<(), String> {
         return Ok(());
     }
     let resp = agent()
-        .get(&format!("{BASE}/history.sqlite.gz"))
+        .get(&format!("{BASE}/replaced.sqlite.gz"))
         .call()
         .map_err(status_of)?;
     let bytes = unpack(resp.into_reader(), sha256, MAX_UNPACKED)?;
@@ -549,15 +549,15 @@ mod tests {
     fn the_status_names_the_replaced_entries_when_the_server_has_them() {
         let sha = "ab".repeat(32);
         let with = format!(
-            r#"{{"written":"x","history":{{"sha256":"{}","entries":6}}}}"#,
+            r#"{{"written":"x","replaced":{{"sha256":"{}","entries":6}}}}"#,
             sha.to_uppercase()
         );
         assert_eq!(parse_replaced_status(&with), Some(sha));
         for none in [
             r#"{"written":"x"}"#,
-            r#"{"history":{"entries":6}}"#,
-            r#"{"history":{"sha256":"abc"}}"#,
-            r#"{"history":"x"}"#,
+            r#"{"replaced":{"entries":6}}"#,
+            r#"{"replaced":{"sha256":"abc"}}"#,
+            r#"{"replaced":"x"}"#,
             "",
         ] {
             assert_eq!(parse_replaced_status(none), None, "{none}");

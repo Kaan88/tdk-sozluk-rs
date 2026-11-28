@@ -2324,6 +2324,58 @@ fn draw_database(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) ->
     );
     y += card.h + 12.0;
 
+    // The tray's two switches.
+    let off = s.tray_unavailable;
+    let card = Rect::new(x, y, wid, if off { 128.0 } else { 100.0 });
+    w::card(p, &g.c, card);
+    let rows = [
+        (
+            tl("Kapatınca tepsiye gönder", "Close to tray"),
+            s.prefs.tray_close,
+            Hit::TrayClose,
+            "tray-close",
+        ),
+        (
+            tl("Küçültünce tepsiye gönder", "Minimise to tray"),
+            s.prefs.tray_min,
+            Hit::TrayMin,
+            "tray-min",
+        ),
+    ];
+    for (i, (label, on, hit, id)) in rows.into_iter().enumerate() {
+        let ry = card.y + 8.0 + 40.0 * i as f32;
+        let tr = Rect::new(card.right() - 52.0, ry + 10.0, 38.0, 20.0);
+        w::toggle(p, g.anim, &g.c, tr, on, id);
+        let ink = if off { pal.faint } else { pal.text };
+        p.text(
+            Face::Ui,
+            13.0,
+            card.x + 14.0,
+            tr.cy(),
+            label,
+            ink,
+            card.w - 80.0,
+        );
+        if !off {
+            g.hit(Rect::new(card.x, ry, card.w, 40.0), hit);
+        }
+    }
+    if off {
+        p.text(
+            Face::Ui,
+            12.0,
+            card.x + 14.0,
+            card.y + 100.0,
+            tl(
+                "Bu sistemde tepsi simgesi yok.",
+                "No tray icon on this system.",
+            ),
+            pal.muted,
+            card.w - 28.0,
+        );
+    }
+    y += card.h + 12.0;
+
     // Switches and buttons.
     let card = Rect::new(x, y, wid, 92.0);
     w::card(p, &g.c, card);

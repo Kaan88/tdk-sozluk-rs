@@ -19,7 +19,6 @@ use crate::app::{Hit, Msg, Sozluk, Tab};
 use crate::check::Kind;
 use crate::dict::{Entry, Lookup};
 use crate::download::Event;
-use crate::history::Note;
 use crate::theme::{self, Colors, Mode};
 use crate::turkish::{letters, lower};
 use crate::widgets::{self as w, RADIUS};
@@ -1388,41 +1387,61 @@ fn draw_notes(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, x: f32, y: f32, wid: 
     const INDENT: f32 = 14.0;
     const HEAD: f32 = 24.0;
     let pal = g.c.pal;
+    let text_x = x + PAD + INDENT;
     let tw = wid - 2.0 * PAD - INDENT;
-    let texts: Vec<String> = s.notes.iter().map(Note::text).collect();
-    // What each line shows when it is open: rows of the older wording.
-    let rows: Vec<Vec<String>> = s
+    let clickable: Vec<bool> = s.notes.iter().map(|n| !n.old_rows().is_empty()).collect();
+    // A reworded line ends with a no-break space and an em space, which keep the last word and
+    // the room for the chevron together: the chevron is drawn in that room, after the last word.
+    let texts: Vec<String> = s
+        .notes
+        .iter()
+        .zip(&clickable)
+        .map(|(n, c)| {
+            if *c {
+                format!("{}\u{a0}\u{2003}", n.text())
+            } else {
+                n.text()
+            }
+        })
+        .collect();
+    // What each line shows when it is open: rows of the older wording, as a block.
+    let row_w = tw - 12.0;
+    let rows: Vec<Vec<(String, f32)>> = s
         .notes
         .iter()
         .enumerate()
         .map(|(i, n)| {
-            if s.notes_open.contains(&i) {
-                n.old_rows()
-            } else {
-                Vec::new()
+            if !s.notes_open.contains(&i) {
+                return Vec::new();
             }
-        })
-        .collect();
-    let row_w = tw - 12.0;
-    let row_hs: Vec<Vec<f32>> = rows
-        .iter()
-        .map(|r| {
-            r.iter()
-                .map(|t| p.paragraph_height(Face::Ui, OLD_SIZE, row_w, t).max(14.0) + 2.0)
+            n.old_rows()
+                .into_iter()
+                .map(|t| {
+                    let rh = p.paragraph_height(Face::Ui, OLD_SIZE, row_w, &t).max(14.0);
+                    (t, rh)
+                })
                 .collect()
         })
         .collect();
-    let heights: Vec<f32> = texts
+    // Between the rows 3 px; 3 above the first and 4 of air after the last.
+    let blocks: Vec<f32> = rows
         .iter()
-        .zip(&row_hs)
-        .map(|(t, r)| {
-            let more = if r.is_empty() {
+        .map(|r| {
+            if r.is_empty() {
                 0.0
             } else {
-                r.iter().sum::<f32>() + 2.0
-            };
-            p.paragraph_height(Face::Ui, SIZE, tw, t).max(16.0) + 4.0 + more
+                r.iter().map(|x| x.1).sum::<f32>() + 3.0 * (r.len() - 1) as f32 + 3.0 + 4.0
+            }
         })
+        .collect();
+    let line_hs: Vec<f32> = texts
+        .iter()
+        .map(|t| p.paragraph_height(Face::Ui, SIZE, tw, t).max(16.0))
+        .collect();
+    let heights: Vec<f32> = line_hs
+        .iter()
+        .zip(&blocks)
+        .map(|(l, b)| l + 4.0 + b)
         .collect();
     let top = y + 8.0;
     let h = PAD + HEAD + heights.iter().sum::<f32>() + PAD - 4.0;
@@ -1444,15 +1463,38 @@ fn draw_notes(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, x: f32, y: f32, wid: 
         wid - 2.0 * PAD - 20.0,
     );
     let mut ny = top + PAD + HEAD;
-    for (i, (t, th)) in texts.iter().zip(&heights).enumerate() {
-        let clickable =
-            matches!(s.notes[i], Note::Reworded { .. }) && !s.notes[i].old_rows().is_empty();
-        let line_h = p.paragraph_height(Face::Ui, SIZE, tw, t).max(16.0);
-        if clickable {
-            g.hit(
-                Rect::new(x + PAD, ny, wid - 2.0 * PAD, line_h + 4.0),
-                Hit::Note(i),
+    for (i, t) in texts.iter().enumerate() {
+        let line_h = line_hs[i];
+        let mut ink = pal.muted;
+        if clickable[i] {
+            // Hovered: a faint rounded fill behind the sentence (as wide as its widest row, to the
+            // end of the chevron) and the text a step stronger; the hand cursor comes with the
+            // hit, which is the same rectangle. Nothing changes in height.
+            let hov = w::hover_t(g.anim, ("note-hover", i), g.hovered(&Hit::Note(i)));
+            ink = mix(pal.muted, pal.text, hov);
+            let lines = p.paragraph_lines(Face::Ui, SIZE, tw, t, ink);
+            let widest = lines
+                .iter()
+                .filter_map(|l| l.stops.last().copied())
+                .fold(0.0_f32, f32::max);
+            let hit = Rect::new(text_x - 4.0, ny, widest + 8.0, line_h + 4.0);
+            g.hit(hit, Hit::Note(i));
+            p.rbox_a(hit, 5.0, pal.hover, 0.5 * hov);
+            let open = g.anim.value(
+                ("note-open", i),
+                if s.notes_open.contains(&i) {
+                    1.0_f32
+                } else {
+                    0.0
+                },
+                glyph::DISCLOSURE_MOTION,
             );
+            // After the last word, on its row.
+            if let Some(last) = lines.last() {
+                let cx = text_x + last.stops.last().copied().unwrap_or(0.0) - 6.0;
+                let cy = ny + 2.0 + last.y + last.height / 2.0;
+                glyph::draw_disclosure(p, cx, cy, 11.0, open, pal.muted);
+            }
         }
         p.text(
             Face::Ui,
@@ -1463,33 +1505,21 @@ fn draw_notes(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, x: f32, y: f32, wid: 
             pal.muted,
             10.0,
         );
-        p.paragraph(Face::Ui, SIZE, x + PAD + INDENT, ny + 2.0, tw, t, pal.muted);
-        // Hovered: a quiet underline (the hand cursor comes with the hit).
-        if clickable && g.hovered(&Hit::Note(i)) {
-            let w = if line_h <= 16.0 {
-                p.measure(Face::Ui, SIZE, t).min(tw)
-            } else {
-                tw
-            };
+        p.paragraph(Face::Ui, SIZE, text_x, ny + 2.0, tw, t, ink);
+        // Open: the older wording under the line, behind a hairline like a quotation.
+        let mut ry = ny + 2.0 + line_h + 3.0;
+        let block_top = ry;
+        for (r, rh) in &rows[i] {
+            p.paragraph(Face::Ui, OLD_SIZE, text_x + 12.0, ry, row_w, r, pal.muted);
+            ry += rh + 3.0;
+        }
+        if !rows[i].is_empty() {
             p.fill(
-                Rect::new(x + PAD + INDENT, ny + 2.0 + line_h - 1.0, w, 1.0),
-                pal.muted,
+                Rect::new(text_x + 4.0, block_top, 1.0, ry - 3.0 - block_top),
+                pal.line,
             );
         }
-        let mut ry = ny + 4.0 + line_h + 2.0;
-        for (r, rh) in rows[i].iter().zip(&row_hs[i]) {
-            p.paragraph(
-                Face::Ui,
-                OLD_SIZE,
-                x + PAD + INDENT + 12.0,
-                ry,
-                row_w,
-                r,
-                pal.muted,
-            );
-            ry += rh;
-        }
-        ny += th;
+        ny += heights[i];
     }
     h + 8.0
 }

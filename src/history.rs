@@ -226,7 +226,8 @@ impl Note {
         }
     }
 
-    /// The older wording a reworded line can show, a row for each meaning: "1 · 2019: “text”".
+    /// The older wording a reworded line can show, a row for each meaning: "2019 · “text”" (with
+    /// several meanings "1 · 2019 · “text”").
     pub fn old_rows(&self) -> Vec<String> {
         match self {
             Note::Reworded {
@@ -235,7 +236,13 @@ impl Note {
                 .iter()
                 .zip(olds)
                 .filter(|(_, t)| !t.is_empty())
-                .map(|(n, t)| format!("{n} \u{b7} {year}: \u{201c}{t}\u{201d}"))
+                .map(|(n, t)| {
+                    if nums.len() == 1 {
+                        format!("{year} \u{b7} \u{201c}{t}\u{201d}")
+                    } else {
+                        format!("{n} \u{b7} {year} \u{b7} \u{201c}{t}\u{201d}")
+                    }
+                })
                 .collect(),
             _ => Vec::new(),
         }
@@ -1380,7 +1387,7 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert_eq!(
             got[0].old_rows(),
-            [format!("1 \u{b7} 2019: \u{201c}{before}\u{201d}")]
+            [format!("2019 \u{b7} \u{201c}{before}\u{201d}")]
         );
         // A rewriting beyond recognition (added and removed, told once): the removed text.
         let then = "Uçakların kalkıp inmesi için yapılmış düz, açık ve asfaltlanmış alan";
@@ -1401,7 +1408,7 @@ mod tests {
         );
         assert_eq!(
             got[1].old_rows(),
-            [format!("1 \u{b7} 2007: \u{201c}{then}\u{201d}")]
+            [format!("2007 \u{b7} \u{201c}{then}\u{201d}")]
         );
         // Other lines have nothing to show.
         assert!(got[0].old_rows().is_empty());

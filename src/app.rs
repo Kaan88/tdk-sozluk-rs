@@ -220,6 +220,9 @@ const DICT_CHECK: &str = "dict-check";
 const DICT_LOOK: Duration = Duration::from_secs(3600);
 /// The least time between two checks of the offline dictionary.
 const DICT_EVERY: u64 = 86_400;
+/// The least time between an automatic check that failed and the next automatic one: a failure
+/// can come after a long download, and the hourly timer would repeat it every hour.
+const DICT_RETRY: u64 = 6 * 3600;
 /// The tray menu's items.
 const TRAY_SHOW: u32 = 1;
 const TRAY_QUIT: u32 = 2;
@@ -227,9 +230,21 @@ const TRAY_QUIT: u32 = 2;
 /// Whether the offline dictionary is to be checked now: the switch is on, this is not `--demo`,
 /// no check is running, and a day has passed since the last (or `missing`: there is no
 /// dictionary at all, which only the start asks about, so that a failing check is not repeated
-/// every hour).
-fn dict_due(now: u64, checked: u64, auto: bool, demo: bool, busy: bool, missing: bool) -> bool {
-    auto && !demo && !busy && (missing || now.saturating_sub(checked) >= DICT_EVERY)
+/// every hour). `tried` is when an automatic check was last started: one that did not end in a
+/// check (`tried` after `checked`) is not followed by another for [`DICT_RETRY`].
+fn dict_due(
+    now: u64,
+    checked: u64,
+    tried: u64,
+    auto: bool,
+    demo: bool,
+    busy: bool,
+    missing: bool,
+) -> bool {
+    let failed_lately = tried > checked && now.saturating_sub(tried) < DICT_RETRY;
+    auto && !demo
+        && !busy
+        && (missing || (now.saturating_sub(checked) >= DICT_EVERY && !failed_lately))
 }
 /// The largest file a drop is checked from: a film's subtitles are about 100 KB (twice that in
 /// UTF-16); a film, or a text so long the check page would crawl, is not read.
@@ -372,6 +387,7 @@ impl Sozluk {
         dict_due(
             unix_now(),
             self.prefs.dict_checked,
+            self.prefs.dict_tried,
             self.prefs.auto_dict,
             crate::prefs::DEMO.load(std::sync::atomic::Ordering::Relaxed),
             self.dict_busy,
@@ -391,6 +407,16 @@ impl Sozluk {
         self.dict = Some(download::Event::Checking);
         let proxy = cx.proxy();
         std::thread::spawn(move || download::run(&dir, &|e| proxy.send(Msg::Dict(e))));
+    }
+
+    /// [`Self::start_dict`] for a check nobody asked for: the time is kept, so that a failed one
+    /// is not followed by another within [`DICT_RETRY`].
+    fn start_dict_auto(&mut self, cx: &mut Cx<'_, Msg>) {
+        if !self.dict_busy && self.data_dir.is_some() {
+            self.prefs.dict_tried = unix_now();
+            self.prefs.save();
+        }
+        self.start_dict(cx);
     }
 
     /// What the offline dictionary's worker said. A checked download is put in place at once:
@@ -1334,7 +1360,7 @@ impl App for Sozluk {
         self.refresh_counts();
         // The offline dictionary: once a day, or now when there is none at all.
         if self.dict_is_due(!self.store.has_crawl()) {
-            self.start_dict(cx);
+            self.start_dict_auto(cx);
         }
         // An app left open looks again every hour (the day's rule still holds).
         cx.timer_at(DICT_CHECK, cx.now() + DICT_LOOK);
@@ -1364,7 +1390,7 @@ impl App for Sozluk {
         }
         if name == DICT_CHECK {
             if self.dict_is_due(false) {
-                self.start_dict(cx);
+                self.start_dict_auto(cx);
             }
             cx.timer_at(DICT_CHECK, cx.now() + DICT_LOOK);
         }
@@ -1761,26 +1787,45 @@ mod tests {
         let day = 86_400;
         let now = 10 * day;
         // A day since the last check: due. Less than that: not.
-        assert!(dict_due(now, now - day, true, false, false, false));
-        assert!(!dict_due(now, now - day + 1, true, false, false, false));
+        assert!(dict_due(now, now - day, 0, true, false, false, false));
+        assert!(!dict_due(now, now - day + 1, 0, true, false, false, false));
         // Never checked.
-        assert!(dict_due(now, 0, true, false, false, false));
+        assert!(dict_due(now, 0, 0, true, false, false, false));
         // A clock that went back is not a day.
-        assert!(!dict_due(now, now + 5, true, false, false, false));
+        assert!(!dict_due(now, now + 5, 0, true, false, false, false));
+    }
+
+    #[test]
+    fn a_failed_check_is_not_repeated_every_hour() {
+        let (hour, day) = (3600, 86_400);
+        let now = 10 * day;
+        let due =
+            |checked, tried, missing| dict_due(now, checked, tried, true, false, false, missing);
+        // Tried an hour ago and no check came of it: wait for six hours.
+        assert!(!due(now - 2 * day, now - hour, false));
+        assert!(!due(now - 2 * day, now - 6 * hour + 1, false));
+        assert!(due(now - 2 * day, now - 6 * hour, false));
+        // A try that ended in a check is no failure: only the day counts.
+        assert!(due(now - day, now - day - 5, false));
+        assert!(due(now - day, now - day, false));
+        // No dictionary at all: the start asks anyway.
+        assert!(due(0, now - hour, true));
+        // Not asked by anyone yet: as before.
+        assert!(due(now - 2 * day, 0, false));
     }
 
     #[test]
     fn the_dictionary_check_waits_for_its_switch_demo_and_a_running_check() {
         let now = 10 * 86_400;
-        assert!(!dict_due(now, 0, false, false, false, false));
-        assert!(!dict_due(now, 0, true, true, false, false));
-        assert!(!dict_due(now, 0, true, false, true, false));
+        assert!(!dict_due(now, 0, 0, false, false, false, false));
+        assert!(!dict_due(now, 0, 0, true, true, false, false));
+        assert!(!dict_due(now, 0, 0, true, false, true, false));
         // No dictionary at all: now, even though it was checked an hour ago, but not while one
         // is running, or in demo, or with the switch off.
-        assert!(dict_due(now, now - 3600, true, false, false, true));
-        assert!(!dict_due(now, now - 3600, true, false, true, true));
-        assert!(!dict_due(now, now - 3600, true, true, false, true));
-        assert!(!dict_due(now, now - 3600, false, false, false, true));
+        assert!(dict_due(now, now - 3600, 0, true, false, false, true));
+        assert!(!dict_due(now, now - 3600, 0, true, false, true, true));
+        assert!(!dict_due(now, now - 3600, 0, true, true, false, true));
+        assert!(!dict_due(now, now - 3600, 0, false, false, false, true));
     }
 
     #[test]

@@ -229,7 +229,8 @@ impl Sozluk {
         // A dictionary downloaded last time but not yet put in place goes in before it is opened.
         if let Some(d) = data_dir.as_deref() {
             download::install_pending(d);
-            download::install_replaced_pending(d);
+            download::install_extra_pending(d, &download::REPLACED);
+            download::install_extra_pending(d, &download::HISTORY);
         }
         let store = Store::open(data_dir.as_deref());
         let history = History::open(data_dir.as_deref());
@@ -356,7 +357,7 @@ impl Sozluk {
             download::Event::Ready(_) => {
                 self.store = Store::closed();
                 let done = self.data_dir.as_deref().map(download::install);
-                self.reload_replaced();
+                self.reload_extras();
                 self.refresh_counts();
                 if let Some(w) = self.current.clone() {
                     self.lookup = self.store.lookup(&w);
@@ -382,7 +383,7 @@ impl Sozluk {
                 return;
             }
             download::Event::UpToDate(_) => {
-                if self.reload_replaced() {
+                if self.reload_extras() {
                     self.refresh_notes();
                     self.page_epoch += 1;
                 }
@@ -436,18 +437,25 @@ impl Sozluk {
         }
     }
 
-    /// Puts a downloaded `replaced.sqlite` in place, closing the one open first. Whether there was one.
-    fn reload_replaced(&mut self) -> bool {
+    /// Puts downloaded `replaced.sqlite` and `history.sqlite` in place, closing the open ones first.
+    /// Whether either was.
+    fn reload_extras(&mut self) -> bool {
         let Some(dir) = self.data_dir.clone() else {
             return false;
         };
-        if download::replaced_pending(&dir).is_none() {
-            return false;
+        let replaced = download::extra_pending(&dir, &download::REPLACED).is_some();
+        let history = download::extra_pending(&dir, &download::HISTORY).is_some();
+        if replaced {
+            self.replaced = None;
+            let _ = download::install_extra(&dir, &download::REPLACED);
+            self.replaced = Replaced::open(Some(&dir));
         }
-        self.replaced = None;
-        let _ = download::install_replaced(&dir);
-        self.replaced = Replaced::open(Some(&dir));
-        true
+        if history {
+            self.history = None;
+            let _ = download::install_extra(&dir, &download::HISTORY);
+            self.history = History::open(Some(&dir));
+        }
+        replaced || history
     }
 
     /// Reads what the history says of the open word. Done when the lookup changes, not per frame.

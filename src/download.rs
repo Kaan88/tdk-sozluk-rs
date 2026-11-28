@@ -10,10 +10,10 @@
 //! be put in place waits as `gts.sqlite.new` and [`install_pending`] puts it in place at the next
 //! start, before the database is opened.
 //!
-//! The server also publishes the entries TDK replaced or removed since the crawl began, as a
-//! second small database. It is kept as `replaced.sqlite` ("history.sqlite" is the archive built
-//! by `tools/build-history.py`), fetched after the main dictionary and in the same worker, and
-//! whatever goes wrong with it never fails or holds up the main dictionary.
+//! The server also publishes two smaller databases, fetched after the main dictionary in the same
+//! worker: [`REPLACED`], the entries TDK replaced or removed since the crawl began, and [`HISTORY`],
+//! the archive of how entries read in earlier years (built by `tools/build-history.py`). Whatever
+//! goes wrong with either never fails or holds up the main dictionary.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -22,10 +22,12 @@ use std::time::Duration;
 use serde_json::Value;
 
 /// The crawl's server (through a Cloudflare tunnel): `status.json`, `gts.sqlite.gz` and
-/// `replaced.sqlite.gz`.
+/// `replaced.sqlite.gz` and `history.sqlite.gz`.
 pub const BASE: &str = "https://sozluk.kweb.ovh";
 /// The most an unpacked snapshot may be: a broken or hostile file stops here, not at a full disk.
 const MAX_UNPACKED: u64 = 1 << 30;
+/// The most an unpacked replaced-entries or history database may be (the archive is about 25 MB).
+const MAX_EXTRA: u64 = 256 << 20;
 
 /// Every request carries the program's own name; the server answers nothing else.
 pub fn user_agent() -> String {
@@ -62,12 +64,12 @@ pub fn parse_status(json: &str) -> Option<Snapshot> {
     Some(Snapshot { written, sha256 })
 }
 
-/// The checksum of the replaced-entries database in a `status.json` (its `replaced.sha256`, of the
-/// unpacked file). Older servers have none.
-pub fn parse_replaced_status(json: &str) -> Option<String> {
+/// The checksum of an extra database in a `status.json` (its `<key>.sha256`, of the unpacked
+/// file). Older servers have none.
+pub fn parse_extra_status(json: &str, x: &Extra) -> Option<String> {
     let v: Value = serde_json::from_str(json).ok()?;
     let sha256 = v
-        .get("replaced")?
+        .get(x.status_key)?
         .get("sha256")?
         .as_str()?
         .trim()
@@ -146,9 +148,8 @@ fn status_of(e: ureq::Error) -> String {
     }
 }
 
-/// Asks the server for its newest snapshot, and the checksum of its replaced-entries database
-/// when it has one (blocking).
-fn remote() -> Result<(Snapshot, Option<String>), String> {
+/// Asks the server for its newest snapshot (blocking); gives the whole `status.json` too.
+fn remote() -> Result<(Snapshot, String), String> {
     let body = agent()
         .get(&format!("{BASE}/status.json"))
         .call()
@@ -157,7 +158,7 @@ fn remote() -> Result<(Snapshot, Option<String>), String> {
         .map_err(|e| e.to_string())?;
     let snap =
         parse_status(&body).ok_or_else(|| "the server's status is not readable".to_string())?;
-    Ok((snap, parse_replaced_status(&body)))
+    Ok((snap, body))
 }
 
 /// Counts the bytes read through it.
@@ -246,11 +247,13 @@ pub fn run(dir: &Path, send: &dyn Fn(Event) -> bool) {
 }
 
 fn fetch(dir: &Path, send: &dyn Fn(Event) -> bool) -> Result<Event, String> {
-    let (snap, replaced) = remote()?;
+    let (snap, status) = remote()?;
     let event = fetch_main(dir, send, snap)?;
-    if let Some(sha256) = replaced {
-        // Whatever goes wrong here, the dictionary is as good as it was.
-        let _ = fetch_replaced(dir, &sha256);
+    for x in [&REPLACED, &HISTORY] {
+        if let Some(sha256) = parse_extra_status(&status, x) {
+            // Whatever goes wrong here, the dictionary is as good as it was.
+            let _ = fetch_extra(dir, x, &sha256);
+        }
     }
     Ok(event)
 }
@@ -286,35 +289,70 @@ fn fetch_main(dir: &Path, send: &dyn Fn(Event) -> bool, snap: Snapshot) -> Resul
     Ok(Event::Ready(snap))
 }
 
-// ---- the replaced entries ---------------------------------------------------------------------
+// ---- the extra databases ----------------------------------------------------------------------
 
-const REPLACED_DB: &str = "replaced.sqlite";
+/// A database the server publishes beside the dictionary: kept in the data folder as `file`,
+/// fetched as `file.gz` when `status.json` names a new checksum under `status_key`.
+pub struct Extra {
+    /// `replaced.sqlite`
+    pub file: &'static str,
+    /// `replaced`: the name of its snapshot record (`replaced-snapshot.json`).
+    stem: &'static str,
+    status_key: &'static str,
+    /// The tables a good file has.
+    tables: &'static [(&'static str, &'static str)],
+}
 
-fn replaced_record(sha256: &str) -> String {
+/// The entries TDK replaced or removed since the crawl began.
+pub const REPLACED: Extra = Extra {
+    file: "replaced.sqlite",
+    stem: "replaced",
+    status_key: "replaced",
+    tables: &[("replaced", "word, data, fetched, replaced, now")],
+};
+
+/// How entries read in earlier years (`tools/build-history.py`).
+pub const HISTORY: Extra = Extra {
+    file: "history.sqlite",
+    stem: "history",
+    status_key: "history",
+    tables: &[
+        ("versions", "word, first, last, sources, meanings"),
+        ("spellings", "old, new, last_old, first_new"),
+    ],
+};
+
+impl Extra {
+    fn path(&self, dir: &Path, suffix: &str) -> PathBuf {
+        dir.join(format!("{}{suffix}", self.file))
+    }
+}
+
+fn extra_record(sha256: &str) -> String {
     serde_json::json!({ "sha256": sha256 }).to_string()
 }
 
-fn read_replaced_record(path: &Path) -> Option<String> {
+fn read_extra_record(path: &Path) -> Option<String> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
     v.get("sha256")?.as_str().map(str::to_string)
 }
 
-/// The checksum of the `replaced.sqlite` in place, as recorded when it was installed.
-pub fn replaced_installed(dir: &Path) -> Option<String> {
-    dir.join(REPLACED_DB)
+/// The checksum of the file in place, as recorded when it was installed.
+pub fn extra_installed(dir: &Path, x: &Extra) -> Option<String> {
+    x.path(dir, "")
         .is_file()
-        .then(|| read_replaced_record(&dir.join("replaced-snapshot.json")))?
+        .then(|| read_extra_record(&dir.join(format!("{}-snapshot.json", x.stem))))?
 }
 
-/// The checksum of a checked `replaced.sqlite.new` waiting to be put in place.
-pub fn replaced_pending(dir: &Path) -> Option<String> {
-    dir.join("replaced.sqlite.new")
+/// The checksum of a checked `<file>.new` waiting to be put in place.
+pub fn extra_pending(dir: &Path, x: &Extra) -> Option<String> {
+    x.path(dir, ".new")
         .is_file()
-        .then(|| read_replaced_record(&dir.join("replaced.sqlite.new.json")))?
+        .then(|| read_extra_record(&x.path(dir, ".new.json")))?
 }
 
-/// Whether the file at `path` is a replaced-entries database SQLite can read.
-pub fn check_replaced(path: &Path) -> Result<(), String> {
+/// Whether the file at `path` is a database SQLite can read with the tables `x` has.
+pub fn check_extra(path: &Path, x: &Extra) -> Result<(), String> {
     use rusqlite::{Connection, OpenFlags};
     let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| e.to_string())?;
@@ -324,40 +362,34 @@ pub fn check_replaced(path: &Path) -> Result<(), String> {
     if ok != "ok" {
         return Err(format!("the database is damaged ({ok})"));
     }
-    c.query_row(
-        "SELECT COUNT(*) FROM (SELECT word, data, fetched, replaced, now FROM replaced LIMIT 1)",
-        [],
-        |r| r.get::<_, i64>(0),
-    )
-    .map(|_| ())
-    .map_err(|e| e.to_string())
+    for (table, columns) in x.tables {
+        c.query_row(
+            &format!("SELECT COUNT(*) FROM (SELECT {columns} FROM {table} LIMIT 1)"),
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
-/// Keeps `bytes` (the unpacked replaced-entries database) as `replaced.sqlite.new`, if it is one.
-pub fn keep_replaced(dir: &Path, bytes: &[u8], sha256: &str) -> Result<(), String> {
+/// Keeps `bytes` (the unpacked database) as `<file>.new`, if it is one.
+pub fn keep_extra(dir: &Path, x: &Extra, bytes: &[u8], sha256: &str) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let part = dir.join("replaced.sqlite.download");
+    let part = x.path(dir, ".download");
     std::fs::write(&part, bytes).map_err(|e| e.to_string())?;
-    if let Err(e) = check_replaced(&part) {
+    if let Err(e) = check_extra(&part, x) {
         let _ = std::fs::remove_file(&part);
         return Err(e);
     }
-    std::fs::rename(&part, dir.join("replaced.sqlite.new")).map_err(|e| e.to_string())?;
-    std::fs::write(
-        dir.join("replaced.sqlite.new.json"),
-        replaced_record(sha256),
-    )
-    .map_err(|e| e.to_string())
+    std::fs::rename(&part, x.path(dir, ".new")).map_err(|e| e.to_string())?;
+    std::fs::write(x.path(dir, ".new.json"), extra_record(sha256)).map_err(|e| e.to_string())
 }
 
-/// Puts the waiting `replaced.sqlite.new` in place. Nothing may hold `replaced.sqlite` open.
-pub fn install_replaced(dir: &Path) -> Result<String, String> {
-    let sha256 = replaced_pending(dir).ok_or("no replaced entries are waiting")?;
-    let (db, new, prev) = (
-        dir.join(REPLACED_DB),
-        dir.join("replaced.sqlite.new"),
-        dir.join("replaced.sqlite.prev"),
-    );
+/// Puts the waiting `<file>.new` in place. Nothing may hold the file open.
+pub fn install_extra(dir: &Path, x: &Extra) -> Result<String, String> {
+    let sha256 = extra_pending(dir, x).ok_or("no downloaded file is waiting")?;
+    let (db, new, prev) = (x.path(dir, ""), x.path(dir, ".new"), x.path(dir, ".prev"));
     if db.exists() {
         std::fs::rename(&db, &prev).map_err(|e| e.to_string())?;
     }
@@ -368,29 +400,32 @@ pub fn install_replaced(dir: &Path) -> Result<String, String> {
         return Err(e.to_string());
     }
     let _ = std::fs::remove_file(&prev);
-    let _ = std::fs::write(dir.join("replaced-snapshot.json"), replaced_record(&sha256));
-    let _ = std::fs::remove_file(dir.join("replaced.sqlite.new.json"));
+    let _ = std::fs::write(
+        dir.join(format!("{}-snapshot.json", x.stem)),
+        extra_record(&sha256),
+    );
+    let _ = std::fs::remove_file(x.path(dir, ".new.json"));
     Ok(sha256)
 }
 
-/// [`install_replaced`] for a file left waiting; call before opening the database.
-pub fn install_replaced_pending(dir: &Path) -> Option<String> {
-    replaced_pending(dir).and_then(|_| install_replaced(dir).ok())
+/// [`install_extra`] for a file left waiting; call before opening the database.
+pub fn install_extra_pending(dir: &Path, x: &Extra) -> Option<String> {
+    extra_pending(dir, x).and_then(|_| install_extra(dir, x).ok())
 }
 
-/// Downloads the replaced entries unless they are the ones in place (or waiting).
-fn fetch_replaced(dir: &Path, sha256: &str) -> Result<(), String> {
-    if replaced_installed(dir).as_deref() == Some(sha256)
-        || replaced_pending(dir).as_deref() == Some(sha256)
+/// Downloads the file unless it is the one in place (or waiting).
+fn fetch_extra(dir: &Path, x: &Extra, sha256: &str) -> Result<(), String> {
+    if extra_installed(dir, x).as_deref() == Some(sha256)
+        || extra_pending(dir, x).as_deref() == Some(sha256)
     {
         return Ok(());
     }
     let resp = agent()
-        .get(&format!("{BASE}/replaced.sqlite.gz"))
+        .get(&format!("{BASE}/{}.gz", x.file))
         .call()
         .map_err(status_of)?;
-    let bytes = unpack(resp.into_reader(), sha256, MAX_UNPACKED)?;
-    keep_replaced(dir, &bytes, sha256)
+    let bytes = unpack(resp.into_reader(), sha256, MAX_EXTRA)?;
+    keep_extra(dir, x, &bytes, sha256)
 }
 
 #[cfg(test)]
@@ -545,62 +580,102 @@ mod tests {
         std::fs::read(path).unwrap()
     }
 
+    fn history_db(path: &Path, rows: usize) -> Vec<u8> {
+        let c = rusqlite::Connection::open(path).unwrap();
+        c.execute_batch(
+            "CREATE TABLE versions(word TEXT, first TEXT, last TEXT, sources TEXT, meanings TEXT);
+             CREATE TABLE spellings(old TEXT, new TEXT, last_old TEXT, first_new TEXT);
+             CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);",
+        )
+        .unwrap();
+        for i in 0..rows {
+            c.execute(
+                "INSERT INTO versions VALUES (?1, '2007', '2019', 'copy 2007', '[]')",
+                [format!("w{i}")],
+            )
+            .unwrap();
+        }
+        drop(c);
+        std::fs::read(path).unwrap()
+    }
+
     #[test]
-    fn the_status_names_the_replaced_entries_when_the_server_has_them() {
-        let sha = "ab".repeat(32);
+    fn the_status_names_the_extra_databases_when_the_server_has_them() {
+        let (a, b) = ("ab".repeat(32), "cd".repeat(32));
         let with = format!(
-            r#"{{"written":"x","replaced":{{"sha256":"{}","entries":6}}}}"#,
-            sha.to_uppercase()
+            r#"{{"written":"x","replaced":{{"sha256":"{}","entries":6}},"history":{{"sha256":"{b}","entries":9}}}}"#,
+            a.to_uppercase()
         );
-        assert_eq!(parse_replaced_status(&with), Some(sha));
+        assert_eq!(parse_extra_status(&with, &REPLACED), Some(a));
+        assert_eq!(parse_extra_status(&with, &HISTORY), Some(b.clone()));
+        let only = format!(r#"{{"history":{{"sha256":"{b}"}}}}"#);
+        assert_eq!(parse_extra_status(&only, &REPLACED), None);
+        assert_eq!(parse_extra_status(&only, &HISTORY), Some(b));
         for none in [
             r#"{"written":"x"}"#,
-            r#"{"replaced":{"entries":6}}"#,
-            r#"{"replaced":{"sha256":"abc"}}"#,
-            r#"{"replaced":"x"}"#,
+            r#"{"history":{"entries":6}}"#,
+            r#"{"history":{"sha256":"abc"}}"#,
+            r#"{"history":"x"}"#,
             "",
         ] {
-            assert_eq!(parse_replaced_status(none), None, "{none}");
+            assert_eq!(parse_extra_status(none, &HISTORY), None, "{none}");
         }
     }
 
     #[test]
-    fn kept_replaced_entries_are_checked_and_put_in_place_beside_the_dictionary() {
-        let d = temp("replaced");
-        let first = replaced_db(&d.join("first.sqlite"), 2);
-        let second = replaced_db(&d.join("second.sqlite"), 3);
+    fn kept_extra_files_are_checked_and_put_in_place_beside_the_dictionary() {
+        let d = temp("extra");
         let main = crawl_db(&d.join("gts.sqlite"), &["ev"]);
+        for (x, make) in [
+            (&REPLACED, replaced_db as fn(&Path, usize) -> Vec<u8>),
+            (&HISTORY, history_db),
+        ] {
+            let first = make(&d.join("first.sqlite"), 2);
+            let second = make(&d.join("second.sqlite"), 3);
+            assert_eq!(extra_installed(&d, x), None);
+            keep_extra(&d, x, &first, &sha(&first)).unwrap();
+            assert_eq!(extra_pending(&d, x), Some(sha(&first)));
+            assert_eq!(install_extra_pending(&d, x), Some(sha(&first)));
+            assert_eq!(extra_installed(&d, x), Some(sha(&first)));
+            assert_eq!(extra_pending(&d, x), None);
 
-        assert_eq!(replaced_installed(&d), None);
-        keep_replaced(&d, &first, &sha(&first)).unwrap();
-        assert_eq!(replaced_pending(&d), Some(sha(&first)));
-        assert_eq!(install_replaced(&d), Ok(sha(&first)));
-        assert_eq!(replaced_installed(&d), Some(sha(&first)));
-        assert_eq!(replaced_pending(&d), None);
-
-        keep_replaced(&d, &second, &sha(&second)).unwrap();
-        assert_eq!(install_replaced(&d), Ok(sha(&second)));
-        assert_eq!(std::fs::read(d.join("replaced.sqlite")).unwrap(), second);
-        assert!(!d.join("replaced.sqlite.prev").exists());
-        assert_eq!(replaced_installed(&d), Some(sha(&second)));
-        assert!(install_replaced(&d).is_err());
-        // The dictionary is not touched.
+            keep_extra(&d, x, &second, &sha(&second)).unwrap();
+            assert_eq!(install_extra(&d, x), Ok(sha(&second)));
+            assert_eq!(std::fs::read(d.join(x.file)).unwrap(), second);
+            assert!(!d.join(format!("{}.prev", x.file)).exists());
+            assert_eq!(extra_installed(&d, x), Some(sha(&second)));
+            assert!(install_extra(&d, x).is_err());
+        }
+        // Each has its own record, and the dictionary is not touched.
+        assert_ne!(
+            extra_installed(&d, &REPLACED),
+            extra_installed(&d, &HISTORY)
+        );
         assert_eq!(std::fs::read(d.join("gts.sqlite")).unwrap(), main);
         assert_eq!(installed(&d), None);
         let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
-    fn a_file_that_is_not_a_replaced_database_is_not_kept() {
-        let d = temp("replaced-reject");
+    fn a_file_without_the_right_tables_is_not_kept() {
+        let d = temp("extra-reject");
         let junk = b"not a database at all".to_vec();
-        assert!(keep_replaced(&d, &junk, &sha(&junk)).is_err());
-        // A crawl database is a database, but not this one.
-        let other = crawl_db(&d.join("other.sqlite"), &["ev"]);
-        assert!(keep_replaced(&d, &other, &sha(&other)).is_err());
-        assert_eq!(replaced_pending(&d), None);
+        let crawl = crawl_db(&d.join("crawl.sqlite"), &["ev"]);
+        let replaced = replaced_db(&d.join("replaced.sqlite"), 1);
+        let history = history_db(&d.join("history.sqlite"), 1);
+        for (x, bad) in [
+            (&REPLACED, &junk),
+            (&REPLACED, &crawl),
+            (&REPLACED, &history),
+            (&HISTORY, &junk),
+            (&HISTORY, &crawl),
+            (&HISTORY, &replaced),
+        ] {
+            assert!(keep_extra(&d, x, bad, &sha(bad)).is_err());
+            assert_eq!(extra_pending(&d, x), None);
+        }
         assert!(
-            !d.join("replaced.sqlite.new").exists() && !d.join("replaced.sqlite.download").exists()
+            !d.join("history.sqlite.new").exists() && !d.join("history.sqlite.download").exists()
         );
         let _ = std::fs::remove_dir_all(&d);
     }

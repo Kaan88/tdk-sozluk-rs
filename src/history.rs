@@ -421,6 +421,9 @@ fn quote(s: &str) -> String {
 /// `history.sqlite`, open read-only.
 pub struct History {
     conn: Connection,
+    /// How many headwords it has, and when it was built (`meta`), for the Settings tab.
+    pub words: u64,
+    pub built: String,
 }
 
 impl History {
@@ -441,7 +444,18 @@ impl History {
             .ok()?;
         conn.prepare("SELECT old, new, first_new FROM spellings WHERE new = ''")
             .ok()?;
-        Some(History { conn })
+        let words = conn
+            .query_row("SELECT COUNT(DISTINCT word) FROM versions", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .map_or(0, |n| n.max(0) as u64);
+        let built = conn
+            .query_row("SELECT value FROM meta WHERE key = 'built'", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .map(|b| day(&b))
+            .unwrap_or_default();
+        Some(History { conn, words, built })
     }
 
     fn versions(&self, word: &str) -> Vec<Version> {
@@ -664,12 +678,34 @@ impl Replaced {
     }
 }
 
-/// What the Database tab says when there is no history database.
-pub fn missing_text() -> &'static str {
-    tl(
-        "history.sqlite bulunamadı; geçmiş notları gösterilmez. Dosyayı sozluk.exe'nin yanına ya da %LOCALAPPDATA%\\sozluk klasörüne koyun ya da SOZLUK_HISTORY'yi ayarlayın.",
-        "No history.sqlite found, so there are no history notes. Put the file next to sozluk.exe or in %LOCALAPPDATA%\\sozluk, or set SOZLUK_HISTORY.",
-    )
+/// What the Settings tab says of the history database: when it is there, what it holds; when it is
+/// not, that it will come with the dictionary, or where to put it.
+pub fn status_text(h: Option<&History>, downloads: bool) -> String {
+    match h {
+        Some(h) => {
+            let words = crate::draw::fmt_n(h.words);
+            if h.built.is_empty() {
+                tf!("Geçmiş: {} sözcük", "History: {} words", words)
+            } else {
+                tf!(
+                    "Geçmiş: {} sözcük, {}",
+                    "History: {} words, built {}",
+                    words,
+                    h.built
+                )
+            }
+        }
+        None if downloads => tl(
+            "Geçmiş notları için history.sqlite, sözlükle birlikte indirilecek.",
+            "history.sqlite will be downloaded with the dictionary.",
+        )
+        .to_string(),
+        None => tl(
+            "history.sqlite bulunamadı; geçmiş notları gösterilmez. Dosyayı sozluk.exe'nin yanına ya da %LOCALAPPDATA%\\sozluk klasörüne koyun ya da SOZLUK_HISTORY'yi ayarlayın.",
+            "No history.sqlite found, so there are no history notes. Put the file next to sozluk.exe or in %LOCALAPPDATA%\\sozluk, or set SOZLUK_HISTORY.",
+        )
+        .to_string(),
+    }
 }
 
 #[cfg(test)]

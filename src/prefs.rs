@@ -34,6 +34,10 @@ pub struct Prefs {
     pub history_notes: bool,
     /// When the offline dictionary was last checked (seconds since 1970).
     pub dict_checked: u64,
+    /// The window's close hides it to the tray instead of quitting.
+    pub tray_close: bool,
+    /// The window's minimise hides it to the tray instead of the taskbar.
+    pub tray_min: bool,
     pub pinned: Vec<String>,
     pub history: Vec<String>,
     /// Words the line check takes as names.
@@ -58,6 +62,8 @@ impl Default for Prefs {
             auto_dict: true,
             history_notes: true,
             dict_checked: 0,
+            tray_close: false,
+            tray_min: false,
             pinned: Vec::new(),
             history: Vec::new(),
             ignore: Vec::new(),
@@ -91,12 +97,16 @@ impl Prefs {
     }
 
     pub fn load() -> Prefs {
+        match Prefs::path().and_then(|path| settings::read(&path).ok().flatten()) {
+            Some(text) => Prefs::parse(&text),
+            None => Prefs::default(),
+        }
+    }
+
+    fn parse(text: &str) -> Prefs {
         let mut p = Prefs::default();
-        let Some(text) = Prefs::path().and_then(|path| settings::read(&path).ok().flatten()) else {
-            return p;
-        };
         let (mut x, mut y, mut fw, mut fh) = (None, None, None, None);
-        for (k, v) in settings::pairs(&text) {
+        for (k, v) in settings::pairs(text) {
             match k {
                 "theme" => p.mode = Mode::from_key(v),
                 "lang" => p.lang = Lang::from_key(v),
@@ -108,6 +118,8 @@ impl Prefs {
                 "auto_dict" => p.auto_dict = v != "0",
                 "history_notes" => p.history_notes = v != "0",
                 "dict_checked" => p.dict_checked = v.parse().unwrap_or(0),
+                "tray_close" => p.tray_close = v == "1",
+                "tray_min" => p.tray_min = v == "1",
                 "pinned" => p.pinned = list(v),
                 "history" => p.history = list(v),
                 "ignore" => p.ignore = list(v),
@@ -129,6 +141,10 @@ impl Prefs {
         if let Some(d) = path.parent() {
             let _ = std::fs::create_dir_all(d);
         }
+        let _ = settings::write_atomic(&path, &self.render());
+    }
+
+    fn render(&self) -> String {
         let b = |x: bool| if x { "1" } else { "0" };
         let mut w = Writer::new("sozluk");
         w.line("theme", self.mode.key());
@@ -141,6 +157,8 @@ impl Prefs {
         w.line("auto_dict", b(self.auto_dict));
         w.line("history_notes", b(self.history_notes));
         w.line("dict_checked", &self.dict_checked.to_string());
+        w.line("tray_close", b(self.tray_close));
+        w.line("tray_min", b(self.tray_min));
         w.line("pinned", &join(&self.pinned));
         w.line("history", &join(&self.history));
         w.line("ignore", &join(&self.ignore));
@@ -153,7 +171,7 @@ impl Prefs {
             w.line("full_w", &format!("{fw:.0}"));
             w.line("full_h", &format!("{fh:.0}"));
         }
-        let _ = settings::write_atomic(&path, &w.finish());
+        w.finish()
     }
 
     /// The window size for the current view: Full as the user left it, compact always the same.
@@ -189,5 +207,33 @@ impl Prefs {
             self.pinned.insert(0, w.to_string());
             true
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tray_switches_are_off_by_default() {
+        let p = Prefs::default();
+        assert!(!p.tray_close && !p.tray_min);
+        // A settings file from before them leaves both off.
+        let p = Prefs::parse(&Prefs::default().render().replace("tray_close=0", ""));
+        assert!(!p.tray_close && !p.tray_min);
+    }
+
+    #[test]
+    fn the_tray_switches_survive_a_save() {
+        let mut p = Prefs {
+            tray_close: true,
+            ..Prefs::default()
+        };
+        let back = Prefs::parse(&p.render());
+        assert!(back.tray_close && !back.tray_min);
+        p.tray_close = false;
+        p.tray_min = true;
+        let back = Prefs::parse(&p.render());
+        assert!(!back.tray_close && back.tray_min);
     }
 }

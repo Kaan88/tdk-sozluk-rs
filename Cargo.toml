@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 # The toolkit, pinned like the Markdown apps pin it.
 mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "ffffe3e77860fc393b81c52e9a170b3a6e827013", features = ["host"] }
+mdshared-text = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "ffffe3e77860fc393b81c52e9a170b3a6e827013" }
 mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "ffffe3e77860fc393b81c52e9a170b3a6e827013" }
 # The toolkit's own winit, for the window level and the window size.
 winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] }

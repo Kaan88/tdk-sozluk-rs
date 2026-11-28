@@ -2505,6 +2505,7 @@ version = "0.5.1"
 dependencies = [
  "flate2",
  "mdshared-app",
+ "mdshared-text",
  "mdshared-ui",
  "rusqlite",
  "serde_json",

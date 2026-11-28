@@ -14,6 +14,7 @@ use mdshared_ui::menu::Item;
 use mdshared_ui::platform;
 use mdshared_ui::submenu::{Cascade, Outcome};
 use mdshared_ui::textfield::{ContextAction, FieldHit, Pointer, TextField};
+use mdshared_ui::tray::{self, Tray};
 use winit::dpi::LogicalSize;
 use winit::window::WindowLevel;
 
@@ -94,6 +95,10 @@ pub enum Hit {
     DictCheck,
     /// The notes on how an entry used to read, on or off.
     DbHistory,
+    /// Close hides the window to the tray, on or off.
+    TrayClose,
+    /// Minimise hides the window to the tray, on or off.
+    TrayMin,
     Retry,
     Content,
 }
@@ -102,6 +107,8 @@ pub enum Msg {
     Live(String, Result<Option<String>, String>),
     /// From the offline dictionary's worker.
     Dict(download::Event),
+    /// The tray icon has something to say: take it with `Tray::events`.
+    Tray,
 }
 
 pub struct Toast {
@@ -190,6 +197,12 @@ pub struct Sozluk {
     pub dict: Option<download::Event>,
     pub dict_busy: bool,
     pub dict_installed: Option<download::Snapshot>,
+    /// The tray icon: there only while a tray switch is on or the window is in the tray.
+    tray: Option<Tray>,
+    /// The window is hidden to the tray.
+    in_tray: bool,
+    /// There is no tray on this system (or none could be made): the switches are off.
+    pub tray_unavailable: bool,
 }
 
 pub use mdshared_ui::gfx::Rect;
@@ -202,6 +215,22 @@ pub enum Field {
 }
 
 const FIELD_SCROLL: &str = "field-scroll";
+/// The timer that looks again, now and then, whether the offline dictionary is due.
+const DICT_CHECK: &str = "dict-check";
+const DICT_LOOK: Duration = Duration::from_secs(3600);
+/// The least time between two checks of the offline dictionary.
+const DICT_EVERY: u64 = 86_400;
+/// The tray menu's items.
+const TRAY_SHOW: u32 = 1;
+const TRAY_QUIT: u32 = 2;
+
+/// Whether the offline dictionary is to be checked now: the switch is on, this is not `--demo`,
+/// no check is running, and a day has passed since the last (or `missing`: there is no
+/// dictionary at all, which only the start asks about, so that a failing check is not repeated
+/// every hour).
+fn dict_due(now: u64, checked: u64, auto: bool, demo: bool, busy: bool, missing: bool) -> bool {
+    auto && !demo && !busy && (missing || now.saturating_sub(checked) >= DICT_EVERY)
+}
 /// The largest file a drop is checked from: a film's subtitles are about 100 KB (twice that in
 /// UTF-16); a film, or a text so long the check page would crawl, is not read.
 const MAX_DROPPED: u64 = 1 << 20;
@@ -293,6 +322,9 @@ impl Sozluk {
             dict: None,
             dict_busy: false,
             dict_installed: None,
+            tray: None,
+            in_tray: false,
+            tray_unavailable: cfg!(not(any(windows, target_os = "linux"))),
         };
         if let Some(w) = s.prefs.last.clone() {
             s.open_word(&w, false);
@@ -334,6 +366,17 @@ impl Sozluk {
         self.counts = self.store.crawl_counts();
         self.cache_n = self.store.cache_count();
         self.dict_installed = self.data_dir.as_deref().and_then(download::installed);
+    }
+
+    fn dict_is_due(&self, missing: bool) -> bool {
+        dict_due(
+            unix_now(),
+            self.prefs.dict_checked,
+            self.prefs.auto_dict,
+            crate::prefs::DEMO.load(std::sync::atomic::Ordering::Relaxed),
+            self.dict_busy,
+            missing,
+        )
     }
 
     /// Starts the offline dictionary's worker, unless one is running or there is no data folder.
@@ -772,11 +815,12 @@ impl Sozluk {
 
     fn activate(&mut self, cx: &mut Cx<'_, Msg>, h: Hit) {
         match h {
-            Hit::Close => {
-                self.prefs.save();
-                cx.exit();
+            Hit::Close => return self.close(cx),
+            Hit::Min => {
+                if !self.prefs.tray_min || !self.hide_to_tray(cx) {
+                    cx.minimize();
+                }
             }
-            Hit::Min => cx.minimize(),
             Hit::Max => cx.toggle_maximize(),
             Hit::Theme(i) => self.set_mode(cx, Mode::ALL[i]),
             Hit::Backdrop(i) => self.set_backdrop(cx, Backdrop::from_index(i)),
@@ -785,6 +829,7 @@ impl Sozluk {
                 self.prefs.lang = l;
                 crate::lang::set(l);
                 self.prefs.save();
+                self.tray_menu();
                 self.toast(cx, l.name());
                 cx.request_redraw_all();
             }
@@ -921,6 +966,18 @@ impl Sozluk {
                 self.prefs.save();
                 self.refresh_notes();
             }
+            Hit::TrayClose | Hit::TrayMin => {
+                if !self.tray_unavailable {
+                    let on = if h == Hit::TrayClose {
+                        &mut self.prefs.tray_close
+                    } else {
+                        &mut self.prefs.tray_min
+                    };
+                    *on = !*on;
+                    self.sync_tray(cx);
+                    self.prefs.save();
+                }
+            }
             Hit::Retry => {
                 self.live_blocked_until = None;
                 self.live_error = None;
@@ -937,6 +994,122 @@ impl Sozluk {
             Hit::Title | Hit::Content => {}
         }
         cx.request_redraw_all();
+    }
+
+    /// The window's close: quit, or to the tray when that is on and there is a tray.
+    fn close(&mut self, cx: &mut Cx<'_, Msg>) {
+        if self.prefs.tray_close && self.hide_to_tray(cx) {
+            return;
+        }
+        self.quit(cx);
+    }
+
+    fn quit(&mut self, cx: &mut Cx<'_, Msg>) {
+        self.prefs.save();
+        cx.exit();
+    }
+
+    /// Hides the window and keeps the tray icon to bring it back. False, with the window as it
+    /// was, when there is no tray (or the system cannot hide the window): the caller closes or
+    /// minimises as usual, so a hidden window never has no way back.
+    fn hide_to_tray(&mut self, cx: &mut Cx<'_, Msg>) -> bool {
+        self.in_tray = true;
+        self.sync_tray(cx);
+        if self.tray.is_none() {
+            self.in_tray = false;
+            return false;
+        }
+        // A window the system minimised comes back hidden, not into the taskbar.
+        if cx.window().is_minimized().unwrap_or(false) {
+            cx.window().set_minimized(false);
+        }
+        cx.hide_window();
+        if !cx.hidden() {
+            // Wayland cannot hide a window.
+            self.in_tray = false;
+            self.sync_tray(cx);
+            return false;
+        }
+        self.prefs.save();
+        self.tray_menu();
+        true
+    }
+
+    fn show_from_tray(&mut self, cx: &mut Cx<'_, Msg>) {
+        self.in_tray = false;
+        cx.show_window();
+        cx.window().focus_window();
+        self.sync_tray(cx);
+        self.tray_menu();
+        cx.request_redraw_all();
+    }
+
+    /// Makes the tray icon as the switches and the window ask: there when a switch is on or the
+    /// window is in the tray, gone otherwise. A tray that cannot be made turns the switches off.
+    fn sync_tray(&mut self, cx: &mut Cx<'_, Msg>) {
+        let want = self.prefs.tray_close || self.prefs.tray_min || self.in_tray;
+        if !want {
+            self.tray = None;
+        } else if self.tray.is_none() && !self.tray_unavailable {
+            let proxy = cx.proxy();
+            let identity = tray::Identity {
+                name: "Sözlük",
+                id: "sozluk",
+            };
+            const SMALL: &[u8] = include_bytes!("../assets/icon-32.rgba");
+            let made = mdshared_text::image::Image::new(32, 32, SMALL.to_vec())
+                .ok_or_else(|| std::io::Error::other("the icon is damaged"))
+                .and_then(|icon| {
+                    Tray::new(&identity, &icon, move || {
+                        proxy.send(Msg::Tray);
+                    })
+                });
+            match made {
+                Ok(mut t) => {
+                    let _ = t.set_tooltip("Sözlük");
+                    self.tray = Some(t);
+                    self.tray_menu();
+                }
+                Err(_) => self.tray_unavailable = true,
+            }
+        }
+        if self.tray_unavailable {
+            self.prefs.tray_close = false;
+            self.prefs.tray_min = false;
+        }
+    }
+
+    /// The tray's menu in the interface language: Show or Hide, and Quit.
+    fn tray_menu(&mut self) {
+        let show = if self.in_tray {
+            tl("&Göster", "&Show")
+        } else {
+            tl("&Gizle", "&Hide")
+        };
+        if let Some(t) = &mut self.tray {
+            let _ = t.set_menu(&[
+                Item::new(TRAY_SHOW, show),
+                Item::new(TRAY_QUIT, tl("&Çık", "&Quit")).sep(),
+            ]);
+        }
+    }
+
+    /// What the person did with the tray icon.
+    fn tray_events(&mut self, cx: &mut Cx<'_, Msg>) {
+        let events = self.tray.as_ref().map(Tray::events).unwrap_or_default();
+        for e in events {
+            match e {
+                tray::Event::Clicked | tray::Event::Chosen(TRAY_SHOW) => {
+                    if self.in_tray {
+                        self.show_from_tray(cx);
+                    } else {
+                        self.hide_to_tray(cx);
+                    }
+                }
+                tray::Event::Chosen(TRAY_QUIT) => return self.quit(cx),
+                _ => {}
+            }
+        }
     }
 
     fn key(&mut self, cx: &mut Cx<'_, Msg>, k: KeyPress) {
@@ -1157,13 +1330,12 @@ impl App for Sozluk {
         }
         self.refresh_counts();
         // The offline dictionary: once a day, or now when there is none at all.
-        if self.prefs.auto_dict
-            && !crate::prefs::DEMO.load(std::sync::atomic::Ordering::Relaxed)
-            && (!self.store.has_crawl()
-                || unix_now().saturating_sub(self.prefs.dict_checked) >= 86_400)
-        {
+        if self.dict_is_due(!self.store.has_crawl()) {
             self.start_dict(cx);
         }
+        // An app left open looks again every hour (the day's rule still holds).
+        cx.timer_at(DICT_CHECK, cx.now() + DICT_LOOK);
+        self.sync_tray(cx);
         if self.demo_switch {
             cx.timer_at("demo-switch", cx.now() + Duration::from_millis(1500));
         }
@@ -1187,6 +1359,12 @@ impl App for Sozluk {
             }
             self.arm_field_scroll(cx);
         }
+        if name == DICT_CHECK {
+            if self.dict_is_due(false) {
+                self.start_dict(cx);
+            }
+            cx.timer_at(DICT_CHECK, cx.now() + DICT_LOOK);
+        }
         if name == "clipboard" {
             self.poll_clipboard(cx);
         }
@@ -1201,6 +1379,7 @@ impl App for Sozluk {
         let (w, r) = match m {
             Msg::Live(w, r) => (w, r),
             Msg::Dict(e) => return self.dict_event(cx, e),
+            Msg::Tray => return self.tray_events(cx),
         };
         self.live_pending.remove(&w);
         match r {
@@ -1492,10 +1671,7 @@ impl App for Sozluk {
                 cx.request_redraw_all();
             }
             Event::Resize { .. } => cx.request_redraw_all(),
-            Event::CloseRequested => {
-                self.prefs.save();
-                cx.exit();
-            }
+            Event::CloseRequested => self.close(cx),
             _ => {}
         }
     }
@@ -1504,7 +1680,18 @@ impl App for Sozluk {
         // Position (both views) and the Full view's size are kept; saved on close. Not while
         // minimized (Windows parks the window at -32000) or maximized.
         let w = cx.window();
-        let parked = w.is_minimized().unwrap_or(false) || w.is_maximized();
+        let minimized = w.is_minimized().unwrap_or(false);
+        let parked = minimized || w.is_maximized();
+        // The system's own minimise, with the tray asked for: to the tray instead.
+        if self.prefs.tray_min
+            && !self.in_tray
+            && minimized
+            && matches!(event, winit::event::WindowEvent::Resized(_))
+        {
+            self.hide_to_tray(cx);
+            return;
+        }
+        let w = cx.window();
         match event {
             winit::event::WindowEvent::Moved(p) if !parked && p.x > -30000 && p.y > -30000 => {
                 self.prefs.pos = Some((p.x, p.y));
@@ -1564,6 +1751,33 @@ mod tests {
         assert_eq!(nearest_in(text, (320.0, 25.0)), (299.5, 20.0));
         // Inside: unchanged.
         assert_eq!(nearest_in(text, (150.0, 15.0)), (150.0, 15.0));
+    }
+
+    #[test]
+    fn the_dictionary_is_checked_once_a_day() {
+        let day = 86_400;
+        let now = 10 * day;
+        // A day since the last check: due. Less than that: not.
+        assert!(dict_due(now, now - day, true, false, false, false));
+        assert!(!dict_due(now, now - day + 1, true, false, false, false));
+        // Never checked.
+        assert!(dict_due(now, 0, true, false, false, false));
+        // A clock that went back is not a day.
+        assert!(!dict_due(now, now + 5, true, false, false, false));
+    }
+
+    #[test]
+    fn the_dictionary_check_waits_for_its_switch_demo_and_a_running_check() {
+        let now = 10 * 86_400;
+        assert!(!dict_due(now, 0, false, false, false, false));
+        assert!(!dict_due(now, 0, true, true, false, false));
+        assert!(!dict_due(now, 0, true, false, true, false));
+        // No dictionary at all: now, even though it was checked an hour ago, but not while one
+        // is running, or in demo, or with the switch off.
+        assert!(dict_due(now, now - 3600, true, false, false, true));
+        assert!(!dict_due(now, now - 3600, true, false, true, true));
+        assert!(!dict_due(now, now - 3600, true, true, false, true));
+        assert!(!dict_due(now, now - 3600, false, false, false, true));
     }
 
     #[test]

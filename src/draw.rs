@@ -2346,7 +2346,9 @@ fn draw_database(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) ->
         let ry = card.y + 8.0 + 40.0 * i as f32;
         let tr = Rect::new(card.right() - 52.0, ry + 10.0, 38.0, 20.0);
         w::toggle(p, g.anim, &g.c, tr, on, id);
-        let ink = if off { pal.faint } else { pal.text };
+        // Without a tray, a switch that is on can still be turned off.
+        let live = !off || on;
+        let ink = if live { pal.text } else { pal.faint };
         p.text(
             Face::Ui,
             13.0,
@@ -2356,7 +2358,7 @@ fn draw_database(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) ->
             ink,
             card.w - 80.0,
         );
-        if !off {
+        if live {
             g.hit(Rect::new(card.x, ry, card.w, 40.0), hit);
         }
     }

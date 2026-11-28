@@ -327,11 +327,26 @@ fn meaning_notes(entries: &[(usize, &Entry)], many: bool, hist: &[Version]) -> V
     }
     // (reworded, entry, number, year, form it was added after) of each meaning that changed.
     let mut changed: Vec<(bool, Option<String>, usize, String, usize)> = Vec::new();
-    for (label, n, p) in &cur {
+    for (i, (label, n, p)) in cur.iter().enumerate() {
         if p.is_empty() {
             continue;
         }
-        let m: Vec<Match> = hist.iter().map(|v| find_in(p, &v.plain)).collect();
+        // An old meaning that another of today's meanings has as it is cannot be this one's old
+        // wording: a new meaning worded like an old one is an addition.
+        let m: Vec<Match> = hist
+            .iter()
+            .map(|v| {
+                let own: Vec<String> = v
+                    .plain
+                    .iter()
+                    .filter(|q| {
+                        *q == p || !cur.iter().enumerate().any(|(j, c)| j != i && c.2 == **q)
+                    })
+                    .cloned()
+                    .collect();
+                find_in(p, &own)
+            })
+            .collect();
         // Added after the newest form that lacks it: a copy of the site's page only can miss
         // homographs, so its gaps prove nothing.
         let missing = (0..=last)
@@ -342,7 +357,11 @@ fn meaning_notes(entries: &[(usize, &Entry)], many: bool, hist: &[Version]) -> V
             None => {
                 // Reworded after the newest form that only has something like it, unless an older
                 // form has it as it is (the text went back).
-                let Some(similar) = (0..=last).rev().find(|&v| m[v] == Match::Similar) else {
+                // A copy of the site's page only can have parse artefacts: it does not count.
+                let Some(similar) = (0..=last)
+                    .rev()
+                    .find(|&v| m[v] == Match::Similar && !hist[v].wayback_only())
+                else {
                     continue;
                 };
                 if (0..similar).any(|v| m[v] == Match::Exact) {
@@ -690,7 +709,13 @@ impl Replaced {
                 let mut es = parse(&inflate(&data)?)?;
                 // TDK's answer for a word brings others spelled like it (`hala`: `hâlâ`): only
                 // the entries of this word are its forms, as in the lookup.
-                keep_asked(&mut es, word);
+                // Exactly as spelled, when there are any: `ali` and `Ali` are two entries of one
+                // answer, and neither is the other's form.
+                if es.iter().any(|e| e.headword == word) {
+                    es.retain(|e| e.headword == word);
+                } else {
+                    keep_asked(&mut es, word);
+                }
                 let texts = es
                     .iter()
                     .flat_map(|e| e.meanings.iter().map(|m| m.text.clone()))
@@ -1209,6 +1234,53 @@ mod tests {
             notes(None, Some(&r), "hâla", &es, |_| false)[0].text(),
             "A meaning was removed after 2026: “Kuzey Afrika'da yetişen bir bitki”."
         );
+        // Two entries of one answer, ali and Ali: each is compared with its own.
+        let r = replaced_entries(&[(
+            "ali",
+            "2026-11-28 04:00:00",
+            "2026-12-01",
+            "ok",
+            vec![("ali", &[A][..]), ("Ali", &[B, C][..])],
+        )]);
+        let es = [entry("ali", &[A]), entry("Ali", &[B, C])];
+        let got: Vec<String> = notes(None, Some(&r), "ali", &es, |_| false)
+            .iter()
+            .map(Note::text)
+            .collect();
+        assert!(got.is_empty(), "{got:?}");
+    }
+
+    #[test]
+    fn a_new_meaning_worded_like_an_old_one_is_an_addition() {
+        let _lang = english();
+        let one = "Bir şeyin üst yanı";
+        let two = "Bir şeyin üst yanı, yüzeyi";
+        let h = db(
+            &[
+                ("w", "2019", "2019", "copy 2019", &[one]),
+                ("w", "2023", "2024", "copy 2023", &[one, two]),
+            ],
+            &[],
+        );
+        assert_eq!(
+            lines(&h, "w", &[entry("w", &[one, two])]),
+            ["Meaning 2 was added after 2019."]
+        );
+    }
+
+    #[test]
+    fn a_copy_of_the_site_cannot_show_a_rewording() {
+        let _lang = english();
+        let before = "Yakmayacak derecede ısısı olan, yakmayacak kadar sıcak";
+        let after = "Yakmayacak derecede ısısı olan, yakmayacak biçimde sıcak";
+        let h = db(
+            &[
+                ("sıcak", "2014", "2014", "Wayback", &[before]),
+                ("sıcak", "2019", "2024", "copy 2019", &[after]),
+            ],
+            &[],
+        );
+        assert!(lines(&h, "sıcak", &[entry("sıcak", &[after])]).is_empty());
     }
 
     #[test]

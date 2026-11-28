@@ -459,7 +459,14 @@ impl Sozluk {
                 self.dict_busy = false;
                 self.dict_checked_now();
             }
-            download::Event::Failed(_) => self.dict_busy = false,
+            download::Event::Failed(_) => {
+                self.dict_busy = false;
+                // The small databases are fetched even when the dictionary is not.
+                if self.reload_extras() {
+                    self.refresh_notes();
+                    self.page_epoch += 1;
+                }
+            }
             _ => {}
         }
         self.dict = Some(e);
@@ -996,12 +1003,13 @@ impl Sozluk {
                 self.refresh_notes();
             }
             Hit::TrayClose | Hit::TrayMin => {
-                if !self.tray_unavailable {
-                    let on = if h == Hit::TrayClose {
-                        &mut self.prefs.tray_close
-                    } else {
-                        &mut self.prefs.tray_min
-                    };
+                let on = if h == Hit::TrayClose {
+                    &mut self.prefs.tray_close
+                } else {
+                    &mut self.prefs.tray_min
+                };
+                // Without a tray a switch that is on (kept from before) can be turned off, not on.
+                if !self.tray_unavailable || *on {
                     *on = !*on;
                     self.sync_tray(cx);
                     self.prefs.save();

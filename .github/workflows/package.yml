@@ -83,7 +83,7 @@ jobs:
         with:
           path: packages
           merge-multiple: true
-      - run: gh release upload "$TAG" packages/* --clobber --repo "$GITHUB_REPOSITORY"
+      - run: gh release upload "$TAG" packages/*.AppImage packages/*.dmg --clobber --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.release.tag_name }}

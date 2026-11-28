@@ -79,7 +79,11 @@ listelenir:
   panoya koyar (Ctrl+Enter).
 - İki biçimi de sözlükte olan çiftler ("hala mı, hâlâ mı?") iki anlamıyla birlikte size
   bırakılır: **"Bunu yaz"** ya da **"Böyle kalsın"**.
-- Bilinmeyen sözcükler tıklanınca bundan sonrası için özel ad sayılır.
+- Konuşma dilindeki yazımlar da yakalanır: `burda` → `burada`, `yapıyosun` → `yapıyorsun`,
+  `gelicem` → `geleceğim`, `napıyorsun` → `ne yapıyorsun`.
+- Ek almamış fiil kökleri (`Şunu sök.`) emir olarak doğru sayılır.
+- Bilinmeyen sözcükler tıklanınca bundan sonrası için özel ad sayılır. Kayıtlı özel adlar
+  **Ayarlar → Özel adlar** bölümünde listelenir; oradan eklenir, düzeltilir ya da silinir.
 - **"Kopyaladığımı denetle"** açıkken panoya kopyaladığınız metin kendiliğinden denetlenir
   (Ctrl+Shift+V panodakini bir kez denetler).
 

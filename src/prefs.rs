@@ -237,8 +237,13 @@ impl Prefs {
 
     pub fn remove_ignored_name(&mut self, name: &str) -> bool {
         let old_len = self.ignore.len();
-        let key = lower(name);
-        self.ignore.retain(|n| lower(n) != key);
+        // An exact match first: an older file can hold the same name in two cases.
+        if let Some(i) = self.ignore.iter().position(|n| n == name) {
+            self.ignore.remove(i);
+        } else {
+            let key = lower(name);
+            self.ignore.retain(|n| lower(n) != key);
+        }
         self.ignore.len() != old_len
     }
 

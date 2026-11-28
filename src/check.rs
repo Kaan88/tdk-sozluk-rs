@@ -116,7 +116,10 @@ pub fn classify(ix: &Index, word: &str, ignore: &[String]) -> Kind {
     if ix.is_stem(&l) {
         return Kind::Ok(None);
     }
-    if let Some(fix) = colloquial(ix, &l) {
+    // A capitalised "Orda" is more often the name (Altın Orda) than a sentence starting "orada".
+    let name_like =
+        is_capitalized(word) && !crate::turkish::is_all_caps(word) && l.starts_with("orda");
+    if let Some(fix) = colloquial(ix, &l).filter(|_| !name_like) {
         return Kind::Spelling {
             fix: cased(&fix, word),
             why: "colloquial",
@@ -210,6 +213,7 @@ fn colloquial(ix: &Index, word: &str) -> Option<String> {
         "ysanız",
         "ysalar",
         "dır",
+        "yken",
     ];
     for (bad, good) in COLLOQUIAL_LOCATIVES {
         if let Some(tail) = word.strip_prefix(bad)
@@ -238,10 +242,20 @@ fn progressive_person(tail: &str) -> Option<&'static str> {
     Some(match tail {
         "" => "",
         "m" => "um",
+        "n" => "sun",
         "sun" => "sun",
         "z" => "uz",
         "sunuz" => "sunuz",
         "lar" => "lar",
+        "du" => "du",
+        "dum" => "dum",
+        "dun" => "dun",
+        "duk" => "duk",
+        "dunuz" => "dunuz",
+        "dular" => "dular",
+        "muş" => "muş",
+        "sa" => "sa",
+        "ken" => "ken",
         _ => return None,
     })
 }
@@ -287,9 +301,17 @@ fn colloquial_progressive(ix: &Index, word: &str) -> Option<String> {
 fn colloquial_future(ix: &Index, word: &str) -> Option<String> {
     let (base, tail) = word.rsplit_once('c')?;
     let vowel = base.chars().last().filter(|c| "ıiuü".contains(*c))?;
-    let root = base.strip_suffix(vowel)?;
+    let typed_root = base.strip_suffix(vowel)?;
+    // gid-ecek and ed-ecek are written with the softened stem of git and et.
+    let (root, stem_ok) = match typed_root {
+        "gid" => ("gid", ix.is_stem("git")),
+        "ed" => ("ed", ix.is_stem("et")),
+        r => (r, ix.is_stem(r)),
+    };
     let last = last_vowel(root)?;
-    if vowel != high_vowel(last) || root.ends_with(is_vowel) || !ix.is_stem(root) {
+    // When the base with its vowel is a verb too (taşı/taş, eri/er, kazı/kaz), the typed word
+    // does not say which verb is meant.
+    if vowel != high_vowel(last) || root.ends_with(is_vowel) || !stem_ok || ix.is_stem(base) {
         return None;
     }
     // A colloquial high vowel before -cak/-cek is written with a/e. First person takes ğ.
@@ -298,9 +320,12 @@ fn colloquial_future(ix: &Index, word: &str) -> Option<String> {
     } else {
         ('a', 'ı')
     };
-    let person = match (tail.strip_prefix(low)?, low) {
+    let tail = tail.strip_prefix(low)?;
+    let person = match (tail, low) {
         ("m", _) => format!("ğ{high}m"),
         ("z", _) => format!("ğ{high}z"),
+        ("ğım", 'a') | ("ğim", 'e') => format!("ğ{high}m"),
+        ("ğız", 'a') | ("ğiz", 'e') => format!("ğ{high}z"),
         (p @ ("k" | "ksın" | "ksınız" | "klar"), 'a')
         | (p @ ("k" | "ksin" | "ksiniz" | "kler"), 'e') => p.to_string(),
         _ => return None,
@@ -635,8 +660,40 @@ mod tests {
             ("gelicez", "geleceğiz"),
             ("koşucam", "koşacağım"),
             ("gülüceksiniz", "güleceksiniz"),
+            ("gidicem", "gideceğim"),
+            ("edicez", "edeceğiz"),
+            ("yapıcağım", "yapacağım"),
+            ("geliceğim", "geleceğim"),
         ] {
             assert_spelling(&ix, typed, expected, "colloquial");
+        }
+        // Two verbs that differ only by the vowel: taşımak / taşmak, erimek / ermek.
+        for word in ["taşıcam", "ericek", "kazıcam"] {
+            assert_eq!(colloquial(&ix, word), None, "{word}");
+        }
+    }
+
+    #[test]
+    fn more_colloquial_endings_and_the_name_orda() {
+        let ix = Index::load();
+        for (typed, expected) in [
+            ("yapıyodum", "yapıyordum"),
+            ("geliyodu", "geliyordu"),
+            ("yapıyomuş", "yapıyormuş"),
+            ("geliyosa", "geliyorsa"),
+            ("yapıyoken", "yapıyorken"),
+            ("yapıyon", "yapıyorsun"),
+            ("burdayken", "buradayken"),
+            ("Burda", "Burada"),
+            ("ORDA", "ORADA"),
+        ] {
+            assert_spelling(&ix, typed, expected, "colloquial");
+        }
+        assert_eq!(classify(&ix, "Orda", &[]), Kind::Name);
+        let text = "Altın Orda'ya";
+        assert_eq!(fixed(text, &check(&ix, text, &[])), text);
+        for word in ["televizyon", "kamyon", "misyon", "aksiyon"] {
+            assert_eq!(colloquial(&ix, word), None, "{word}");
         }
     }
 

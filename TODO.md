@@ -18,9 +18,16 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
 
 ## Paketler / Packages
 
-- The AppImage and the `.dmg` are not notarised or signed by a developer (that needs an Apple
-  developer account).
+- The `.dmg` is not notarised or signed with a Developer ID (that needs a paid Apple developer
+  account); the AppImage is not signed either.
 - mdhub has no manifest entries for the AppImage and the `.dmg`.
+
+## Windows
+
+- Typing in the check field sometimes plays the Windows error sound on every key (issue #15).
+  Not reproduced yet. An Alt-context `WM_SYSCHAR` reaching `DefWindowProcW` beeps, and Sözlük
+  cannot answer that message itself: the window procedure is winit's, under the toolkit's host.
+  The next step is to catch the native messages while it happens.
 
 ## Windows tepsi / Windows tray
 

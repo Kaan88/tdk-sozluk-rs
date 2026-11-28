@@ -5,6 +5,8 @@ name: package
 
 on:
   workflow_dispatch:
+  push:
+    branches: [feat/packages]
   release:
     types: [published]
 

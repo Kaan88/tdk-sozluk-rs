@@ -248,14 +248,16 @@ pub fn run(dir: &Path, send: &dyn Fn(Event) -> bool) {
 
 fn fetch(dir: &Path, send: &dyn Fn(Event) -> bool) -> Result<Event, String> {
     let (snap, status) = remote()?;
-    let event = fetch_main(dir, send, snap)?;
+    // The main result is kept while the extras are tried: a failed dictionary download does not
+    // stop the small databases (and theirs never touches it).
+    let event = fetch_main(dir, send, snap);
     for x in [&REPLACED, &HISTORY] {
         if let Some(sha256) = parse_extra_status(&status, x) {
             // Whatever goes wrong here, the dictionary is as good as it was.
             let _ = fetch_extra(dir, x, &sha256);
         }
     }
-    Ok(event)
+    event
 }
 
 fn fetch_main(dir: &Path, send: &dyn Fn(Event) -> bool, snap: Snapshot) -> Result<Event, String> {

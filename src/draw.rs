@@ -626,7 +626,7 @@ fn draw_lookup(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect, full
             page.h,
         );
         let mut h = draw_entry(s, g, p, mid, true);
-        h += draw_notes(s, p, &g.c, mid.x, mid.y + h, mid.w);
+        h += draw_notes(s, g, p, mid.x, mid.y + h, mid.w);
         return h + 48.0;
     }
     if s.showing_results() {
@@ -653,7 +653,7 @@ fn draw_lookup(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect, full
         }
     }
     // The foot of the page, after the synonyms.
-    h += draw_notes(s, p, &g.c, area.x, area.y + h, area.w);
+    h += draw_notes(s, g, p, area.x, area.y + h, area.w);
     h + 24.0
 }
 
@@ -1376,21 +1376,53 @@ fn draw_entry(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect, big: 
 }
 
 /// How the entry used to read: a quiet box of one-line notes at the foot of the page, with a
-/// hairline border and muted ink. Returns the height used (0 when there is nothing to say).
-fn draw_notes(s: &Sozluk, p: &mut Painter, c: &Colors, x: f32, y: f32, wid: f32) -> f32 {
+/// hairline border and muted ink. A reworded line is clickable: it opens the older wording under
+/// it, a quiet row for each meaning. Returns the height used (0 when there is nothing to say).
+fn draw_notes(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, x: f32, y: f32, wid: f32) -> f32 {
     if s.notes.is_empty() {
         return 0.0;
     }
     const SIZE: f32 = 12.0;
+    const OLD_SIZE: f32 = 11.0;
     const PAD: f32 = 12.0;
     const INDENT: f32 = 14.0;
     const HEAD: f32 = 24.0;
-    let pal = c.pal;
+    let pal = g.c.pal;
     let tw = wid - 2.0 * PAD - INDENT;
     let texts: Vec<String> = s.notes.iter().map(Note::text).collect();
+    // What each line shows when it is open: rows of the older wording.
+    let rows: Vec<Vec<String>> = s
+        .notes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            if s.notes_open.contains(&i) {
+                n.old_rows()
+            } else {
+                Vec::new()
+            }
+        })
+        .collect();
+    let row_w = tw - 12.0;
+    let row_hs: Vec<Vec<f32>> = rows
+        .iter()
+        .map(|r| {
+            r.iter()
+                .map(|t| p.paragraph_height(Face::Ui, OLD_SIZE, row_w, t).max(14.0) + 2.0)
+                .collect()
+        })
+        .collect();
     let heights: Vec<f32> = texts
         .iter()
-        .map(|t| p.paragraph_height(Face::Ui, SIZE, tw, t).max(16.0) + 4.0)
+        .zip(&row_hs)
+        .map(|(t, r)| {
+            let more = if r.is_empty() {
+                0.0
+            } else {
+                r.iter().sum::<f32>() + 2.0
+            };
+            p.paragraph_height(Face::Ui, SIZE, tw, t).max(16.0) + 4.0 + more
+        })
         .collect();
     let top = y + 8.0;
     let h = PAD + HEAD + heights.iter().sum::<f32>() + PAD - 4.0;
@@ -1412,7 +1444,16 @@ fn draw_notes(s: &Sozluk, p: &mut Painter, c: &Colors, x: f32, y: f32, wid: f32)
         wid - 2.0 * PAD - 20.0,
     );
     let mut ny = top + PAD + HEAD;
-    for (t, th) in texts.iter().zip(&heights) {
+    for (i, (t, th)) in texts.iter().zip(&heights).enumerate() {
+        let clickable =
+            matches!(s.notes[i], Note::Reworded { .. }) && !s.notes[i].old_rows().is_empty();
+        let line_h = p.paragraph_height(Face::Ui, SIZE, tw, t).max(16.0);
+        if clickable {
+            g.hit(
+                Rect::new(x + PAD, ny, wid - 2.0 * PAD, line_h + 4.0),
+                Hit::Note(i),
+            );
+        }
         p.text(
             Face::Ui,
             SIZE,
@@ -1423,6 +1464,31 @@ fn draw_notes(s: &Sozluk, p: &mut Painter, c: &Colors, x: f32, y: f32, wid: f32)
             10.0,
         );
         p.paragraph(Face::Ui, SIZE, x + PAD + INDENT, ny + 2.0, tw, t, pal.muted);
+        // Hovered: a quiet underline (the hand cursor comes with the hit).
+        if clickable && g.hovered(&Hit::Note(i)) {
+            let w = if line_h <= 16.0 {
+                p.measure(Face::Ui, SIZE, t).min(tw)
+            } else {
+                tw
+            };
+            p.fill(
+                Rect::new(x + PAD + INDENT, ny + 2.0 + line_h - 1.0, w, 1.0),
+                pal.muted,
+            );
+        }
+        let mut ry = ny + 4.0 + line_h + 2.0;
+        for (r, rh) in rows[i].iter().zip(&row_hs[i]) {
+            p.paragraph(
+                Face::Ui,
+                OLD_SIZE,
+                x + PAD + INDENT + 12.0,
+                ry,
+                row_w,
+                r,
+                pal.muted,
+            );
+            ry += rh;
+        }
         ny += th;
     }
     h + 8.0

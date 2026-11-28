@@ -99,10 +99,13 @@ pub enum Note {
         nums: Vec<usize>,
         year: String,
     },
+    /// `olds` are the meanings' texts, as TDK wrote them in the form the note dates from, one for
+    /// each number (what the click on the line shows).
     Reworded {
         label: Option<String>,
         nums: Vec<usize>,
         year: String,
+        olds: Vec<String>,
     },
     Removed {
         text: String,
@@ -206,7 +209,9 @@ impl Note {
                 ),
             },
             Note::Added { label, nums, year } => meanings_note(label, nums, year, false),
-            Note::Reworded { label, nums, year } => meanings_note(label, nums, year, true),
+            Note::Reworded {
+                label, nums, year, ..
+            } => meanings_note(label, nums, year, true),
             Note::Removed { text, year } => tf!(
                 "{1} sonra bir anlam çıkarıldı: \u{201c}{0}\u{201d}.",
                 "A meaning was removed after {1}: \u{201c}{0}\u{201d}.",
@@ -218,6 +223,21 @@ impl Note {
                 }
             ),
             Note::More(n) => tf!("…ve {} değişiklik daha.", "…and {} more changes.", n),
+        }
+    }
+
+    /// The older wording a reworded line can show, a row for each meaning: "1 · 2019: “text”".
+    pub fn old_rows(&self) -> Vec<String> {
+        match self {
+            Note::Reworded {
+                nums, year, olds, ..
+            } => nums
+                .iter()
+                .zip(olds)
+                .filter(|(_, t)| !t.is_empty())
+                .map(|(n, t)| format!("{n} \u{b7} {year}: \u{201c}{t}\u{201d}"))
+                .collect(),
+            _ => Vec::new(),
         }
     }
 }
@@ -325,25 +345,21 @@ fn meaning_notes(entries: &[(usize, &Entry)], many: bool, hist: &[Version]) -> V
             cur.push((label.clone(), mi + 1, plain(&m.text)));
         }
     }
-    // (reworded, entry, number, year, form it was added after) of each meaning that changed.
-    let mut changed: Vec<(bool, Option<String>, usize, String, usize)> = Vec::new();
+    // (reworded, entry, number, year, form it was added after, the old text) of each meaning that
+    // changed.
+    let mut changed: Vec<Changed> = Vec::new();
     for (i, (label, n, p)) in cur.iter().enumerate() {
         if p.is_empty() {
             continue;
         }
         // An old meaning that another of today's meanings has as it is cannot be this one's old
         // wording: a new meaning worded like an old one is an addition.
+        let eligible =
+            |q: &String| q == p || !cur.iter().enumerate().any(|(j, c)| j != i && c.2 == *q);
         let m: Vec<Match> = hist
             .iter()
             .map(|v| {
-                let own: Vec<String> = v
-                    .plain
-                    .iter()
-                    .filter(|q| {
-                        *q == p || !cur.iter().enumerate().any(|(j, c)| j != i && c.2 == **q)
-                    })
-                    .cloned()
-                    .collect();
+                let own: Vec<String> = v.plain.iter().filter(|q| eligible(q)).cloned().collect();
                 find_in(p, &own)
             })
             .collect();
@@ -352,6 +368,7 @@ fn meaning_notes(entries: &[(usize, &Entry)], many: bool, hist: &[Version]) -> V
         let missing = (0..=last)
             .rev()
             .find(|&v| m[v] == Match::None && !hist[v].wayback_only());
+        let mut old = None;
         let (reworded, at) = match missing {
             Some(v) => (false, v),
             None => {
@@ -367,16 +384,32 @@ fn meaning_notes(entries: &[(usize, &Entry)], many: bool, hist: &[Version]) -> V
                 if (0..similar).any(|v| m[v] == Match::Exact) {
                     continue;
                 }
+                // What it was worded as: the likeliest of that form's meanings.
+                let form = &hist[similar];
+                old = form
+                    .plain
+                    .iter()
+                    .zip(&form.texts)
+                    .filter(|(q, _)| eligible(q) && alike(p, q))
+                    .max_by(|a, b| dice(p, a.0).total_cmp(&dice(p, b.0)))
+                    .map(|(_, t)| old_wording(t));
                 (true, similar)
             }
         };
-        changed.push((reworded, label.clone(), *n, year(&hist[at].last), at));
+        changed.push(Changed {
+            reworded,
+            label: label.clone(),
+            n: *n,
+            year: year(&hist[at].last),
+            at,
+            old,
+        });
     }
 
     // Removed: a meaning of some form that neither today's entry nor any newer form has, not even
     // reworded. A copy of the site's page only says nothing of what it lacks.
     let cur_plains: Vec<String> = cur.into_iter().map(|c| c.2).collect();
-    let mut removed: Vec<(usize, Note)> = Vec::new();
+    let mut removed: Vec<(usize, String, Note)> = Vec::new();
     for (v, form) in hist.iter().enumerate().rev() {
         if form.wayback_only() {
             continue;
@@ -390,6 +423,7 @@ fn meaning_notes(entries: &[(usize, &Entry)], many: bool, hist: &[Version]) -> V
             if gone {
                 removed.push((
                     v,
+                    old_wording(text),
                     Note::Removed {
                         text: quote(text),
                         year: year(&form.last),
@@ -403,26 +437,37 @@ fn meaning_notes(entries: &[(usize, &Entry)], many: bool, hist: &[Version]) -> V
     // reworded. Only within one step: the meaning added after the form the removed one was in. The
     // k-th added meaning pairs with the k-th removed one.
     removed.retain(
-        |(v, _)| match changed.iter_mut().find(|c| !c.0 && c.4 == *v) {
+        |(v, text, _)| match changed.iter_mut().find(|c| !c.reworded && c.at == *v) {
             Some(c) => {
-                c.0 = true;
+                c.reworded = true;
+                c.old = Some(text.clone());
                 false
             }
             None => true,
         },
     );
-    let removed: Vec<Note> = removed.into_iter().map(|r| r.1).take(MAX_REMOVED).collect();
+    let removed: Vec<Note> = removed.into_iter().map(|r| r.2).take(MAX_REMOVED).collect();
 
-    // (reworded, entry, year) → the numbers; added sorts before reworded.
-    let mut groups: BTreeMap<(bool, Option<String>, String), Vec<usize>> = BTreeMap::new();
-    for (reworded, label, n, year, _) in changed {
-        groups.entry((reworded, label, year)).or_default().push(n);
+    // (reworded, entry, year) → the numbers and old texts; added sorts before reworded.
+    type Group = BTreeMap<(bool, Option<String>, String), Vec<(usize, String)>>;
+    let mut groups: Group = BTreeMap::new();
+    for c in changed {
+        groups
+            .entry((c.reworded, c.label, c.year))
+            .or_default()
+            .push((c.n, c.old.unwrap_or_default()));
     }
     let mut out: Vec<Note> = groups
         .into_iter()
-        .map(|((reworded, label, year), nums)| {
+        .map(|((reworded, label, year), got)| {
+            let (nums, olds): (Vec<usize>, Vec<String>) = got.into_iter().unzip();
             if reworded {
-                Note::Reworded { label, nums, year }
+                Note::Reworded {
+                    label,
+                    nums,
+                    year,
+                    olds,
+                }
             } else {
                 Note::Added { label, nums, year }
             }
@@ -430,6 +475,22 @@ fn meaning_notes(entries: &[(usize, &Entry)], many: bool, hist: &[Version]) -> V
         .collect();
     out.extend(removed);
     out
+}
+
+/// A meaning that changed: whether it is told as reworded (else added), which entry and number,
+/// the year of the form the note dates from (`at`, its index), and the old text.
+struct Changed {
+    reworded: bool,
+    label: Option<String>,
+    n: usize,
+    year: String,
+    at: usize,
+    old: Option<String>,
+}
+
+/// An old meaning as TDK wrote it, without the cross-reference mark that may lead it.
+fn old_wording(text: &str) -> String {
+    text.replace('►', "").trim().to_string()
 }
 
 /// A meaning's first characters, cut with an ellipsis when it is longer.
@@ -1281,6 +1342,55 @@ mod tests {
             &[],
         );
         assert!(lines(&h, "sıcak", &[entry("sıcak", &[after])]).is_empty());
+    }
+
+    #[test]
+    fn a_reworded_line_carries_the_old_wording_and_its_year() {
+        let _lang = english();
+        let before = "Yakmayacak derecede ısısı olan, yakmayacak kadar sıcak";
+        let after = "Yakmayacak derecede ısısı olan, yakmayacak biçimde sıcak";
+        let h = db(
+            &[
+                ("sıcak", "2007", "2019", "copy 2007,copy 2019", &[before, A]),
+                ("sıcak", "2023", "2024", "copy 2023,copy 2024", &[after, A]),
+            ],
+            &[],
+        );
+        let got = notes(
+            Some(&h),
+            None,
+            "sıcak",
+            &[entry("sıcak", &[after, A])],
+            |_| false,
+        );
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            got[0].old_rows(),
+            [format!("1 \u{b7} 2019: \u{201c}{before}\u{201d}")]
+        );
+        // A rewriting beyond recognition (added and removed, told once): the removed text.
+        let then = "Uçakların kalkıp inmesi için yapılmış düz, açık ve asfaltlanmış alan";
+        let now = "İçerisindeki bina, tesis ve donatımlar dâhil uçakların iniş, kalkış ve yer hareketlerini yaparken kullanılan saha";
+        let h = db(
+            &[
+                ("hava alanı", "2007", "2007", "copy 2007", &[then]),
+                ("havaalanı", "2019-06-06", "2024-03-29", "copy 2019", &[now]),
+            ],
+            &[["hava alanı", "havaalanı", "2007", "2019-06-01"]],
+        );
+        let got = notes(
+            Some(&h),
+            None,
+            "havaalanı",
+            &[entry("havaalanı", &[now])],
+            |_| false,
+        );
+        assert_eq!(
+            got[1].old_rows(),
+            [format!("1 \u{b7} 2007: \u{201c}{then}\u{201d}")]
+        );
+        // Other lines have nothing to show.
+        assert!(got[0].old_rows().is_empty());
     }
 
     #[test]

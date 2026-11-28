@@ -1074,7 +1074,8 @@ impl Sozluk {
     }
 
     /// Makes the tray icon as the switches and the window ask: there when a switch is on or the
-    /// window is in the tray, gone otherwise. A tray that cannot be made turns the switches off.
+    /// window is in the tray, gone otherwise. A tray that cannot be made is marked unavailable for
+    /// this run; the switches are not touched.
     fn sync_tray(&mut self, cx: &mut Cx<'_, Msg>) {
         let want = self.prefs.tray_close || self.prefs.tray_min || self.in_tray;
         if !want {
@@ -1102,10 +1103,9 @@ impl Sozluk {
                 Err(_) => self.tray_unavailable = true,
             }
         }
-        if self.tray_unavailable {
-            self.prefs.tray_close = false;
-            self.prefs.tray_min = false;
-        }
+        // A tray that cannot be made (at login on Linux the watcher may not be up yet) is only
+        // missing for this run: the switches stay as they were chosen, and close and minimise
+        // behave as usual while there is no tray.
     }
 
     /// The tray's menu in the interface language: Show or Hide, and Quit.
@@ -1130,6 +1130,10 @@ impl Sozluk {
             match e {
                 tray::Event::Clicked | tray::Event::Chosen(TRAY_SHOW) => {
                     if self.in_tray {
+                        self.show_from_tray(cx);
+                    } else if cx.window().is_minimized().unwrap_or(false) {
+                        // Minimised to the taskbar: the click brings it back, not hides it.
+                        cx.window().set_minimized(false);
                         self.show_from_tray(cx);
                     } else {
                         self.hide_to_tray(cx);
@@ -1713,6 +1717,7 @@ impl App for Sozluk {
         let parked = minimized || w.is_maximized();
         // The system's own minimise, with the tray asked for: to the tray instead.
         if self.prefs.tray_min
+            && !self.tray_unavailable
             && !self.in_tray
             && minimized
             && matches!(event, winit::event::WindowEvent::Resized(_))

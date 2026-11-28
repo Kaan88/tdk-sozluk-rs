@@ -88,16 +88,18 @@ def same_form(a, b):
 
 # ---- downloads ---------------------------------------------------------------------------------------------
 
-def get(url, tries=8):
+def get(url, tries=8, gunzip=True):
     """The body of url. Waits and tries again on a refusal or a server that is down (the Wayback Machine
-    answers 429 and 503 when it wants fewer requests, and is sometimes offline for a while)."""
+    answers 429 and 503 when it wants fewer requests, and is sometimes offline for a while). With gunzip,
+    a gzip'd body is unpacked: the Wayback Machine gives some captures as they were sent. A file that is
+    itself a .gz (the copies, checked by their SHA-256) is fetched with gunzip=False."""
     wait = 30
     for k in range(tries):
         try:
             req = urllib.request.Request(url, headers={'User-Agent': UA})
             with urllib.request.urlopen(req, timeout=120) as r:
                 body = r.read()
-            if body[:2] == b'\x1f\x8b':  # the Wayback Machine gives some captures as they were sent, gzip'd
+            if gunzip and body[:2] == b'\x1f\x8b':
                 body = gzip.decompress(body)
             if b'Temporarily Offline' in body[:3000] and b'Internet Archive' in body[:3000]:
                 raise OSError('the Wayback Machine is temporarily offline')
@@ -120,7 +122,7 @@ def fetch_file(name, url, sha):
     path = os.path.join(CACHE, name)
     if not os.path.exists(path):
         log('downloading', name)
-        body = get(url)
+        body = get(url, gunzip=False)
         if body is None:
             sys.exit(f'{url}: not found (the source repository may be gone; see the header for Software Heritage)')
         if hashlib.sha256(body).hexdigest() != sha:

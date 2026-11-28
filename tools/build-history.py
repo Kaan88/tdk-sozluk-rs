@@ -20,8 +20,8 @@ it left off:
     only words, but it dates spelling changes more closely.
   - TDK's word pages as the Wayback Machine captured them: the 2009-2011 site (SozBul.aspx) and the
     2012-2019 site (index.php?option=com_gts), about 50,000 captures. At most --per-year captures of one
-    word in one year are fetched (default 1), at --rate requests a second (default 1; the Wayback Machine
-    asks for gentle use). That part takes many hours; --no-wayback leaves it out, and --limit N stops after
+    word in one year are fetched (default 1; a capture that holds no entry does not count, and the next one is
+    tried, up to 3 tries), at --rate requests a second (default 1; the Wayback Machine asks for gentle use). That part takes many hours; --no-wayback leaves it out, and --limit N stops after
     N pages (to try it).
 
 The result (--out, default data/history.sqlite):
@@ -75,9 +75,10 @@ def plain(s):
     return ' '.join(re.sub(r'[^\w]+', ' ', s).split())
 
 def fold(w):
-    """A headword as compared for spelling changes: no case, circumflex, space, hyphen or apostrophe."""
-    w = ''.join(c for c in unicodedata.normalize('NFD', lower(w)) if unicodedata.category(c) != 'Mn')
-    return re.sub(r"[\s\-'’]+", '', w)
+    """A headword as compared for spelling changes: no case, circumflex (only that mark: ö, ü, ç, ş and ğ
+    are other letters), space, hyphen or apostrophe."""
+    w = ''.join(c for c in unicodedata.normalize('NFD', lower(w)) if c != '̂')
+    return re.sub(r"[\s\-'’]+", '', unicodedata.normalize('NFC', w))
 
 def same_spelling(a, b):
     """Two headwords that only differ in spaces at the ends or in the apostrophe used (’ or ')."""
@@ -88,11 +89,13 @@ def same_form(a, b):
 
 # ---- downloads ---------------------------------------------------------------------------------------------
 
-def get(url, tries=8, gunzip=True):
+def get(url, tries=8, gunzip=True, lenient=False):
     """The body of url. Waits and tries again on a refusal or a server that is down (the Wayback Machine
     answers 429 and 503 when it wants fewer requests, and is sometimes offline for a while). With gunzip,
     a gzip'd body is unpacked: the Wayback Machine gives some captures as they were sent. A file that is
-    itself a .gz (the copies, checked by their SHA-256) is fetched with gunzip=False."""
+    itself a .gz (the copies, checked by their SHA-256) is fetched with gunzip=False. With lenient (the
+    Wayback Machine's pages and lists), any other 4xx, such as a blocked capture's 403, is like a 404: None,
+    logged, and the caller goes on; without it, it stops the run."""
     wait = 30
     for k in range(tries):
         try:
@@ -107,6 +110,9 @@ def get(url, tries=8, gunzip=True):
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 return None
+            if lenient and 400 <= e.code < 500 and e.code != 429:
+                log(f'  HTTP {e.code}: {url} skipped')
+                return None
             if e.code not in (429, 500, 502, 503, 504):
                 raise
             why = f'HTTP {e.code}'
@@ -118,8 +124,18 @@ def get(url, tries=8, gunzip=True):
         time.sleep(wait)
         wait = min(wait * 2, 900)
 
+def sha256_of(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for block in iter(lambda: f.read(1 << 20), b''):
+            h.update(block)
+    return h.hexdigest()
+
 def fetch_file(name, url, sha):
     path = os.path.join(CACHE, name)
+    if os.path.exists(path) and sha256_of(path) != sha:
+        log(name, 'in the cache is not the copy this script expects; downloading it again')
+        os.remove(path)
     if not os.path.exists(path):
         log('downloading', name)
         body = get(url, gunzip=False)
@@ -163,6 +179,7 @@ def read_2007(path):
 # ---- the Wayback Machine -----------------------------------------------------------------------------------
 
 CDX = 'https://web.archive.org/cdx/search/cdx?'
+MAX_TRIES = 3  # captures of one word in one year that may turn out to hold no entry, before it is given up
 
 def cdx(params):
     body = get(CDX + urllib.parse.urlencode(params, doseq=True))
@@ -175,10 +192,14 @@ def headword_lists():
                            'filter': 'statuscode:200', 'collapse': 'digest'}):
         path = os.path.join(CACHE, f'autocomplete-{ts}.json')
         if not os.path.exists(path):
-            body = get(f'https://web.archive.org/web/{ts}id_/https://sozluk.gov.tr/autocomplete.json')
-            with open(path, 'wb') as f:
-                f.write(body or b'')
+            body = get(f'https://web.archive.org/web/{ts}id_/https://sozluk.gov.tr/autocomplete.json',
+                       lenient=True)
             time.sleep(1 / RATE)
+            if not body:
+                continue  # not there (or refused): not cached, so a later run asks again
+            with open(path + '.tmp', 'wb') as f:
+                f.write(body)
+            os.replace(path + '.tmp', path)
         try:
             raw = open(path, 'rb').read()
             raw = gzip.decompress(raw) if raw[:2] == b'\x1f\x8b' else raw
@@ -189,8 +210,8 @@ def headword_lists():
             out.append((f'{ts[:4]}-{ts[4:6]}-{ts[6:8]}', words))
     return out
 
-def page_list():
-    """[(timestamp, url, word)] of the word pages to fetch, at most PER_YEAR a word a year."""
+def page_groups():
+    """[[(timestamp, url, word)]]: the captures of each word in each year, oldest first."""
     rows = []
     for params, era in (
             ({'url': 'tdk.gov.tr/index.php', 'matchType': 'prefix', 'filter': ['statuscode:200', 'original:.*com_gts.*']},
@@ -203,13 +224,10 @@ def page_list():
             word = (k.get('kelime') or k.get('amp;kelime') or [''])[0].strip()
             if word:
                 rows.append((ts, url, word))
-    seen, keep = {}, []
+    groups = {}
     for ts, url, word in sorted(rows):
-        key = (lower(word), ts[:4])
-        if seen.get(key, 0) < PER_YEAR:
-            seen[key] = seen.get(key, 0) + 1
-            keep.append((ts, url, word))
-    return keep
+        groups.setdefault((lower(word), ts[:4]), []).append((ts, url, word))
+    return list(groups.values())
 
 def text(fragment):
     t = re.sub(r'(?is)<[^>]+>', ' ', fragment)
@@ -267,19 +285,35 @@ def wayback_pages(cache):
     """{headword: [(date, [meaning, ...])]} from the captured word pages, fetching what the cache lacks."""
     cache.execute('CREATE TABLE IF NOT EXISTS pages(ts TEXT, url TEXT, word TEXT, body BLOB, PRIMARY KEY(ts, url))')
     done = {(ts, u) for ts, u in cache.execute('SELECT ts, url FROM pages')}
-    todo = [r for r in page_list() if (r[0], r[1]) not in done]
-    if LIMIT:
-        todo = todo[:LIMIT]
-    log(f'word pages: {len(done)} in the cache, {len(todo)} to fetch at {RATE}/s '
-        f'(about {len(todo) / RATE / 3600:.1f} h)')
-    for n, (ts, url, word) in enumerate(todo, 1):
-        body = get(f'https://web.archive.org/web/{ts}id_/{url}')
-        cache.execute('INSERT OR REPLACE INTO pages VALUES (?,?,?,?)', (ts, url, word, zlib.compress(body or b'', 9)))
-        if n % 50 == 0 or n == len(todo):
-            cache.commit()
-            log(f'  {n}/{len(todo)}')
-        time.sleep(1 / RATE)
+    groups = page_groups()
+    log(f'word pages: {len(done)} in the cache, {len(groups)} words in a year, at most {PER_YEAR} each '
+        f'(a capture that holds no entry does not count; {MAX_TRIES} tries), at {RATE}/s')
+    fetched = 0
+    for g in groups:
+        if LIMIT and fetched >= LIMIT:
+            break
+        got = tries = 0
+        for ts, url, word in g:
+            if got >= PER_YEAR or tries >= MAX_TRIES or (LIMIT and fetched >= LIMIT):
+                break
+            if (ts, url) in done:
+                body = zlib.decompress(cache.execute('SELECT body FROM pages WHERE ts = ? AND url = ?',
+                                                     (ts, url)).fetchone()[0])
+            else:
+                body = get(f'https://web.archive.org/web/{ts}id_/{url}', lenient=True) or b''
+                cache.execute('INSERT OR REPLACE INTO pages VALUES (?,?,?,?)', (ts, url, word, zlib.compress(body, 9)))
+                done.add((ts, url))
+                fetched += 1
+                if fetched % 50 == 0:
+                    cache.commit()
+                    log(f'  {fetched} fetched')
+                time.sleep(1 / RATE)
+            if parse_page(body):
+                got += 1
+            else:
+                tries += 1
     cache.commit()
+    log(f'word pages: {fetched} fetched')
     out, pages, found = {}, 0, 0
     for ts, body in cache.execute('SELECT ts, body FROM pages ORDER BY ts'):
         pages += 1

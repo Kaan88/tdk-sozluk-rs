@@ -2362,13 +2362,9 @@ fn draw_database(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) ->
     y += card.h + 12.0;
 
     // The history notes.
-    let missing = s.history.is_none();
     let text_w = wid - 28.0;
-    let note_h = if missing {
-        p.paragraph_height(Face::Ui, 12.0, text_w, crate::history::missing_text()) + 8.0
-    } else {
-        0.0
-    };
+    let status = crate::history::status_text(s.history.as_ref(), s.prefs.auto_dict);
+    let note_h = p.paragraph_height(Face::Ui, 12.0, text_w, &status) + 8.0;
     let card = Rect::new(x, y, wid, 52.0 + note_h);
     w::card(p, &g.c, card);
     let tr = Rect::new(card.right() - 52.0, card.y + 16.0, 38.0, 20.0);
@@ -2386,17 +2382,15 @@ fn draw_database(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) ->
         Rect::new(card.x, card.y + 6.0, card.w, 40.0),
         Hit::DbHistory,
     );
-    if missing {
-        p.paragraph(
-            Face::Ui,
-            12.0,
-            card.x + 14.0,
-            card.y + 48.0,
-            text_w,
-            crate::history::missing_text(),
-            pal.muted,
-        );
-    }
+    p.paragraph(
+        Face::Ui,
+        12.0,
+        card.x + 14.0,
+        card.y + 48.0,
+        text_w,
+        &status,
+        pal.muted,
+    );
     y += card.h + 12.0;
 
     if let Some(path) = &s.store.crawl_path {

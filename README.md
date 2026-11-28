@@ -2,79 +2,244 @@
 
 # Sözlük (tdk-sozluk-rs)
 
-**Türkçe** · [English](README.en.md)
+TDK Güncel Türkçe Sözlük'ün masaüstü istemcisi: sözcük arayın, altyazı satırlarını sözlüğe göre
+denetleyin, bir maddenin eskiden nasıl yazıldığını görün. Çevrimdışı çalışır; 81.017 maddenin
+listesi programın içindedir, tam maddeler ise indirilir ve kendiliğinden güncel kalır.
 
-TDK Güncel Türkçe Sözlük masaüstünde ve çevrim dışı: sözcük arayın, altyazı satırlarını
-sözlüğe göre denetleyin, gerek duyduğunuz sözcükleri sabitleyin.
+Bu depo uygulamanın kendisini (Rust), Windows kurulum paketini, Linux AppImage ve macOS DMG
+paketlemesini ve geçmiş arşivini üreten `tools/build-history.py` betiğini içerir. Arayüz
 [markdown-shared-rs](https://github.com/Kaan88/markdown-shared-rs) ile çizilir (`ffffe3e`
 sürümüne sabit); bu yüzden mdview ve mdedit gibi görünür ve devinir. Arayüz öntanımlı olarak
 Türkçedir; İngilizceye Ayarlar sekmesinden tek tıkla geçilir.
 
+![Geniş görünümde bir madde: solda sabitlenenler ve son bakılanlar, ortada madde, sağda altyazı araçları](docs/screenshots/tam-gorunum.png)
+
+## İçindekiler
+
+- [Kurulum](#kurulum)
+- [Neler yapar](#neler-yapar)
+- [Nasıl çalışır](#nasıl-çalışır)
+- [Görünüm](#görünüm)
+- [Tuşlar ve fare](#tuşlar-ve-fare)
+- [Renkler, simge, derleme](#renkler)
+
 ## Kurulum
 
-[Sürümler](https://github.com/Kaan88/tdk-sozluk-rs/releases/latest) sayfasından
-`Sozluk-Setup-<sürüm>.exe`: kullanıcıya kurulur, yönetici izni istemez, Windows 10 1809 ve
-sonrası. [mdhub](https://github.com/Kaan88/mdhub) içinde de var.
+| Sistem | Nasıl |
+|---|---|
+| Windows 10 1809 ve sonrası | [Sürümler](https://github.com/Kaan88/tdk-sozluk-rs/releases/latest) sayfasından `Sozluk-Setup-<sürüm>.exe`: kullanıcıya kurulur, yönetici izni istemez. [mdhub](https://github.com/Kaan88/mdhub) güncellemeleri de sunar. |
+| Linux | Aynı sayfadan `Sozluk-<sürüm>-x86_64.AppImage`; çalıştırılabilir yapıp açın. |
+| macOS | Aynı sayfadan `Sozluk-<sürüm>.dmg`. Paket imzalı ya da noter onaylı değildir; ilk açılışta Sözlük simgesine sağ tıklayıp **Aç**'ı seçin. |
 
-## Ne yapar
+Linux ve macOS paketlerinde nelerin denenmediği [TODO.md](TODO.md) dosyasında yazar.
 
-- **Ara.** 81.017 maddenin tümü programın içindedir; arama dosyasız ve ağsız çalışır. Türkçe
-  harfler olmadan yazmak da olur: `kagit` yazınca `kâğıt` bulunur. Yazım farkları gösterilir
-  (`yeraltı` / `yer altı`, `hala` / `hâlâ`). Tam madde; anlamları sözcük türleriyle, ilk örneği
-  ve yazarını, kökeni, birleşik sözcükleri ve deyimleri gösterir. Göndermeler (`► nişanlı`)
-  tıklanınca hedefini açar.
-- **Denetle.** Yazın, yapıştırın, kopyalayın ("Kopyaladığımı denetle" açıkken) ya da bir `.srt`
-  bırakın: her sözcük, kökü de dahil sözlükte aranır (`kâğıdı` → `kâğıt`, `görünüyordu` →
-  `görünmek`). TDK yazımları tek tıkla düzeltilir ("Düzelt (3) ve kopyala"). İki biçimi de
-  sözlükte olan çiftler iki anlamıyla birlikte size bırakılır: "hala mı, hâlâ mı?". Bilinmeyen
-  sözcükler bundan sonrası için özel ad sayılabilir.
-- **Altyazı için.** TDK'nin bir sözcüğün anlamlarında verdiği eş anlamlılar, harf sayıları ve
-  açık sözcüğe göre farklarıyla: CPS kısaltması için.
-- **Sabitlenen ve son bakılan** sözcükler, kapatıp açınca da kalır.
-- **Ayarlar.** Tema, arka plan ve dil (Türkçe ya da English); tam maddelerin nereden geldiği ve
-  indirmenin ne kadar ilerlediği.
+## Neler yapar
+
+### Ara
+
+Arama kutusuna yazın; eşleşmeler yazdıkça listelenir. Türkçe harfler olmadan yazmak da olur:
+`kagit` yazınca `kâğıt` bulunur. Yukarı/Aşağı ile seçilir, Enter ile açılır.
+
+![Arama sonuçları: «kagit» yazınca kâğıt bulunur](docs/screenshots/arama-sonuclari.png)
+
+Tam madde anlamları sözcük türleriyle, ilk örneği ve yazarını, kökeni, birleşik sözcükleri ve
+deyimleri gösterir. Göndermeler (`► nişanlı`) tıklanınca hedefini açar. Yazım farkları
+(`yeraltı` / `yer altı`, `hala` / `hâlâ`) sayfanın üstünde "TDK'de ayrıca" satırıyla ve
+yan bölmede "TDK'deki öteki yazımlar" ile gösterilir. Başlıkta sabitleme yıldızı ve kopyalama
+düğmesi bulunur; Geri ve İleri düğmeleri açılan maddeler arasında gezdirir.
+
+### Dar ve geniş görünüm
+
+**Dar** görünüm, altyazı düzenleyicisinin yanında durmak için 420 × 660'lık bir penceredir
+(başlık çubuğundaki raptiyeyle "hep üstte" yapılabilir). **Geniş** görünüm üç bölmelidir: solda
+sabitlenenler ve son bakılanlar, ortada madde, sağda altyazı araçları.
+
+![Dar görünümde bir madde](docs/screenshots/kompakt-madde.png)
+
+Görünüm düğmesi ya da Ctrl+M ile değişir. Pencere en son bırakıldığı yerde açılır; geniş görünüm
+boyutunu da hatırlar.
+
+### Altyazı için yan bölme
+
+Geniş görünümde sağdaki bölme, açık sözcüğün anlamlarında TDK'nin verdiği **eş anlamlıları**
+harf sayıları ve açık sözcüğe göre farklarıyla listeler (CPS kısaltması için), sözcüğün öteki
+yazımlarını gösterir ve "Kopyala" düğmesi sunar. Dar görünümde eş anlamlılar maddenin altında
+düğmeler olarak çıkar.
+
+![Yan bölmede «hala» için eş anlamlılar ve öteki yazım «hâlâ»](docs/screenshots/yan-panel-hala.png)
+
+### Denetle
+
+Bir satır yazın, yapıştırın, kopyalayın ya da bir `.srt` (ya da metin) dosyasını pencereye
+bırakın (1 MB'tan büyük dosyalar okunmaz). Her sözcük, kökü de dahil sözlükte aranır
+(`kâğıdı` → `kâğıt`, `görünüyordu` → `görünmek`). Sonuç, satırların altında bulgular olarak
+listelenir:
+
+- TDK yazımları tek tıkla düzeltilir; **"Düzelt (2) ve kopyala"** hepsini düzeltip sonucu
+  panoya koyar (Ctrl+Enter).
+- İki biçimi de sözlükte olan çiftler ("hala mı, hâlâ mı?") iki anlamıyla birlikte size
+  bırakılır: **"Bunu yaz"** ya da **"Böyle kalsın"**.
+- Bilinmeyen sözcükler tıklanınca bundan sonrası için özel ad sayılır.
+- **"Kopyaladığımı denetle"** açıkken panoya kopyaladığınız metin kendiliğinden denetlenir
+  (Ctrl+Shift+V panodakini bir kez denetler).
+
+![Denetle sekmesi: üç bulgu, düzeltme düğmeleri ve «Kopyaladığımı denetle» anahtarı](docs/screenshots/denetle-tam.png)
+
+Dar görünümde aynı sekme:
+
+![Denetle sekmesi dar görünümde](docs/screenshots/denetle.png)
+
+### Sabitlenen ve son bakılan
+
+Yıldıza ya da Ctrl+D'ye basarak bir sözcüğü sabitleyin. Sabitlenenler ve son bakılan sözcükler
+(en çok 50) kapatıp açınca da kalır; **Sabitlenen** sekmesi onları ilk anlamlarıyla listeler.
+
+![Sabitlenen sekmesi](docs/screenshots/sabitlenen.png)
+
+### Çevrimdışı sözlük ve günlük denetim
+
+Tam maddeler (`gts.sqlite`) sunucudan Sözlük'ün kendisi tarafından indirilir. Ayarlar
+sekmesinde indirilen madde sayısı, bulunanlar ve bulunamayanlar görünür; **"Günde bir kez denetle,
+yenisi varsa indir"** anahtarı ve **"Şimdi denetle"** düğmesi vardır. Ayrıntılar
+[Nasıl çalışır](#nasıl-çalışır) bölümünde.
+
+![Ayarlar sekmesi: görünüm, tam maddeler ve çevrimdışı sözlük](docs/screenshots/ayarlar.png)
+
+### Eksik maddeyi sozluk.gov.tr'ye sorma
+
+İndirilmemiş bir madde istenirse Sözlük sozluk.gov.tr'ye teker teker sorar ve yanıtı saklar
+(Ayarlar'daki **"Eksik madde için sozluk.gov.tr'ye sor"** anahtarıyla kapatılır). Sorgu Türkçe
+küçük harfle gider (`Buzul Çağı` → `buzul çağı`). 429 (hız sınırı) yanıtı canlı aramaları 90 sn
+durdurur. Anahtar kapalıyken sayfa, maddenin indirilmediğini ve sorulmadığını söyler.
+
+### Geçmiş notları: "Değişiklikler" kutusu
+
+Bir maddenin altındaki **Değişiklikler** kutusu, maddenin eski sürümlerine (2007, 2019, 2023 ve
+2024 kopyaları ve Wayback Machine'deki eski TDK sayfaları) bakarak ne değiştiğini kısa
+satırlarla söyler: "3. ve 4. anlamlar 2019'dan sonra eklendi", "2019'a kadar ayrı yazılıyordu:
+«hava alanı»", "2007'den sonra bir anlam çıkarıldı: …". Kutuda en çok dört satır görünür;
+sığmayanlar "…ve N değişiklik daha" diye sayılır. Notlar Ayarlar'daki **"Geçmiş notları"**
+anahtarıyla kapatılır; geçmiş dosyası yoksa hiç not gösterilmez.
+
+"Yeniden yazıldı" satırlarının sonunda küçük bir ok vardır: **tıklayınca eski söylenişi** satırın
+altında, alıntı gibi bir çizginin yanında gösterir; yeniden tıklayınca kapanır. Fareyle
+üzerine gelince satır hafifçe aydınlanır. Hiçbir şey kendiliğinden açılmaz; açık satırlar
+başka bir sözcüğe geçince kapanır.
+
+![Kapalı bir «yeniden yazıldı» satırı](docs/screenshots/degisiklikler-kapali.png)
+
+![Açılmış satır: 2007'deki eski söylenişi gösterir](docs/screenshots/degisiklikler-acik.png)
+
+### Eski yazım çubuğu
+
+TDK'nin artık yazmadığı bir biçimi (`yeşilbiber`) arayınca Sözlük, bugünkü yazımı ve ne zamana
+kadar öyle yazıldığını söyler; **Aç** ile yenisine geçilir.
+
+![«yeşilbiber» için eski yazım çubuğu](docs/screenshots/eski-yazim.png)
+
+### TDK'de artık olmayan maddeler
+
+Sunucunun, TDK'nin değiştirdiğini ya da kaldırdığını gördüğü maddeler (`replaced.sqlite`),
+kaldırılmışsa "TDK'de artık yok. Son görülme: …; kaldırılma: …." uyarısıyla ve sunucunun son
+gördüğü haliyle gösterilir. Değiştirilen maddelerin eski hali "Değişiklikler" notlarında en
+yeni sürüm olarak sayılır.
+
+### Sistem tepsisi
+
+Windows ve Linux'ta Ayarlar'da iki anahtar vardır: **"Kapatınca tepsiye gönder"** ve
+**"Küçültünce tepsiye gönder"**. Simgeye tıklamak pencereyi geri getirir ya da gizler; simgenin
+menüsünde Göster/Gizle ve Çık vardır. Tepsi kurulamazsa (ya da sistem desteklemiyorsa) anahtarlar
+soluk görünür ve kapat/küçült her zamanki gibi çalışır.
+
+### Tema ve arka plan
+
+![Koyu temada geniş görünüm](docs/screenshots/koyu-tam-gorunum.png)
+
+Tema Sistem, Açık (öntanımlı) ya da Koyu'dur; Ctrl+T ile sıradaki seçilir. Sistem seçiliyken
+Windows'un kendi ayarı anında izlenir. Windows 11'de **Mica** ve **Akrilik** arka planı
+başlık satırının, çubukların ve yan bölmelerin arkasına konur (Ctrl+B ya da Ayarlar); okuma
+alanı düz kalır.
+
+![Ayarlar sekmesi koyu temada](docs/screenshots/ayarlar-koyu.png)
+
+### Metin kutularında düzenleme
+
+Arama ve denetleme kutularında fareyle sürükleyerek seçilir, çift tıkla sözcük, üç tıkla tümü
+seçilir; sağ tık **Kes, Kopyala, Yapıştır, Tümünü seç** menüsünü açar (Türkçe).
+
+![Arama kutusunda sağ tık menüsü](docs/screenshots/duzenleme-menusu.png)
+
+## Nasıl çalışır
+
+### Parçalar ve kim ne yapar
+
+- **Bu depo** ([Kaan88/tdk-sozluk-rs](https://github.com/Kaan88/tdk-sozluk-rs)): uygulama,
+  Windows kurulum paketi (`installer/sozluk.iss`), Linux AppImage ve macOS DMG paketlemesi
+  (`.github/workflows/package.yml`) ve geçmiş arşivini üreten `tools/build-history.py`. Arşivin
+  dosya biçimi bu depoya aittir.
+- **Tarama deposu** (`kaan/tdk-gts-crawl`, yazarın kendi Forgejo sunucusunda; özel
+  `Kaan88/tdk-gts-crawl` GitHub deposuna yansıtılır): sözlüğü güncel tutan taramayı ve sunucuyu
+  çalıştırır. Sunucu tarafının ayrıntıları o deponun README'sindedir; burada tekrarlanmaz.
+  GitHub'daki yansısı özel olduğu için herkese açık bir bağlantısı yoktur.
+- **Sunucu** (`https://sozluk.kweb.ovh`): yalnızca bu uygulamaya yanıt verir (istekler
+  `Sozluk/<sürüm>` adıyla gelir) ve yaklaşık altı saatte bir yeni görüntü yayımlar.
+
+### Sunucudan neler inip ne zaman
+
+Üç dosya vardır; hepsi isteğe bağlıdır ve uygulama onları **yalnızca okur**:
+
+| Dosya | İçeriği |
+|---|---|
+| `gts.sqlite` | TDK'nin güncel sözlüğü, başka bir şey değil. |
+| `replaced.sqlite` | TDK'nin 2026-11-28'den beri değiştirdiği ya da kaldırdığı maddeler ("TDK'de artık yok" uyarısı ve Değişiklikler notları). |
+| `history.sqlite` | Eski sürümlerin arşivi: 2007, 2019, 2023 ve 2024 kopyaları ve Wayback Machine'deki eski TDK sayfaları. Sunucuda `tools/build-history.py` ile üretilir. |
+
+Sözlük açılırken ve açık kaldığı sürece günde en çok bir kez (Ayarlar'daki "Günde bir kez
+denetle" anahtarı açıkken) sunucunun `status.json` dosyasına bakar. Bir dosya, ancak sunucudaki
+kopyanın SHA-256 sağlaması değişmişse indirilir; indirilen dosya açılıp denetlenir ve ancak
+sağlam çıkarsa yerine konur (eski `gts.sqlite`, `gts.sqlite.prev` olarak kalır). Otomatik bir
+denetim başarısız olursa bir sonrakisi altı saat bekler; "Şimdi denetle" düğmesi hemen çalışır.
+Geçmiş dosyalarının bir hatası sözlüğün kendisini hiçbir zaman etkilemez. `--demo` ile hiçbir
+şey indirilmez.
+
+### Uygulamanın yazdıkları
+
+Sözlük yukarıdaki üç dosyanın içine yazmaz; yalnızca açıp okur, yenileri indiğinde dosyanın
+tamamı değişir. Veri klasöründe kendi yazdığı iki dosya vardır: `settings.ini` (ayarlar,
+sabitlenenler, son bakılanlar) ve `live-cache.sqlite` (eksik bir madde istenince sozluk.gov.tr'den
+alınan yanıtlar).
+
+### Veri klasörü
+
+| Sistem | Klasör |
+|---|---|
+| Windows | `%LOCALAPPDATA%\sozluk` |
+| macOS | `~/Library/Application Support/sozluk` |
+| Linux | `~/.local/share/sozluk` (`$XDG_DATA_HOME/sozluk`) |
+
+`gts.sqlite` sırayla `$SOZLUK_DB`'de, programın yanında ve veri klasöründe; `history.sqlite`
+sırayla `$SOZLUK_HISTORY`'de, veri klasöründe ve programın yanında aranır.
+
+### Madde listesi ve tarama
+
+- Madde listesi: `data/gts-headwords.txt` (sozluk.gov.tr/data/autocomplete.json, 2026-11-27);
+  programın içine gömülüdür, bu yüzden arama dosyasız ve ağsız çalışır.
+- Tam maddeler: `tools/tdk-crawl.py` taramasının `gts.sqlite` dosyası, salt okunur açılır;
+  bu yüzden tarama sürerken de okunabilir. Tarama birkaç makineye bölünebilir (`--shard i/n`);
+  parçalar `--merge` ile birleşir.
 
 ## Görünüm
 
-- **Üç aşamalı tema:** Sistem, Açık (öntanımlı), Koyu. Seçici kayar; penceredeki her renk tek
-  karede değişmek yerine yeni temaya süzülür (360 ms, Fluent'ın noktadan noktaya eğrisi).
-  Sistem seçiliyken Windows'un kendi ayarı anında izlenir.
-- **Mica ve Akrilik** (Windows 11): başlık satırının, çubukların, durum şeridinin ve geniş
-  pencerenin yan bölmelerinin arkasında; okuma alanı düz kalır. Ayarlar sekmesinden ya da
-  Ctrl+B ile Kapalı (öntanımlı), Mica ya da Akrilik. Buzlu kısımlar tema değişirken onunla
-  birlikte süzülür. Yalnızca pencere etkinken ve yüksek karşıtlık kapalıyken görünür (araç
-  takımının kuralı).
-- **Dar ve Geniş:** altyazı düzenleyicisinin yanında durmak için 420 px'lik bir pencere (hep
-  üstte seçeneğiyle) ya da solda eşleşmeler, sabitlenenler ve son bakılanlar, sağda altyazı
-  araçları olan üç bölmeli bir pencere. Tek tık ya da Ctrl+M. Pencere bırakıldığı yerde açılır;
-  geniş görünüm boyutunu da hatırlar (dar görünüm hep 420 × 660).
+- **Üç aşamalı tema:** seçici kayar; penceredeki her renk tek karede değişmek yerine yeni temaya
+  süzülür (360 ms, Fluent'ın noktadan noktaya eğrisi).
+- **Mica ve Akrilik** yalnızca pencere etkinken ve yüksek karşıtlık kapalıyken görünür (araç
+  takımının kuralı); buzlu kısımlar tema değişirken onunla birlikte süzülür.
 - **Devinim:** sayfalar solarak ve kayarak gelir, sekme alt çizgisi ve liste seçimi yayla
   kayar, üzerine gelince renkler yumuşakça değişir, arama kutusunun vurgu çizgisi ortadan
   büyür, bildirimler yükselip iner. Windows'ta "Animasyon efektleri" kapalıysa hepsi anında
   olur (araç takımının kuralı).
 
-## Renkler
-
-TDK'nin kendi renkleri, sozluk.gov.tr'nin stil dosyasından: kırmızı `#c62828`, kâğıt
-`#f7f5ec`, arduvaz `#2c3e50`, sözcük türleri için toprak kızılı `#a0522d`; koyu temada lacivert
-`#1a1a2e`, kartlar `#24243e` ve altın `#daa520`. Küçük yazıda 4,5:1 karşıtlığa ulaşmak için
-iki ton kendi ailesi içinde kaydırıldı (bkz. `src/theme.rs`).
-
-## Veri
-
-- Madde listesi: `data/gts-headwords.txt` (sozluk.gov.tr/data/autocomplete.json, 2026-11-27).
-- Tam maddeler: `tools/tdk-crawl.py` taramasının `gts.sqlite` dosyası (öntanımlı olarak
-  `data/gts.sqlite`; depoya konmaz). Salt okunur açılır, bu yüzden tarama sürerken de
-  okunabilir. `$SOZLUK_DB`'de, `sozluk.exe`'nin yanında ya da `%LOCALAPPDATA%\sozluk` içinde
-  aranır. Tarama birkaç makineye bölünebilir (`--shard i/n`); parçalar `--merge` ile birleşir.
-- Çevrimdışı sözlük: Sözlük, taramanın sunucusundaki en yeni `gts.sqlite` kopyasını
-  kendisi indirir (Ayarlar'da günde bir kez ya da "Şimdi denetle" ile). İndirilen dosyanın
-  sağlaması ve SQLite denetimi tutmazsa kullanılmaz; eski dosya `gts.sqlite.prev` olarak kalır.
-- Eksik maddeler sozluk.gov.tr'ye teker teker sorulur ve
-  `%LOCALAPPDATA%\sozluk\live-cache.sqlite` içinde saklanır. Ayarlar sekmesindeki tek
-  düğmeyle kapatılır. 429 (hız sınırı) yanıtı canlı aramaları 90 sn durdurur.
-
-## Tuşlar
+## Tuşlar ve fare
 
 | Tuş | İşlev |
 |---|---|
@@ -83,13 +248,22 @@ iki ton kendi ailesi içinde kaydırıldı (bkz. `src/theme.rs`).
 | Herhangi bir yerde yazmak | Aramayı başlatır |
 | Ctrl+1 … Ctrl+4 | Ara, Denetle, Sabitlenen, Ayarlar |
 | Alt+Sol, Alt+Sağ, fare geri/ileri | Geri, ileri |
+| Backspace (Ara sekmesinde) | Geri |
 | Ctrl+D | Sözcüğü sabitle ya da sabitlemeyi kaldır |
 | Ctrl+Shift+C | Sözcüğü kopyala |
 | Ctrl+Shift+V | Panodakini denetle |
 | Ctrl+Enter (Denetle) | Tümünü düzelt ve kopyala |
 | Ctrl+T | Sonraki tema |
-| Ctrl+M | Dar ya da Geniş |
+| Ctrl+M | Dar ya da geniş görünüm |
 | Ctrl+B | Sonraki arka plan (Kapalı, Mica, Akrilik) |
+| PageUp, PageDown, Home | Sayfayı kaydır |
+
+## Renkler
+
+TDK'nin kendi renkleri, sozluk.gov.tr'nin stil dosyasından: kırmızı `#c62828`, kâğıt
+`#f7f5ec`, arduvaz `#2c3e50`, sözcük türleri için toprak kızılı `#a0522d`; koyu temada lacivert
+`#1a1a2e`, kartlar `#24243e` ve altın `#daa520`. Küçük yazıda 4,5:1 karşıtlığa ulaşmak için
+iki ton kendi ailesi içinde kaydırıldı (bkz. `src/theme.rs`).
 
 ## Simge
 
@@ -109,6 +283,10 @@ cargo test
 `--check "metin\ndaha"`, `--search q`, `--theme light|dark|system`, `--lang tr|en`, `--full`
 ilk ekranı belirler (ekran görüntüleri için). `--demo-switch` temayı açılıştan 1,5 sn sonra
 değiştirir.
+
+## Açık işler
+
+Şu an düzeltilemeyen ya da denenemeyen şeyler [TODO.md](TODO.md) dosyasındadır.
 
 ## Lisans
 

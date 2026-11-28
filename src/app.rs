@@ -95,6 +95,8 @@ pub enum Hit {
     DictCheck,
     /// The notes on how an entry used to read, on or off.
     DbHistory,
+    /// A reworded line of the Changes box (its index): its older wording opens or closes.
+    Note(usize),
     /// Close hides the window to the tray, on or off.
     TrayClose,
     /// Minimise hides the window to the tray, on or off.
@@ -143,6 +145,8 @@ pub struct Sozluk {
     pub history: Option<History>,
     /// What it says of the open word: the box under the entry, and the bar for an old spelling.
     pub notes: Vec<Note>,
+    /// The reworded lines whose older wording is open (indices into `notes`).
+    pub notes_open: HashSet<usize>,
     pub old_spelling: Option<OldSpelling>,
     /// The entries the server saw TDK replace or remove (`replaced.sqlite`), and, for a word
     /// TDK no longer has, its last entry.
@@ -298,6 +302,7 @@ impl Sozluk {
             lookup: Lookup::Missing,
             history,
             notes: Vec::new(),
+            notes_open: HashSet::new(),
             old_spelling: None,
             replaced,
             removed: None,
@@ -537,6 +542,7 @@ impl Sozluk {
     /// Reads what the history says of the open word. Done when the lookup changes, not per frame.
     pub fn refresh_notes(&mut self) {
         self.notes.clear();
+        self.notes_open.clear();
         self.old_spelling = None;
         self.removed = None;
         let Some(w) = self.current.clone() else {
@@ -997,6 +1003,11 @@ impl Sozluk {
                 self.prefs.save();
             }
             Hit::DictCheck => self.start_dict(cx),
+            Hit::Note(i) => {
+                if !self.notes_open.remove(&i) {
+                    self.notes_open.insert(i);
+                }
+            }
             Hit::DbHistory => {
                 self.prefs.history_notes = !self.prefs.history_notes;
                 self.prefs.save();

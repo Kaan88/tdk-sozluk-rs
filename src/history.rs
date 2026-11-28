@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OpenFlags};
 
-use crate::dict::{Entry, Lookup, inflate, parse};
+use crate::dict::{Entry, Lookup, inflate, keep_asked, parse};
 use crate::lang::{en, tl};
 use crate::tf;
 use crate::turkish::{lower, year_ablative, year_dative};
@@ -23,20 +23,27 @@ const SIMILAR: f32 = 0.6;
 /// A removed meaning is quoted up to this many characters.
 const QUOTE: usize = 60;
 
-/// Where `history.sqlite` may be: `$SOZLUK_HISTORY`, beside the program, in the app's data folder.
+/// Where `history.sqlite` may be: `$SOZLUK_HISTORY` (an explicit choice), the app's data folder
+/// (where downloads land, so a stale copy beside the program cannot hide them), beside the program.
 pub fn find_history_db(data_dir: Option<&Path>) -> Option<PathBuf> {
-    let mut c: Vec<PathBuf> = Vec::new();
-    if let Ok(p) = std::env::var("SOZLUK_HISTORY") {
-        c.push(PathBuf::from(p));
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(d) = exe.parent()
-    {
-        c.push(d.join("history.sqlite"));
-    }
-    if let Some(d) = data_dir {
-        c.push(d.join("history.sqlite"));
-    }
+    let exe = std::env::current_exe().ok();
+    pick_history(
+        std::env::var_os("SOZLUK_HISTORY").map(PathBuf::from),
+        data_dir,
+        exe.as_deref().and_then(Path::parent),
+    )
+}
+
+/// The first of the three places that has the file, in that order.
+fn pick_history(
+    env: Option<PathBuf>,
+    data_dir: Option<&Path>,
+    exe_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    let c = env
+        .into_iter()
+        .chain(data_dir.map(|d| d.join("history.sqlite")))
+        .chain(exe_dir.map(|d| d.join("history.sqlite")));
     c.into_iter().find(|p| p.is_file())
 }
 
@@ -301,55 +308,56 @@ fn find_in(p: &str, plains: &[String]) -> Match {
 }
 
 /// The notes on the meanings of `entries` from the forms `hist` (oldest first) had.
-fn meaning_notes(entries: &[Entry], hist: &[Version]) -> Vec<Note> {
+///
+/// `entries` are the page's entries that share one headword, each with its place among all of the
+/// page's (`many`: there are several, so the notes name the entry). `hist` holds only the forms of
+/// that headword: forms of another one are not its own.
+fn meaning_notes(entries: &[(usize, &Entry)], many: bool, hist: &[Version]) -> Vec<Note> {
     if hist.is_empty() {
         return Vec::new();
     }
     let last = hist.len() - 1;
     // The meanings as the page numbers them: each entry from 1.
-    let many = entries.len() > 1;
     let mut cur: Vec<(Option<String>, usize, String)> = Vec::new();
-    for (ei, e) in entries.iter().enumerate() {
+    for (ei, e) in entries {
         let label = many.then(|| format!("{} {}", e.headword, ei + 1));
         for (mi, m) in e.meanings.iter().enumerate() {
             cur.push((label.clone(), mi + 1, plain(&m.text)));
         }
     }
-    // (reworded, entry, number, year) of each meaning that changed.
-    let mut changed: Vec<(bool, Option<String>, usize, String)> = Vec::new();
+    // (reworded, entry, number, year, form it was added after) of each meaning that changed.
+    let mut changed: Vec<(bool, Option<String>, usize, String, usize)> = Vec::new();
     for (label, n, p) in &cur {
         if p.is_empty() {
             continue;
         }
         let m: Vec<Match> = hist.iter().map(|v| find_in(p, &v.plain)).collect();
-        // Added after the newest form that lacks it.
-        let missing = if m[last] == Match::None {
-            Some(last)
-        } else {
-            (0..last).rev().find(|&v| m[v] == Match::None)
-        };
+        // Added after the newest form that lacks it: a copy of the site's page only can miss
+        // homographs, so its gaps prove nothing.
+        let missing = (0..=last)
+            .rev()
+            .find(|&v| m[v] == Match::None && !hist[v].wayback_only());
         let (reworded, at) = match missing {
             Some(v) => (false, v),
             None => {
-                // Reworded after the newest form that only has something like it, unless a newer
-                // form has it as it is.
-                let exact = (0..=last).rev().find(|&v| m[v] == Match::Exact);
+                // Reworded after the newest form that only has something like it, unless an older
+                // form has it as it is (the text went back).
                 let Some(similar) = (0..=last).rev().find(|&v| m[v] == Match::Similar) else {
                     continue;
                 };
-                if exact > Some(similar) {
+                if (0..similar).any(|v| m[v] == Match::Exact) {
                     continue;
                 }
                 (true, similar)
             }
         };
-        changed.push((reworded, label.clone(), *n, year(&hist[at].last)));
+        changed.push((reworded, label.clone(), *n, year(&hist[at].last), at));
     }
 
     // Removed: a meaning of some form that neither today's entry nor any newer form has, not even
     // reworded. A copy of the site's page only says nothing of what it lacks.
     let cur_plains: Vec<String> = cur.into_iter().map(|c| c.2).collect();
-    let mut removed: Vec<Note> = Vec::new();
+    let mut removed: Vec<(usize, Note)> = Vec::new();
     for (v, form) in hist.iter().enumerate().rev() {
         if form.wayback_only() {
             continue;
@@ -361,33 +369,34 @@ fn meaning_notes(entries: &[Entry], hist: &[Version]) -> Vec<Note> {
                     .iter()
                     .all(|w| find_in(p, &w.plain) == Match::None);
             if gone {
-                removed.push(Note::Removed {
-                    text: quote(text),
-                    year: year(&form.last),
-                });
+                removed.push((
+                    v,
+                    Note::Removed {
+                        text: quote(text),
+                        year: year(&form.last),
+                    },
+                ));
             }
         }
     }
 
     // One meaning rewritten shows as one added and one removed in the same step: tell it once, as
-    // reworded. The k-th added meaning pairs with the k-th removed one.
-    removed.retain(|gone| {
-        let Note::Removed { year: y, .. } = gone else {
-            return true;
-        };
-        match changed.iter_mut().find(|c| !c.0 && c.3 == *y) {
+    // reworded. Only within one step: the meaning added after the form the removed one was in. The
+    // k-th added meaning pairs with the k-th removed one.
+    removed.retain(
+        |(v, _)| match changed.iter_mut().find(|c| !c.0 && c.4 == *v) {
             Some(c) => {
                 c.0 = true;
                 false
             }
             None => true,
-        }
-    });
-    removed.truncate(MAX_REMOVED);
+        },
+    );
+    let removed: Vec<Note> = removed.into_iter().map(|r| r.1).take(MAX_REMOVED).collect();
 
     // (reworded, entry, year) → the numbers; added sorts before reworded.
     let mut groups: BTreeMap<(bool, Option<String>, String), Vec<usize>> = BTreeMap::new();
-    for (reworded, label, n, year) in changed {
+    for (reworded, label, n, year, _) in changed {
         groups.entry((reworded, label, year)).or_default().push(n);
     }
     let mut out: Vec<Note> = groups
@@ -529,12 +538,18 @@ impl History {
 }
 
 /// The notes for the entries open under `word`: at most four lines, the last one counting what
-/// did not fit. `history` is the archive, `replaced` the newer entries the server keeps.
+/// did not fit. `history` is the archive, `replaced` the newer entries the server keeps;
+/// `is_headword` says whether a spelling is a headword today (then it was not "written so until"
+/// some year: it still is, and its forms are its own).
+///
+/// The meanings are compared entry by entry, each only with the forms of its own headword (and of
+/// the spellings that gave way to it): `ali` and `Ali` are not compared with each other's.
 pub fn notes(
     history: Option<&History>,
     replaced: Option<&Replaced>,
     word: &str,
     entries: &[Entry],
+    is_headword: impl Fn(&str) -> bool,
 ) -> Vec<Note> {
     let mut names = vec![word.to_string()];
     for e in entries {
@@ -543,33 +558,52 @@ pub fn notes(
         }
     }
     let mut out = Vec::new();
-    let mut olds: Vec<String> = Vec::new();
+    let mut told: Vec<String> = Vec::new();
+    // Each name's old spellings.
+    let mut olds_of: HashMap<&str, Vec<String>> = HashMap::new();
     for n in &names {
+        let mut olds = Vec::new();
         for (old, first_new) in history.map_or_else(Vec::new, |h| h.spelled_before(n)) {
-            if olds.contains(&old) {
+            if is_headword(&old) {
                 continue;
             }
-            let how = match (old.contains(' '), n.contains(' ')) {
-                (true, false) => Respelt::Apart,
-                (false, true) => Respelt::Together,
-                _ => Respelt::Other,
-            };
-            out.push(Note::Spelling {
-                how,
-                old: old.clone(),
-                year: year(&first_new),
-            });
+            if !told.contains(&old) {
+                let how = match (old.contains(' '), n.contains(' ')) {
+                    (true, false) => Respelt::Apart,
+                    (false, true) => Respelt::Together,
+                    _ => Respelt::Other,
+                };
+                out.push(Note::Spelling {
+                    how,
+                    old: old.clone(),
+                    year: year(&first_new),
+                });
+                told.push(old.clone());
+            }
             olds.push(old);
         }
+        olds_of.insert(n, olds);
     }
-    // The old spellings' forms count as the word's own.
-    let mut hist: Vec<Version> = Vec::new();
-    for n in names.iter().chain(&olds) {
-        hist.extend(history.map_or_else(Vec::new, |h| h.versions(n)));
-        hist.extend(replaced.map_or_else(Vec::new, |r| r.versions(n)));
+    // The entries of each headword, in the order they appear.
+    let many = entries.len() > 1;
+    let mut groups: Vec<(&str, Vec<(usize, &Entry)>)> = Vec::new();
+    for (i, e) in entries.iter().enumerate() {
+        match groups.iter_mut().find(|g| g.0 == e.headword) {
+            Some(g) => g.1.push((i, e)),
+            None => groups.push((&e.headword, vec![(i, e)])),
+        }
     }
-    hist.sort_by(|a, b| a.last.cmp(&b.last));
-    out.extend(meaning_notes(entries, &hist));
+    for (head, group) in &groups {
+        // The old spellings' forms count as the word's own.
+        let mut hist: Vec<Version> = Vec::new();
+        let olds = olds_of.get(head).map_or(&[][..], Vec::as_slice);
+        for n in std::iter::once(*head).chain(olds.iter().map(String::as_str)) {
+            hist.extend(history.map_or_else(Vec::new, |h| h.versions(n)));
+            hist.extend(replaced.map_or_else(Vec::new, |r| r.versions(n)));
+        }
+        hist.sort_by(|a, b| a.last.cmp(&b.last));
+        out.extend(meaning_notes(group, many, &hist));
+    }
     if out.len() > MAX_NOTES {
         let more = out.len() - (MAX_NOTES - 1);
         out.truncate(MAX_NOTES - 1);
@@ -653,7 +687,10 @@ impl Replaced {
             .into_iter()
             .filter(|(_, _, _, now)| now == "ok")
             .filter_map(|(data, fetched, _, _)| {
-                let es = parse(&inflate(&data)?)?;
+                let mut es = parse(&inflate(&data)?)?;
+                // TDK's answer for a word brings others spelled like it (`hala`: `hâlâ`): only
+                // the entries of this word are its forms, as in the lookup.
+                keep_asked(&mut es, word);
                 let texts = es
                     .iter()
                     .flat_map(|e| e.meanings.iter().map(|m| m.text.clone()))
@@ -675,6 +712,26 @@ impl Replaced {
             fetched,
             replaced,
         })
+    }
+}
+
+/// Where `history.sqlite` may be put, as this platform names the places.
+fn no_history_text() -> &'static str {
+    if cfg!(windows) {
+        tl(
+            "history.sqlite bulunamadı; geçmiş notları gösterilmez. Dosyayı sozluk.exe'nin yanına ya da %LOCALAPPDATA%\\sozluk klasörüne koyun ya da SOZLUK_HISTORY'yi ayarlayın.",
+            "No history.sqlite found, so there are no history notes. Put the file next to sozluk.exe or in %LOCALAPPDATA%\\sozluk, or set SOZLUK_HISTORY.",
+        )
+    } else if cfg!(target_os = "macos") {
+        tl(
+            "history.sqlite bulunamadı; geçmiş notları gösterilmez. Dosyayı sozluk'un yanına ya da ~/Library/Application Support/sozluk klasörüne koyun ya da SOZLUK_HISTORY'yi ayarlayın.",
+            "No history.sqlite found, so there are no history notes. Put the file next to sozluk or in ~/Library/Application Support/sozluk, or set SOZLUK_HISTORY.",
+        )
+    } else {
+        tl(
+            "history.sqlite bulunamadı; geçmiş notları gösterilmez. Dosyayı sozluk'un yanına ya da ~/.local/share/sozluk ($XDG_DATA_HOME/sozluk) klasörüne koyun ya da SOZLUK_HISTORY'yi ayarlayın.",
+            "No history.sqlite found, so there are no history notes. Put the file next to sozluk or in ~/.local/share/sozluk ($XDG_DATA_HOME/sozluk), or set SOZLUK_HISTORY.",
+        )
     }
 }
 
@@ -700,11 +757,7 @@ pub fn status_text(h: Option<&History>, downloads: bool) -> String {
             "history.sqlite will be downloaded with the dictionary.",
         )
         .to_string(),
-        None => tl(
-            "history.sqlite bulunamadı; geçmiş notları gösterilmez. Dosyayı sozluk.exe'nin yanına ya da %LOCALAPPDATA%\\sozluk klasörüne koyun ya da SOZLUK_HISTORY'yi ayarlayın.",
-            "No history.sqlite found, so there are no history notes. Put the file next to sozluk.exe or in %LOCALAPPDATA%\\sozluk, or set SOZLUK_HISTORY.",
-        )
-        .to_string(),
+        None => no_history_text().to_string(),
     }
 }
 
@@ -768,7 +821,7 @@ mod tests {
     }
 
     fn lines(h: &History, word: &str, es: &[Entry]) -> Vec<String> {
-        notes(Some(h), None, word, es)
+        notes(Some(h), None, word, es, |_| false)
             .iter()
             .map(Note::text)
             .collect()
@@ -801,7 +854,7 @@ mod tests {
             ["Meanings 3 and 4 were added after 2019."]
         );
         lang::set(Lang::Tr);
-        let tr: Vec<String> = notes(Some(&h), None, "alfa", &es)
+        let tr: Vec<String> = notes(Some(&h), None, "alfa", &es, |_| false)
             .iter()
             .map(Note::text)
             .collect();
@@ -841,15 +894,17 @@ mod tests {
             &[],
         );
         let es = [entry("zira", &["Çünkü"])];
+        // "Çünkü, şundan dolayı" lost its clause after 2007 (reworded), and the other meaning went.
         assert_eq!(
             lines(&h, "zira", &es),
             [
+                "Meaning 1 was reworded after 2007.",
                 "A meaning was removed after 2007: “Dirsekten orta parmak ucuna kadar olan uzunluk ölçüsü, arşın…”."
             ]
         );
         lang::set(Lang::Tr);
         assert!(
-            notes(Some(&h), None, "zira", &es)[0]
+            notes(Some(&h), None, "zira", &es, |_| false)[1]
                 .text()
                 .starts_with("2007'den sonra bir anlam")
         );
@@ -889,7 +944,7 @@ mod tests {
         );
         lang::set(Lang::Tr);
         assert_eq!(
-            notes(Some(&h), None, "havaalanı", &es)[0].text(),
+            notes(Some(&h), None, "havaalanı", &es, |_| false)[0].text(),
             "2019'a kadar ayrı yazılıyordu: “hava alanı”."
         );
         let h = db(
@@ -986,6 +1041,18 @@ mod tests {
     }
 
     fn replaced_db(rows: &[(&str, &str, &str, &str, &[&str])]) -> Replaced {
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|(w, f, r, n, ms)| (*w, *f, *r, *n, vec![(*w, *ms)]))
+            .collect();
+        replaced_entries(&rows)
+    }
+
+    /// A row's answer: its entries, each (headword, meanings).
+    type Answer<'a> = Vec<(&'a str, &'a [&'a str])>;
+
+    /// Like `replaced_db`, but a row's answer may hold several entries.
+    fn replaced_entries(rows: &[(&str, &str, &str, &str, Answer)]) -> Replaced {
         use std::io::Write;
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(
@@ -993,12 +1060,18 @@ mod tests {
                                    PRIMARY KEY(word, fetched))",
         )
         .unwrap();
-        for (word, fetched, replaced, now, meanings) in rows {
-            let ms: Vec<serde_json::Value> = meanings
+        for (word, fetched, replaced, now, entries) in rows {
+            let es: Vec<serde_json::Value> = entries
                 .iter()
-                .map(|m| serde_json::json!({ "anlam": m }))
+                .map(|(head, meanings)| {
+                    let ms: Vec<serde_json::Value> = meanings
+                        .iter()
+                        .map(|m| serde_json::json!({ "anlam": m }))
+                        .collect();
+                    serde_json::json!({ "madde": head, "anlamlarListe": ms })
+                })
                 .collect();
-            let json = serde_json::json!([{ "madde": word, "anlamlarListe": ms }]).to_string();
+            let json = serde_json::Value::Array(es).to_string();
             let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
             z.write_all(json.as_bytes()).unwrap();
             c.execute(
@@ -1053,7 +1126,10 @@ mod tests {
         );
         let es = [entry("alfa", &[A, B, C])];
         let got = |h: Option<&History>, r: Option<&Replaced>| -> Vec<String> {
-            notes(h, r, "alfa", &es).iter().map(Note::text).collect()
+            notes(h, r, "alfa", &es, |_| false)
+                .iter()
+                .map(Note::text)
+                .collect()
         };
         assert_eq!(got(Some(&h), Some(&r)), ["Meaning 3 was added after 2026."]);
         assert_eq!(got(None, Some(&r)), ["Meaning 3 was added after 2026."]);
@@ -1101,5 +1177,178 @@ mod tests {
                 "Meaning 2 was reworded after 2019."
             ]
         );
+    }
+
+    #[test]
+    fn the_other_entries_of_a_replaced_answer_are_not_its_forms() {
+        let _lang = english();
+        // TDK's answer for "hala" also holds "hâlâ", as the lookup keeps only "hala".
+        let r = replaced_entries(&[(
+            "hala",
+            "2026-11-28 04:00:00",
+            "2026-12-01",
+            "ok",
+            vec![("hala", &[A][..]), ("hâlâ", &[B][..])],
+        )]);
+        let es = [entry("hala", &[A])];
+        let got: Vec<String> = notes(None, Some(&r), "hala", &es, |_| false)
+            .iter()
+            .map(Note::text)
+            .collect();
+        assert!(got.is_empty(), "{got:?}");
+        // With no entry spelled so, the whole answer is the word's.
+        let es = [entry("hâla", &[A])];
+        let r = replaced_entries(&[(
+            "hâla",
+            "2026-11-28",
+            "2026-12-01",
+            "ok",
+            vec![("hala", &[A, B][..])],
+        )]);
+        assert_eq!(
+            notes(None, Some(&r), "hâla", &es, |_| false)[0].text(),
+            "A meaning was removed after 2026: “Kuzey Afrika'da yetişen bir bitki”."
+        );
+    }
+
+    #[test]
+    fn two_headwords_are_each_compared_with_their_own_forms() {
+        let _lang = english();
+        let h = db(
+            &[
+                ("ali", "2019", "2019", "copy 2019", &[A]),
+                ("ali", "2023", "2024-03-29", "copy 2023", &[A]),
+                ("Ali", "2019", "2019", "copy 2019", &[B]),
+                ("Ali", "2023", "2024-03-29", "copy 2023", &[B, C]),
+            ],
+            &[],
+        );
+        let es = [entry("ali", &[A]), entry("Ali", &[B, C])];
+        assert_eq!(
+            lines(&h, "ali", &es),
+            ["Ali 2: Meaning 2 was added after 2019."]
+        );
+        // Unchanged entries are no news, whatever the other headword's forms are.
+        let h = db(
+            &[
+                ("ali", "2019", "2019", "copy 2019", &[A]),
+                ("Ali", "2019", "2024-03-29", "copy 2019", &[B, C]),
+            ],
+            &[],
+        );
+        assert!(lines(&h, "ali", &es).is_empty());
+    }
+
+    #[test]
+    fn a_copy_of_the_site_cannot_show_an_addition_either() {
+        let _lang = english();
+        let h = db(
+            &[
+                ("x", "2007", "2007", "copy 2007", &[A]),
+                ("x", "2019", "2019", "copy 2019", &[A, B]),
+                ("x", "2023", "2023", "Wayback", &[A]),
+            ],
+            &[],
+        );
+        assert_eq!(
+            lines(&h, "x", &[entry("x", &[A, B])]),
+            ["Meaning 2 was added after 2007."]
+        );
+        let h = db(
+            &[
+                ("y", "2019", "2019", "copy 2019", &[A, B]),
+                ("y", "2023", "2023", "Wayback", &[A]),
+            ],
+            &[],
+        );
+        assert!(lines(&h, "y", &[entry("y", &[A, B])]).is_empty());
+    }
+
+    #[test]
+    fn a_meaning_reworded_before_the_newest_forms_is_told() {
+        let _lang = english();
+        let before = "Yakmayacak derecede ısısı olan, yakmayacak kadar sıcak";
+        let after = "Yakmayacak derecede ısısı olan, yakmayacak biçimde sıcak";
+        let h = db(
+            &[
+                ("sıcak", "2007", "2019", "copy 2007,copy 2019", &[before]),
+                ("sıcak", "2023", "2024", "copy 2023,copy 2024", &[after]),
+            ],
+            &[],
+        );
+        assert_eq!(
+            lines(&h, "sıcak", &[entry("sıcak", &[after])]),
+            ["Meaning 1 was reworded after 2019."]
+        );
+        // The text going back to an older wording is no rewording.
+        let h = db(
+            &[
+                ("sıcak", "2007", "2007", "copy 2007", &[after]),
+                ("sıcak", "2010", "2019", "copy 2010", &[before]),
+                ("sıcak", "2023", "2024", "copy 2023", &[after]),
+            ],
+            &[],
+        );
+        assert!(lines(&h, "sıcak", &[entry("sıcak", &[after])]).is_empty());
+    }
+
+    #[test]
+    fn added_and_removed_in_different_steps_do_not_pair_up() {
+        let _lang = english();
+        let h = db(
+            &[
+                ("w", "2019-01-01", "2019-01-01", "copy 2019", &[A, B]),
+                ("w", "2019-06-01", "2019-06-01", "copy 2019", &[A]),
+            ],
+            &[],
+        );
+        assert_eq!(
+            lines(&h, "w", &[entry("w", &[A, C])]),
+            [
+                "Meaning 2 was added after 2019.",
+                "A meaning was removed after 2019: “Kuzey Afrika'da yetişen bir bitki”."
+            ]
+        );
+    }
+
+    #[test]
+    fn a_spelling_that_is_a_headword_is_no_old_one() {
+        let _lang = english();
+        let h = db(&[], &[["unvan", "ünvan", "2007", "2010"]]);
+        let got = |is: fn(&str) -> bool| -> Vec<String> {
+            notes(Some(&h), None, "ünvan", &[], is)
+                .iter()
+                .map(Note::text)
+                .collect()
+        };
+        assert_eq!(got(|_| false), ["Written “unvan” until 2010."]);
+        assert!(got(|w| w == "unvan").is_empty());
+    }
+
+    #[test]
+    fn the_data_folder_comes_before_the_program_s_own() {
+        let root = std::env::temp_dir().join(format!("sozluk-pick-{}", std::process::id()));
+        let (env, data, exe) = (root.join("env"), root.join("data"), root.join("exe"));
+        for d in [&env, &data, &exe] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let file = |d: &Path| d.join("history.sqlite");
+        std::fs::write(file(&exe), b"").unwrap();
+        assert_eq!(
+            pick_history(None, Some(&data), Some(&exe)),
+            Some(file(&exe))
+        );
+        std::fs::write(file(&data), b"").unwrap();
+        assert_eq!(
+            pick_history(None, Some(&data), Some(&exe)),
+            Some(file(&data))
+        );
+        std::fs::write(file(&env), b"").unwrap();
+        assert_eq!(
+            pick_history(Some(file(&env)), Some(&data), Some(&exe)),
+            Some(file(&env))
+        );
+        assert_eq!(pick_history(Some(root.join("none")), None, None), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

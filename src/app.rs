@@ -517,7 +517,10 @@ impl Sozluk {
         }
         match &self.lookup {
             Lookup::Found(es) => {
-                self.notes = history::notes(self.history.as_ref(), self.replaced.as_ref(), &w, es);
+                self.notes =
+                    history::notes(self.history.as_ref(), self.replaced.as_ref(), &w, es, |n| {
+                        self.ix.contains(n)
+                    });
             }
             Lookup::NotFound | Lookup::Missing if !self.ix.contains(&w) => {
                 self.old_spelling = self

@@ -178,6 +178,15 @@ fn s(v: &Value, k: &str) -> String {
         .to_string()
 }
 
+/// Keeps the entries spelled as `w` was asked, ignoring case (TDK's search ignores circumflexes, so
+/// `hala` brings `hâlâ` too), unless there are none.
+pub fn keep_asked(es: &mut Vec<Entry>, w: &str) {
+    let l = lower(w);
+    if es.iter().any(|e| lower(&e.headword) == l) {
+        es.retain(|e| lower(&e.headword) == l);
+    }
+}
+
 /// TDK's `gts` answer (a list of entries, or `{"error": …}`) as entries.
 pub fn parse(json: &str) -> Option<Vec<Entry>> {
     let v: Value = serde_json::from_str(json).ok()?;
@@ -357,10 +366,7 @@ impl Store {
             match got {
                 Some((status, Some(json))) if status == "ok" => {
                     if let Some(mut es) = parse(&json) {
-                        let l = lower(w);
-                        if es.iter().any(|e| lower(&e.headword) == l) {
-                            es.retain(|e| lower(&e.headword) == l);
-                        }
+                        keep_asked(&mut es, w);
                         return Lookup::Found(es);
                     }
                 }

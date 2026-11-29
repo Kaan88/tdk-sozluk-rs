@@ -17,7 +17,7 @@ use mdshared_ui::textfield::{FieldColors, TextField};
 
 use crate::app::{Field, HAS_BACKDROP, Hit, Msg, Sozluk, Tab};
 use crate::check::Kind;
-use crate::dict::{Entry, Lookup};
+use crate::dict::{Entry, Lookup, word_types};
 use crate::download::Event;
 use crate::theme::{self, Colors, Mode};
 use crate::turkish::{letters, lower};
@@ -1083,20 +1083,7 @@ fn draw_entry(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect, big: 
     // Meta: word types, meanings, letters.
     let mut meta: Vec<String> = Vec::new();
     if let Lookup::Found(es) = s.shown() {
-        let mut tags: Vec<String> = Vec::new();
-        for e in es {
-            for m in &e.meanings {
-                if let Some(t) = m.tags.first()
-                    && !tags.contains(t)
-                    && [
-                        "isim", "sıfat", "zarf", "fiil", "zamir", "edat", "bağlaç", "ünlem",
-                    ]
-                    .contains(&t.as_str())
-                {
-                    tags.push(t.clone());
-                }
-            }
-        }
+        let tags = word_types(es);
         if !tags.is_empty() {
             meta.push(tags.join(", "));
         }
@@ -1163,13 +1150,9 @@ fn draw_entry(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect, big: 
             Lookup::Found(es) => es
                 .first()
                 .and_then(|e| {
-                    e.meanings.first().map(|m| {
-                        format!(
-                            " ({}) \u{201c}{}\u{201d}",
-                            m.tags.first().cloned().unwrap_or_default(),
-                            m.text
-                        )
-                    })
+                    e.meanings
+                        .first()
+                        .map(|m| format!(" ({}) \u{201c}{}\u{201d}", e.first_tag(m), m.text))
                 })
                 .unwrap_or_default()
                 .replace(" () ", " "),
@@ -1250,7 +1233,7 @@ fn draw_entry(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect, big: 
                             12.0,
                             tx,
                             my + 8.0,
-                            &m.tags.join(", "),
+                            &e.tags(m).join(", "),
                             g.c.tag,
                             tw,
                         );
@@ -1904,15 +1887,8 @@ fn draw_check(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) -> f3
                     match s.store.lookup(&head) {
                         Lookup::Found(es) => es
                             .first()
-                            .and_then(|e| e.meanings.first())
-                            .map(|m| {
-                                format!(
-                                    "{} {}: {}",
-                                    head,
-                                    m.tags.first().cloned().unwrap_or_default(),
-                                    m.text
-                                )
-                            })
+                            .and_then(|e| e.meanings.first().map(|m| (e, m)))
+                            .map(|(e, m)| format!("{} {}: {}", head, e.first_tag(m), m.text))
                             .unwrap_or(head),
                         _ => tf!(
                             "{head}: anlamı henüz indirilmedi",

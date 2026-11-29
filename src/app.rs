@@ -22,6 +22,8 @@ use crate::check::{self, Kind, Token};
 use crate::dict::{Index, Lookup, Store, fetch_live};
 use crate::download;
 use crate::history::{self, History, Note, OldSpelling, Removed, Replaced};
+use crate::instance::Instance as SingleInstance;
+use crate::launch::Launch;
 use crate::prefs::{NameError, Prefs};
 use crate::theme::{Colors, Mode};
 use mdshared_app::backdrop::Backdrop;
@@ -116,6 +118,8 @@ pub enum Msg {
     Dict(download::Event),
     /// The tray icon has something to say: take it with `Tray::events`.
     Tray,
+    /// A second launch handed its command line over: take it with `Instance::take`.
+    Handover,
 }
 
 pub struct Toast {
@@ -209,6 +213,8 @@ pub struct Sozluk {
     in_tray: bool,
     /// There is no tray on this system (or none could be made): the switches are off.
     pub tray_unavailable: bool,
+    /// The claim on being the one running Sözlük, which second launches reach.
+    pub instance: SingleInstance,
 }
 
 pub use mdshared_ui::gfx::Rect;
@@ -251,6 +257,9 @@ const DICT_RETRY: u64 = 6 * 3600;
 /// The tray menu's items.
 const TRAY_SHOW: u32 = 1;
 const TRAY_QUIT: u32 = 2;
+/// The timer that takes the keyboard for a window a second launch asked for: one turn of the loop
+/// later, when a window shown again is on screen (a hidden one cannot be focused).
+const RAISE: &str = "raise";
 
 /// Whether the offline dictionary is to be checked now: the switch is on, this is not `--demo`,
 /// no check is running, and a day has passed since the last (or `missing`: there is no
@@ -363,6 +372,7 @@ impl Sozluk {
             tray: None,
             in_tray: false,
             tray_unavailable: cfg!(not(any(windows, target_os = "linux"))),
+            instance: SingleInstance::default(),
         };
         if let Some(w) = s.prefs.last.clone() {
             s.open_word(&w, false);
@@ -664,6 +674,89 @@ impl Sozluk {
             );
             self.toast(cx, &t);
         }
+    }
+
+    // ---- launch options -----------------------------------------------------------------------
+
+    /// Does what a command line asks, at start or when a second launch hands one over. `--demo`
+    /// and `--demo-switch` are the start's own and are not read here.
+    pub fn apply_launch(&mut self, l: &Launch) {
+        if let Some(lang) = l.lang {
+            self.prefs.lang = lang;
+            crate::lang::set(lang);
+        }
+        if let Some(mode) = l.theme {
+            self.prefs.mode = mode;
+        }
+        if let Some(full) = l.full {
+            self.prefs.full = full;
+        }
+        if let Some(w) = &l.word {
+            self.set_tab(Tab::Lookup);
+            // So that the word open already also replaces a query typed since.
+            self.search.set_text(w);
+            self.open_word(w, true);
+            self.set_focus(None);
+        }
+        if let Some(t) = &l.check {
+            self.check_field.set_text(t.lines().next().unwrap_or(""));
+            self.set_check_text(t);
+            self.scroll[Tab::Check.index()] = 0.0;
+        }
+        if let Some(tab) = l.tab {
+            self.set_tab(tab);
+            self.set_focus(None);
+        }
+        if let Some(q) = &l.search {
+            self.search.set_text(q);
+            self.update_results();
+        }
+    }
+
+    /// A second launch while this window runs: it comes forward and does what that command line
+    /// asks. A text to check with nothing else that picks a page shows the check page, so that
+    /// the launch has something to show.
+    fn handed_over(&mut self, cx: &mut Cx<'_, Msg>, args: &[String]) {
+        self.surface(cx);
+        let l = Launch::parse(args);
+        if l == Launch::default() {
+            return;
+        }
+        self.cancel_pointers(cx);
+        self.popup = None;
+        self.pressed = None;
+        let full = self.prefs.full;
+        self.apply_launch(&l);
+        if l.check.is_some() && l.tab.is_none() && l.word.is_none() && l.search.is_none() {
+            self.set_tab(Tab::Check);
+        }
+        if l.search.is_some() && l.tab.is_none() && l.word.is_none() {
+            self.set_focus(Some(Field::Search));
+        }
+        if l.theme.is_some() {
+            cx.set_dark(self.dark());
+        }
+        if l.lang.is_some() {
+            self.tray_menu();
+        }
+        if self.prefs.full != full {
+            self.apply_size(cx);
+            self.page_epoch += 1;
+        }
+        cx.request_redraw_all();
+    }
+
+    /// Brings the window to the person: out of the tray, out of the taskbar, to the front.
+    fn surface(&mut self, cx: &mut Cx<'_, Msg>) {
+        if self.in_tray {
+            self.show_from_tray(cx);
+        }
+        // `None` is a system that cannot tell.
+        if cx.window().is_minimized() != Some(false) {
+            cx.window().set_minimized(false);
+        }
+        cx.timer_at(RAISE, cx.now());
+        cx.request_redraw_all();
     }
 
     // ---- check --------------------------------------------------------------------------------
@@ -1171,6 +1264,8 @@ impl Sozluk {
 
     fn quit(&mut self, cx: &mut Cx<'_, Msg>) {
         self.prefs.save();
+        // A launch from now on starts afresh instead of reaching a window that is going.
+        self.instance.release();
         cx.exit();
     }
 
@@ -1259,8 +1354,21 @@ impl Sozluk {
         }
     }
 
-    /// What the person did with the tray icon.
+    /// What the person did with the tray icon, or what the system did to it.
     fn tray_events(&mut self, cx: &mut Cx<'_, Msg>) {
+        // The icon can be lost: Explorer restarted and did not take it back (the toolkit wakes
+        // the application for that, with no event). It is dropped, so that the next one is made
+        // anew, and a window in the tray, which has no other way back, is shown.
+        if self.tray.as_ref().is_some_and(|t| !t.is_shown()) {
+            self.tray = None;
+            if self.in_tray {
+                self.show_from_tray(cx);
+            } else {
+                self.sync_tray(cx);
+                cx.request_redraw_all();
+            }
+            return;
+        }
         let events = self.tray.as_ref().map(Tray::events).unwrap_or_default();
         for e in events {
             match e {
@@ -1480,6 +1588,10 @@ impl App for Sozluk {
 
     fn start(&mut self, cx: &mut Cx<'_, Msg>) {
         self.live_tx = Some(spawn_live(cx.proxy()));
+        let proxy = cx.proxy();
+        self.instance.attach(cx.window(), move || {
+            proxy.send(Msg::Handover);
+        });
         self.blink = platform::caret_blink_time();
         // The double-click distance is in device px: made for the window's real scale.
         self.field_pointers = std::array::from_fn(|_| Pointer::system(cx.scale()));
@@ -1539,6 +1651,14 @@ impl App for Sozluk {
                 cx.request_redraw_all();
             }
         }
+        if name == RAISE {
+            // Windows lets this through for the launch the person started; Wayland does not let
+            // a window take the keyboard at all, so it also asks for attention there.
+            cx.window().focus_window();
+            #[cfg(not(windows))]
+            cx.window()
+                .request_user_attention(Some(winit::window::UserAttentionType::Informational));
+        }
         if name == "demo-switch" {
             let next = if self.dark() { Mode::Light } else { Mode::Dark };
             self.set_mode(cx, next);
@@ -1551,6 +1671,12 @@ impl App for Sozluk {
             Msg::Live(w, r) => (w, r),
             Msg::Dict(e) => return self.dict_event(cx, e),
             Msg::Tray => return self.tray_events(cx),
+            Msg::Handover => {
+                for args in self.instance.take(cx.window()) {
+                    self.handed_over(cx, &args);
+                }
+                return;
+            }
         };
         self.live_pending.remove(&w);
         match r {
@@ -1760,6 +1886,12 @@ impl App for Sozluk {
                 cx.request_redraw_all();
             }
             Event::Focus(on) => {
+                // The attention asked for by a second launch has been given (X11 keeps the
+                // urgency mark otherwise).
+                #[cfg(not(windows))]
+                if on {
+                    cx.window().request_user_attention(None);
+                }
                 self.cancel_pointers(cx);
                 self.popup = None;
                 // A button held when the window lost the mouse does not act on a later release.

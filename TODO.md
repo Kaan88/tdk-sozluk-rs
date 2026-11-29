@@ -12,6 +12,11 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
 - The system's three buttons are not centred in the title row: AppKit places them for its own
   28 pt title bar, about 6 pt above the middle of the 40 px row. The toolkit's host leaves them
   there; moving them takes native calls, which belong in the toolkit.
+- Single instance: a second process (the binary run again, `open -n`, the command line) hands its
+  arguments to the running window; this has only been compiled and tested on CI, never seen with
+  a window. Opening the `.app` again from Finder or the Dock starts no second process, so it is
+  not part of this: bringing a hidden window back on that "reopen" is handled separately, in the
+  toolkit.
 - The toolkit's tray answers `Unsupported` on macOS, so the tray switches are greyed out there
   (toolkit roadmap W10).
 
@@ -23,9 +28,24 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
 
 ## Linux
 
+- Single instance: the hand-over's transport is tested on CI, but a second launch has never been
+  seen reaching a window, on X11 or Wayland. On Wayland the window cannot take the focus or come
+  back from minimised by itself; it asks for attention only. The activation token of the second
+  launch is not passed on (winit has no call to activate an existing window with it).
+- Single instance: an instance whose window hangs still acknowledges a hand-over (its listener is
+  a thread of its own), so the second launch ends with nothing shown. Windows does not have this:
+  there the launch opens a window of its own.
 - The tray has not been tried against a real tray, and it does not register itself again when
   the StatusNotifierWatcher restarts (both in the toolkit, roadmap W10).
 - The AppImage has only run on the CI runner (Ubuntu 22.04 under Xvfb), not on a desktop.
+
+## Metin alanları / Text fields
+
+- The fields are still wired with `textfield::Pointer` and an application-owned menu. The pin now
+  has `textfield::FieldInput`, which the toolkit's guide and `AGENTS.md` rule 2 prefer; moving to
+  it is its own change. It would also fix this: with a line longer than the field, a click in the
+  padding right of the text selects a character (seen in a unit-level probe, not by hand), and
+  it would add Shift+F10 for the edit menu.
 
 ## Paketler / Packages
 
@@ -44,6 +64,8 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
 
 - The tray icon has not been clicked with a real mouse yet.
 - Keyboard focus after showing the window from the tray is unverified.
+- Showing the window again when the shell drops the icon (`Tray::is_shown`) has only been
+  compiled: it needs an Explorer restart that refuses the icon.
 
 ## Geçmiş / History
 

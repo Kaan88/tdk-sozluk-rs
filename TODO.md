@@ -27,6 +27,8 @@ runner. Unverified:
 - The **Güncelle** button has not been clicked: the test updates with `--install-update`, so the
   window's own path (install on a thread, save the settings, close, restart) has only its
   state tested.
+- A real GitHub release has not been fetched: the test serves the update from the runner itself,
+  so GitHub's redirect and certificate have not gone through the system's libcurl.
 - No release carries `sozluk-update-macos.txt` yet. v0.6.1 and earlier have no updater, so the
   first release with it has to be installed by hand.
 

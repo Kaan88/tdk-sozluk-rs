@@ -7,11 +7,23 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
 - Sözlük has never been run on a real Mac: the title bar and window buttons, the ⌘ hints, the
   clipboard watch, "show in Finder", the `.dmg` and the first-open path through Gatekeeper are
   all untried.
+- Single instance: a second process (the binary run again, `open -n`, the command line) hands its
+  arguments to the running window; this has only been compiled and tested on CI, never seen with
+  a window. Opening the `.app` again from Finder or the Dock starts no second process, so it is
+  not part of this: bringing a hidden window back on that "reopen" is handled separately, in the
+  toolkit.
 - The toolkit's tray answers `Unsupported` on macOS, so the tray switches are greyed out there
   (toolkit roadmap W10).
 
 ## Linux
 
+- Single instance: the hand-over's transport is tested on CI, but a second launch has never been
+  seen reaching a window, on X11 or Wayland. On Wayland the window cannot take the focus or come
+  back from minimised by itself; it asks for attention only. The activation token of the second
+  launch is not passed on (winit has no call to activate an existing window with it).
+- Single instance: an instance whose window hangs still acknowledges a hand-over (its listener is
+  a thread of its own), so the second launch ends with nothing shown. Windows does not have this:
+  there the launch opens a window of its own.
 - The tray has not been tried against a real tray, and it does not register itself again when
   the StatusNotifierWatcher restarts (both in the toolkit, roadmap W10).
 - The AppImage has only run on the CI runner (Ubuntu 22.04 under Xvfb), not on a desktop.

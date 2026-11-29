@@ -155,6 +155,30 @@ Windows ve Linux'ta Ayarlar'da iki anahtar vardır: **"Kapatınca tepsiye gönde
 menüsünde Göster/Gizle ve Çık vardır. Tepsi kurulamazsa (ya da sistem desteklemiyorsa) anahtarlar
 soluk görünür ve kapat/küçült her zamanki gibi çalışır.
 
+### Tek pencere
+
+Sözlük tek kopya çalışır. Açıkken yeniden başlatmak ikinci bir pencere açmaz: açık pencere,
+tepside gizli ya da simge durumunda olsa da, öne gelir ve yeni komutun seçeneklerini uygular.
+
+```sh
+sozluk --word kalem        # açık pencere "kalem" maddesini gösterir
+```
+
+| Seçenek | Açık pencerede |
+|---|---|
+| (yok) | Yalnızca öne gelir. |
+| `--word W` | Ara sekmesinde W maddesini açar (Geri önceki maddeye döner). |
+| `--search Q` | Ara sekmesinde Q için eşleşmeleri listeler. |
+| `--check METİN` | Metni denetler; başka bir sayfa istenmemişse Denetle sekmesini gösterir. |
+| `--tab lookup\|check\|pinned\|settings` | O sekmeye geçer. |
+| `--theme`, `--lang`, `--full`, `--compact` | Ayarı değiştirir; açılıştaki gibi, sonraki kayıtta kalıcı olur. |
+
+`--demo` açılışları ayrı sayılır: bir demo penceresi olağan Sözlük'e hiçbir şey devretmez, ondan
+da almaz (`--demo` ve `--demo-switch` devredilen komutta okunmaz). Çöken ya da zorla kapatılan bir
+Sözlük sonraki açılışı engellemez. Açık pencereye ulaşılamazsa (yanıt vermiyorsa ya da yönetici
+olarak çalışıyorsa) yeni bir pencere açılır. Linux'ta Wayland bir pencerenin kendini öne
+getirmesine izin vermez: seçenekler uygulanır, pencere yalnızca dikkat ister.
+
 ### Tema ve arka plan
 
 ![Koyu temada geniş görünüm](docs/screenshots/koyu-tam-gorunum.png)
@@ -284,9 +308,11 @@ cargo test
 ```
 
 `--demo` ayarları okumadan ve yazmadan başlatır; onunla birlikte `--word W`, `--tab check`,
-`--check "metin\ndaha"`, `--search q`, `--theme light|dark|system`, `--lang tr|en`, `--full`
-ilk ekranı belirler (ekran görüntüleri için). `--demo-switch` temayı açılıştan 1,5 sn sonra
-değiştirir.
+`--check "metin\ndaha"`, `--search q`, `--theme light|dark|system`, `--lang tr|en`, `--full`,
+`--compact` ilk ekranı belirler (ekran görüntüleri için). `--demo-switch` temayı açılıştan 1,5 sn
+sonra değiştirir. Aynı seçenekler `--demo` olmadan da geçerlidir; Sözlük açıksa
+[açık pencereye uygulanır](#tek-pencere), açık bir demo penceresi varsa yeni `--demo` açılışı da
+ona devredilir.
 
 ## Açık işler
 

@@ -29,9 +29,31 @@ Türkçedir; İngilizceye Ayarlar sekmesinden tek tıkla geçilir.
 |---|---|
 | Windows 10 1809 ve sonrası | [Sürümler](https://github.com/Kaan88/tdk-sozluk-rs/releases/latest) sayfasından `Sozluk-Setup-<sürüm>.exe`: kullanıcıya kurulur, yönetici izni istemez. [mdhub](https://github.com/Kaan88/mdhub) güncellemeleri de sunar. |
 | Linux | Aynı sayfadan `Sozluk-<sürüm>-x86_64.AppImage`; çalıştırılabilir yapıp açın. |
-| macOS | Aynı sayfadan `Sozluk-<sürüm>.dmg`. Paket imzalı ya da noter onaylı değildir; ilk açılışta Sözlük simgesine sağ tıklayıp **Aç**'ı seçin. |
+| macOS | Aynı sayfadan `Sozluk-<sürüm>.dmg`; Sözlük'ü **Uygulamalar** klasörüne sürükleyin. Paket noter onaylı değildir ([ilk açılış](#macos-ilk-açılış-ve-güncelleme)). Sonraki sürümleri Sözlük kendisi kurar. |
 
 Linux ve macOS paketlerinde nelerin denenmediği [TODO.md](TODO.md) dosyasında yazar.
+
+### macOS: ilk açılış ve güncelleme
+
+**İlk açılış.** Paket yalnızca "ad-hoc" imzalıdır ve Apple'ın noter onayından geçmemiştir; bu
+yüzden macOS onu ilk açışta engeller. macOS 15'ten beri sağ tıklayıp **Aç** demek bu engeli
+aşmıyor: Sözlük'ü bir kez açmayı deneyin, uyarıyı kapatın, ardından **Sistem Ayarları →
+Gizlilik ve Güvenlik** bölümünde aşağı inip Sözlük için **Yine de Aç** düğmesine basın.
+Terminalden de olur: `xattr -dr com.apple.quarantine /Applications/Sözlük.app`.
+
+**Güncelleme.** macOS'ta Sözlük kendini günceller. Her açılışta GitHub'daki son sürüme bakar;
+**Ayarlar → Sözlük güncellemesi** bölümünde bu **"Açılışta yeni sürümü denetle"** anahtarıyla
+kapatılır, **"Güncellemeleri denetle"** düğmesi de elle bakar. Yeni sürüm varsa **Güncelle** onu
+indirir; boyutunu, SHA-256 sağlamasını, imzasının bütünlüğünü ve uygulama kimliğini denetler,
+eskisinin yerine koyar ve Sözlük'ü yeniden başlatır. Bir şey ters giderse eski sürüm olduğu gibi
+kalır. Bunun için Sözlük'ün Uygulamalar klasöründe (ya da yazabildiğiniz başka bir klasörde)
+durması gerekir: disk görüntüsünün içinden ya da taşınmadan indirildiği yerden açılan kopya
+güncellenemez ve bunu söyler. İmza ad-hoc olduğu için indirilenin kaynağının tek güvencesi,
+HTTPS ile gelen bildirim dosyasındaki sağlama değeridir.
+
+**v0.6.1 ve önceki sürümlerde güncelleyici yoktur:** güncelleyicisi olan ilk sürümü bir kez
+`.dmg` ile elle kurmanız gerekir. Güncellenmiş kopyanın gerçek bir Mac'te nasıl açıldığı henüz
+denenmedi ([TODO.md](TODO.md)).
 
 ## Neler yapar
 
@@ -178,8 +200,8 @@ seçilir; sağ tık **Kes, Kopyala, Yapıştır, Tümünü seç** menüsünü a�
 ### Parçalar ve kim ne yapar
 
 - **Bu depo** ([Kaan88/tdk-sozluk-rs](https://github.com/Kaan88/tdk-sozluk-rs)): uygulama,
-  Windows kurulum paketi (`installer/sozluk.iss`), Linux AppImage ve macOS DMG paketlemesi
-  (`.github/workflows/package.yml`) ve geçmiş arşivini üreten `tools/build-history.py`. Arşivin
+  Windows kurulum paketi (`installer/sozluk.iss`), Linux AppImage ve macOS DMG paketlemesi ile
+  macOS güncellemesinin zip'i ve bildirim dosyası (`.github/workflows/package.yml`) ve geçmiş arşivini üreten `tools/build-history.py`. Arşivin
   dosya biçimi bu depoya aittir.
 - **Tarama deposu** (`kaan/tdk-gts-crawl`, yazarın kendi Forgejo sunucusunda; özel
   `Kaan88/tdk-gts-crawl` GitHub deposuna yansıtılır): sözlüğü güncel tutan taramayı ve sunucuyu
@@ -284,9 +306,12 @@ cargo test
 ```
 
 `--demo` ayarları okumadan ve yazmadan başlatır; onunla birlikte `--word W`, `--tab check`,
-`--check "metin\ndaha"`, `--search q`, `--theme light|dark|system`, `--lang tr|en`, `--full`
-ilk ekranı belirler (ekran görüntüleri için). `--demo-switch` temayı açılıştan 1,5 sn sonra
-değiştirir.
+`--check "metin\ndaha"`, `--search q`, `--theme light|dark|system`, `--lang tr|en`, `--full`,
+`--scroll 380` ilk ekranı belirler (ekran görüntüleri için). `--demo-switch` temayı açılıştan
+1,5 sn sonra değiştirir. macOS'ta `--install-update` pencere açmadan yeni sürümü kurar;
+`SOZLUK_UPDATE_MANIFEST` başka bir bildirim dosyasının (yalnızca `https`) adresini verir.
+`tests/mac-update.sh` güncellemeyi uçtan uca dener; yalnızca GitHub'ın macOS koşucusunda çalışır
+(`ci` iş akışını elle başlatınca).
 
 ## Açık işler
 

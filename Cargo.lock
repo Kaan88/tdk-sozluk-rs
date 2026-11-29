@@ -1280,7 +1280,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "mdshared-app"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=62578709e356d2eccbb419d53093f5e5e0cbaa3d#62578709e356d2eccbb419d53093f5e5e0cbaa3d"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=c323535bf9441f8f3c615476cdbfc2f6cc6ec7c7#c323535bf9441f8f3c615476cdbfc2f6cc6ec7c7"
 dependencies = [
  "libc",
  "notify",
@@ -1290,8 +1290,9 @@ dependencies = [
 [[package]]
 name = "mdshared-fetch"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=62578709e356d2eccbb419d53093f5e5e0cbaa3d#62578709e356d2eccbb419d53093f5e5e0cbaa3d"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=c323535bf9441f8f3c615476cdbfc2f6cc6ec7c7#c323535bf9441f8f3c615476cdbfc2f6cc6ec7c7"
 dependencies = [
+ "libc",
  "libloading 0.9.1",
  "windows-sys 0.59.0",
 ]
@@ -1299,19 +1300,21 @@ dependencies = [
 [[package]]
 name = "mdshared-text"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=62578709e356d2eccbb419d53093f5e5e0cbaa3d#62578709e356d2eccbb419d53093f5e5e0cbaa3d"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=c323535bf9441f8f3c615476cdbfc2f6cc6ec7c7#c323535bf9441f8f3c615476cdbfc2f6cc6ec7c7"
 dependencies = [
  "parley",
  "png",
  "skrifa",
  "swash",
+ "windows",
+ "windows-core",
  "zune-jpeg",
 ]
 
 [[package]]
 name = "mdshared-ui"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=62578709e356d2eccbb419d53093f5e5e0cbaa3d#62578709e356d2eccbb419d53093f5e5e0cbaa3d"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=c323535bf9441f8f3c615476cdbfc2f6cc6ec7c7#c323535bf9441f8f3c615476cdbfc2f6cc6ec7c7"
 dependencies = [
  "arboard",
  "mdshared-app",
@@ -1323,6 +1326,7 @@ dependencies = [
  "rfd",
  "rustix 1.1.6",
  "softbuffer",
+ "unicode-segmentation",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols-plasma",
@@ -1527,6 +1531,7 @@ dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
  "objc2 0.6.5",
+ "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
 ]

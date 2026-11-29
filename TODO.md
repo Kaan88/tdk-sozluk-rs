@@ -4,11 +4,33 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
 
 ## macOS
 
-- Sözlük has never been run on a real Mac: the title bar and window buttons, the ⌘ hints, the
-  clipboard watch, "show in Finder", the `.dmg` and the first-open path through Gatekeeper are
-  all untried.
-- The toolkit's tray answers `Unsupported` on macOS, so the tray switches are greyed out there
-  (toolkit roadmap W10).
+- Sözlük has never been run on a real Mac. The title row has only been seen in the pictures CI's
+  `macos-screens` job takes on a macOS 15 runner (run by hand): beside the system's buttons, in
+  full screen and after leaving it, and at 380 px. Untried by hand: dragging and double-clicking
+  the title row, the system's buttons, clicking the switches at the top, the ⌘ keys, the
+  clipboard watch, "show in Finder", the `.dmg` and the first-open path through Gatekeeper.
+- The system's three buttons are not centred in the title row: AppKit places them for its own
+  28 pt title bar, about 6 pt above the middle of the 40 px row. The toolkit's host leaves them
+  there; moving them takes native calls, which belong in the toolkit.
+- Single instance: a second process (the binary run again, `open -n`, the command line) hands its
+  arguments to the running window; this has only been compiled and tested on CI, never seen with
+  a window. Opening the `.app` again from Finder or the Dock starts no second process, so it is
+  not part of this: the app brings a hidden window back on that "reopen" itself (see the tray
+  below).
+- The tray has only run on CI's macOS 15 runner, walked by `.github/scripts/mac-tray.sh`
+  (dispatch the `ci` workflow to run it): posted clicks and `open`, one screen of one pixel a
+  point. Not tried on a real Mac: a Dock or Finder click to reopen, a Control-click or
+  two-finger tap for the menu, the app menu's Quit item (only ⌘Q), the menu bar glyph on a
+  Retina screen and over a real wallpaper, a menu bar with no room for the icon.
+- Minimise to tray on macOS lets the window go into the Dock, takes it out again and only then
+  hides it, in two steps of 800 ms: it is seen to come back before it goes. A minimise slower
+  than that (Shift held, a loaded machine) is likely to leave the window on screen.
+
+## Alt şerit / Status strip
+
+- At the narrowest width (380 px) the status text and the key hint can run into each other (seen
+  on the Ara tab in the macOS runner's picture; the widths allowed for the two add up to more
+  than the strip on every system).
 
 ## macOS güncelleme / macOS self-update
 
@@ -34,6 +56,13 @@ runner. Unverified:
 
 ## Linux
 
+- Single instance: the hand-over's transport is tested on CI, but a second launch has never been
+  seen reaching a window, on X11 or Wayland. On Wayland the window cannot take the focus or come
+  back from minimised by itself; it asks for attention only. The activation token of the second
+  launch is not passed on (winit has no call to activate an existing window with it).
+- Single instance: an instance whose window hangs still acknowledges a hand-over (its listener is
+  a thread of its own), so the second launch ends with nothing shown. Windows does not have this:
+  there the launch opens a window of its own.
 - There is no in-app updater: a new AppImage is downloaded by hand.
 - The tray has not been tried against a real tray, and it does not register itself again when
   the StatusNotifierWatcher restarts (both in the toolkit, roadmap W10).
@@ -67,6 +96,17 @@ runner. Unverified:
 - Keyboard focus after showing the window from the tray is unverified.
 - Showing the window again when the shell drops the icon (`Tray::is_shown`) has only been
   compiled: it needs an Explorer restart that refuses the icon.
+
+## Bellek / Memory
+
+- The headword index takes about 33 MB of private bytes in every state and about 0.1 s to build
+  (measured 2026-11-29, Windows 11, release build). Making it smaller would help every state;
+  nobody has tried.
+- Releasing memory while minimised or in the tray has only been measured on Windows at 100%
+  scale. On Linux less goes (the toolkit's `Config::release_when_hidden` says what), macOS has
+  only been compiled.
+- The toolkit's label cache keeps one layout per colour (its roadmap GC1): about half of its
+  entries after some use were the same label in another colour.
 
 ## Geçmiş / History
 

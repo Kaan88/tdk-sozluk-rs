@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
-# Builds a universal (Apple Silicon + Intel) Sözlük.app and packs it as a disk image:
-# target/dmg/Sozluk-<version>.dmg
+# Builds a universal (Apple Silicon + Intel) Sözlük.app and packs it twice:
+#   target/dmg/Sozluk-<version>.dmg         what a person downloads and installs
+#   target/dmg/Sozluk-<version>-macos.zip   what an installed Sözlük downloads to update itself,
+#   target/dmg/sozluk-update-macos.txt      with its manifest (tools/write-macos-manifest.sh)
 # Usage (macOS, from anywhere): tools/package-dmg.sh [version]
 #   version defaults to the one in Cargo.toml. Needs cargo and rustup (it adds the two targets),
-#   plus sips, iconutil, lipo, codesign and hdiutil, which macOS ships.
+#   plus sips, iconutil, lipo, codesign, ditto and hdiutil, which macOS ships.
+#   SKIP_BUILD=1 packs the binaries already built.
 # The app is only ad-hoc signed (no certificate) and not notarised: Gatekeeper blocks the first
-# open. Right-click the app and choose Open, or run: xattr -dr com.apple.quarantine /Applications/Sözlük.app
+# open. Since macOS 15, right-click and Open no longer gets past it: open the app once, then choose
+# System Settings > Privacy & Security > Open Anyway, or run:
+# xattr -dr com.apple.quarantine /Applications/Sözlük.app
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -30,7 +35,8 @@ for t in $targets; do
     [ -f "target/$t/release/sozluk" ] || { echo "target/$t/release/sozluk is missing" >&2; exit 1; }
 done
 
-rm -rf "$app" "$stage" "$out/Sozluk.iconset" "$out/Sozluk-$version.dmg"
+zip="$out/Sozluk-$version-macos.zip"
+rm -rf "$app" "$stage" "$out/Sozluk.iconset" "$out/Sozluk-$version.dmg" "$zip" "$out/sozluk-update-macos.txt"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$stage"
 
 lipo -create -output "$app/Contents/MacOS/sozluk" target/aarch64-apple-darwin/release/sozluk target/x86_64-apple-darwin/release/sozluk
@@ -70,12 +76,19 @@ PLIST
 plutil -lint "$app/Contents/Info.plist"
 
 # Ad-hoc signature, no certificate: gives the bundle a consistent seal (Apple Silicon refuses
-# unsigned code). It is not a developer signature and not notarisation.
-codesign --force --deep --sign - "$app"
+# unsigned code). It is not a developer signature and not notarisation. The executable inside is
+# signed first, then the bundle; the updater refuses a bundle whose seal does not hold.
+codesign --force --sign - "$app/Contents/MacOS/sozluk"
+codesign --force --sign - "$app"
+codesign --verify --deep --strict "$app"
+
+# The update's zip, holding Sözlük.app itself, and the manifest that names it.
+ditto -c -k --keepParent "$app" "$zip"
+tools/write-macos-manifest.sh "$version" "$zip" "$out"
 
 cp -R "$app" "$stage/"
 ln -s /Applications "$stage/Applications"
 hdiutil create -volname "Sözlük" -srcfolder "$stage" -ov -format UDZO "$out/Sozluk-$version.dmg"
 rm -rf "$stage"
 lipo -archs "$app/Contents/MacOS/sozluk"
-ls -l "$out/Sozluk-$version.dmg"
+ls -l "$out/Sozluk-$version.dmg" "$zip"

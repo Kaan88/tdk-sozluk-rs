@@ -1,6 +1,7 @@
 # Builds the Linux AppImage and the macOS disk image (the Windows installer is built by hand, see
-# tools/build-installer.ps1). On a published release the two files are attached to it; on a manual
-# run they are only kept as workflow artifacts. Neither package is signed or notarised.
+# tools/build-installer.ps1), and the zip and manifest a macOS Sözlük updates itself from. On a
+# published release the files are attached to it; on a manual run they are only kept as workflow
+# artifacts. Neither package is signed with a developer certificate or notarised.
 name: package
 
 on:
@@ -68,7 +69,10 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: dmg
-          path: target/dmg/Sozluk-*.dmg
+          path: |
+            target/dmg/Sozluk-*.dmg
+            target/dmg/Sozluk-*-macos.zip
+            target/dmg/sozluk-update-macos.txt
           if-no-files-found: error
 
   release:
@@ -83,7 +87,18 @@ jobs:
         with:
           path: packages
           merge-multiple: true
-      - run: gh release upload "$TAG" packages/*.AppImage packages/*.dmg --clobber --repo "$GITHUB_REPOSITORY"
+      - run: gh release upload "$TAG" packages/*.AppImage packages/*.dmg packages/*-macos.zip --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name }}
+      # Last, so that no installed copy is offered a zip that is not there yet. The manifest takes
+      # its version from Cargo.toml and its download address from that version, so it must be the
+      # release's tag.
+      - name: The macOS update manifest
+        run: |
+          grep -qx "version: ${TAG#v}" packages/sozluk-update-macos.txt ||
+            { echo "the manifest is not of $TAG (is Cargo.toml's version the tag's?)" >&2; exit 1; }
+          gh release upload "$TAG" packages/sozluk-update-macos.txt --clobber --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.release.tag_name }}

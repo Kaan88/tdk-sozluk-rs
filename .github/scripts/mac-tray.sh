@@ -129,6 +129,8 @@ gone() { # name: whether the process ended
     sleep 3
     if kill -0 "$pid" 2> /dev/null; then
         check "$1" "ended" "running"
+        shot "still-running-$pid"
+        sample "$pid" 2 -file "$out/sample-$pid.txt" > /dev/null 2>&1
         kill "$pid"
         sleep 2
     else
@@ -231,6 +233,7 @@ menu_quit() {
     shot "$1"
     "$input" key 125
     "$input" key 125
+    shot "$1-chosen"
     "$input" key 36
 }
 start

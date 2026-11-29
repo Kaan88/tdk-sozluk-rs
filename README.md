@@ -173,8 +173,8 @@ yeni sürüm olarak sayılır.
 
 ### Sistem tepsisi
 
-Windows, Linux ve macOS'ta Ayarlar'da iki anahtar vardır (ikisi de öntanımlı olarak kapalıdır): **"Kapatınca tepsiye gönder"** ve
-**"Küçültünce tepsiye gönder"**. Simgeye tıklamak pencereyi geri getirir ya da gizler; simgenin
+Windows, Linux ve macOS'ta Ayarlar'da iki anahtar vardır (ikisi de öntanımlı olarak kapalıdır):
+**"Kapatınca tepsiye gönder"** ve **"Küçültünce tepsiye gönder"**. Simgeye tıklamak pencereyi geri getirir ya da gizler; simgenin
 menüsünde Göster/Gizle ve Çık vardır. Tepsi kurulamazsa (ya da sistem desteklemiyorsa) anahtarlar
 soluk görünür ve kapat/küçült her zamanki gibi çalışır.
 
@@ -183,6 +183,10 @@ Simgeye tıklamak pencereyi getirir ya da gizler; menü sağ tıkla (iki parmakl
 Control-tıkla) açılır. Tepsideki pencere, Dock simgesine tıklamakla, Finder'dan ya da
 `open -a` ile uygulamayı yeniden açmakla da geri gelir. ⌘Q ve uygulama menüsündeki Çık her
 zaman çıkar. Gerçek bir Mac'te denenmemiştir (bkz. [TODO.md](TODO.md)).
+
+Pencere simge durumundayken ya da tepsideyken Sözlük çizim tamponlarını ve veritabanı
+önbelleklerini geri verir; pencere dönünce yeniden kurar. Bellekteki kazanç yalnızca Windows'ta
+ölçülmüştür.
 
 ### Tek pencere
 

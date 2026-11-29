@@ -1786,10 +1786,12 @@ impl App for Sozluk {
 
     fn raw(&mut self, cx: &mut Cx<'_, Msg>, event: &winit::event::WindowEvent) {
         // Position (both views) and the Full view's size are kept; saved on close. Not while
-        // minimized (Windows parks the window at -32000) or maximized.
+        // minimized (Windows parks the window at -32000), maximized or in full screen (macOS's
+        // green button): the screen's rectangle is not the window's. winit says full screen from
+        // before the way in until after the way out, so the resizes in between are left too.
         let w = cx.window();
         let minimized = w.is_minimized().unwrap_or(false);
-        let parked = minimized || w.is_maximized();
+        let parked = minimized || w.is_maximized() || w.fullscreen().is_some();
         // The system's own minimise, with the tray asked for: to the tray instead.
         if self.prefs.tray_min
             && !self.tray_unavailable

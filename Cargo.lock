@@ -1270,7 +1270,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "mdshared-app"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=822763c3634b1061470c04ba63485a31771726fc#822763c3634b1061470c04ba63485a31771726fc"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=c62f89e3514de5b493729a9e30dff24ecb01c072#c62f89e3514de5b493729a9e30dff24ecb01c072"
 dependencies = [
  "libc",
  "notify",
@@ -1280,7 +1280,7 @@ dependencies = [
 [[package]]
 name = "mdshared-text"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=822763c3634b1061470c04ba63485a31771726fc#822763c3634b1061470c04ba63485a31771726fc"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=c62f89e3514de5b493729a9e30dff24ecb01c072#c62f89e3514de5b493729a9e30dff24ecb01c072"
 dependencies = [
  "parley",
  "png",
@@ -1292,7 +1292,7 @@ dependencies = [
 [[package]]
 name = "mdshared-ui"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=822763c3634b1061470c04ba63485a31771726fc#822763c3634b1061470c04ba63485a31771726fc"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=c62f89e3514de5b493729a9e30dff24ecb01c072#c62f89e3514de5b493729a9e30dff24ecb01c072"
 dependencies = [
  "arboard",
  "mdshared-app",
@@ -1508,6 +1508,7 @@ dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
  "objc2 0.6.5",
+ "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
 ]

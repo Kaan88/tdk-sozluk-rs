@@ -15,7 +15,7 @@ use mdshared_ui::keys::label;
 use mdshared_ui::overlay::Bubble;
 use mdshared_ui::textfield::{FieldColors, TextField};
 
-use crate::app::{Field, Hit, Msg, Sozluk, Tab};
+use crate::app::{Field, HAS_BACKDROP, Hit, Msg, Sozluk, Tab};
 use crate::check::Kind;
 use crate::dict::{Entry, Lookup};
 use crate::download::Event;
@@ -535,12 +535,13 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
             label("Ctrl+Enter")
         ),
         Tab::Pinned => tf!("{}–4 sekme değiştir", "{}–4 switch tabs", label("Ctrl+1")),
-        Tab::Database => tf!(
+        Tab::Database if HAS_BACKDROP => tf!(
             "{} tema · {} arka plan",
             "{} theme · {} backdrop",
             label("Ctrl+T"),
             label("Ctrl+B")
         ),
+        Tab::Database => tf!("{} tema", "{} theme", label("Ctrl+T")),
     };
     let hw = p.measure(Face::Ui, 12.0, &hint);
     if hw < ww * 0.45 {
@@ -2125,8 +2126,9 @@ fn draw_database(
     let mut y = page.y + 12.0;
     let n = s.ix.len() as u64;
 
-    // Appearance.
-    let card = Rect::new(x, y, wid, 190.0);
+    // Appearance. Without a backdrop its row and its note go, and the language row moves up.
+    let (card_h, lang_up) = appearance_card(HAS_BACKDROP);
+    let card = Rect::new(x, y, wid, card_h);
     w::card(p, &g.c, card);
     p.text(
         Face::Semibold,
@@ -2169,43 +2171,24 @@ fn draw_database(
     for (i, r) in segs.into_iter().enumerate() {
         g.hit(r, Hit::Theme(i));
     }
-    p.text(
-        Face::Ui,
-        12.5,
-        card.x + 14.0,
-        card.y + 96.0,
-        tl("Arka plan", "Backdrop"),
-        pal.muted,
-        100.0,
-    );
-    let r = Rect::new(card.right() - 14.0 - seg_w, card.y + 82.0, seg_w, 30.0);
-    let hov = match &g.hover {
-        Some(Hit::Backdrop(i)) => Some(*i),
-        _ => None,
-    };
-    let segs = w::segmented_text(
-        p,
-        g.anim,
-        &g.c,
-        r,
-        &[tl("Kapalı", "Off"), "Mica", tl("Akrilik", "Acrylic")],
-        s.prefs.backdrop.index(),
-        hov,
-        "backdrop",
-    );
-    for (i, r) in segs.into_iter().enumerate() {
-        g.hit(r, Hit::Backdrop(i));
+    if HAS_BACKDROP {
+        draw_backdrop_row(s, g, p, card, seg_w);
     }
     p.text(
         Face::Ui,
         12.5,
         card.x + 14.0,
-        card.y + 136.0,
+        card.y + 136.0 - lang_up,
         "Dil · Language",
         pal.muted,
         110.0,
     );
-    let r = Rect::new(card.right() - 14.0 - seg_w, card.y + 122.0, seg_w, 30.0);
+    let r = Rect::new(
+        card.right() - 14.0 - seg_w,
+        card.y + 122.0 - lang_up,
+        seg_w,
+        30.0,
+    );
     let hov = match &g.hover {
         Some(Hit::Lang(i)) => Some(*i),
         _ => None,
@@ -2224,25 +2207,6 @@ fn draw_database(
     for (i, r) in segs.into_iter().enumerate() {
         g.hit(r, Hit::Lang(i));
     }
-    p.text(
-        Face::Ui,
-        11.5,
-        card.x + 14.0,
-        card.y + 172.0,
-        if cfg!(windows) {
-            tl(
-                "Windows 11: çubukların ve yan bölmelerin arkasında, pencere etkinken.",
-                "Windows 11: behind the bars and side panes, while the window is active.",
-            )
-        } else {
-            tl(
-                "Mica ve Akrilik yalnızca Windows 11'de var.",
-                "Mica and Acrylic are Windows 11 only.",
-            )
-        },
-        pal.muted,
-        card.w - 28.0,
-    );
     y += card.h + 12.0;
 
     y += draw_saved_names(s, g, p, x, y, wid, focused) + 12.0;
@@ -2625,6 +2589,61 @@ fn draw_database(
     y + 12.0 - page.y
 }
 
+/// The height of the appearance card and how far up its language row moves, with the backdrop
+/// row and its note (`backdrop`) or without them.
+fn appearance_card(backdrop: bool) -> (f32, f32) {
+    if backdrop {
+        (190.0, 0.0)
+    } else {
+        // Theme and language only, 40 px apart, with the same 12 px under the last row.
+        (124.0, 40.0)
+    }
+}
+
+/// The backdrop's row of the appearance card, and the note under the card's last row.
+fn draw_backdrop_row(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, card: Rect, seg_w: f32) {
+    let pal = g.c.pal;
+    p.text(
+        Face::Ui,
+        12.5,
+        card.x + 14.0,
+        card.y + 96.0,
+        tl("Arka plan", "Backdrop"),
+        pal.muted,
+        100.0,
+    );
+    let r = Rect::new(card.right() - 14.0 - seg_w, card.y + 82.0, seg_w, 30.0);
+    let hov = match &g.hover {
+        Some(Hit::Backdrop(i)) => Some(*i),
+        _ => None,
+    };
+    let segs = w::segmented_text(
+        p,
+        g.anim,
+        &g.c,
+        r,
+        &[tl("Kapalı", "Off"), "Mica", tl("Akrilik", "Acrylic")],
+        s.prefs.backdrop.index(),
+        hov,
+        "backdrop",
+    );
+    for (i, r) in segs.into_iter().enumerate() {
+        g.hit(r, Hit::Backdrop(i));
+    }
+    p.text(
+        Face::Ui,
+        11.5,
+        card.x + 14.0,
+        card.y + 172.0,
+        tl(
+            "Windows 11: çubukların ve yan bölmelerin arkasında, pencere etkinken.",
+            "Windows 11: behind the bars and side panes, while the window is active.",
+        ),
+        pal.muted,
+        card.w - 28.0,
+    );
+}
+
 fn draw_saved_names(
     s: &mut Sozluk,
     g: &mut Pg<'_>,
@@ -2798,5 +2817,14 @@ mod tests {
         let full = title_row(true, true);
         assert!(!full.logo && !full.caption_buttons);
         assert_eq!(full.name_x, 13.0);
+    }
+
+    #[test]
+    fn the_appearance_card_closes_up_without_a_backdrop() {
+        assert_eq!(appearance_card(true), (190.0, 0.0));
+        // The language row takes the backdrop row's place, and the card ends 12 px under it.
+        let (h, up) = appearance_card(false);
+        assert_eq!(122.0 - up, 82.0);
+        assert_eq!(h, 122.0 - up + 30.0 + 12.0);
     }
 }

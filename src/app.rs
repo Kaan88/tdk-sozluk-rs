@@ -234,6 +234,11 @@ impl Field {
     }
 }
 
+/// Whether there is a backdrop (Mica or Acrylic) to choose. Only Windows has one, so elsewhere
+/// the Settings tab shows no row for it, the status strip names no key and Ctrl+B does nothing.
+/// Windows 10 keeps the row, and says there that it takes Windows 11.
+pub const HAS_BACKDROP: bool = cfg!(windows);
+
 const FIELD_SCROLL: &str = "field-scroll";
 /// The timer that looks again, now and then, whether the offline dictionary is due.
 const DICT_CHECK: &str = "dict-check";
@@ -810,17 +815,10 @@ impl Sozluk {
         if b != Backdrop::Off && !platform::backdrop_available() {
             self.toast(
                 cx,
-                if cfg!(windows) {
-                    tl(
-                        "Bu Windows'ta Mica ve Akrilik yok",
-                        "This Windows has no Mica or Acrylic",
-                    )
-                } else {
-                    tl(
-                        "Mica ve Akrilik yalnızca Windows 11'de var",
-                        "Mica and Acrylic are Windows 11 only",
-                    )
-                },
+                tl(
+                    "Bu Windows'ta Mica ve Akrilik yok",
+                    "This Windows has no Mica or Acrylic",
+                ),
             );
         }
     }
@@ -1313,8 +1311,10 @@ impl Sozluk {
                 return;
             }
             (KeyName::Char('b'), true, false, false) => {
-                let next = Backdrop::from_index((self.prefs.backdrop.index() + 1) % 3);
-                self.set_backdrop(cx, next);
+                if HAS_BACKDROP {
+                    let next = Backdrop::from_index((self.prefs.backdrop.index() + 1) % 3);
+                    self.set_backdrop(cx, next);
+                }
                 return;
             }
             (KeyName::Char('d'), true, false, false) => {

@@ -259,7 +259,7 @@ sırayla `$SOZLUK_HISTORY`'de, veri klasöründe ve programın yanında aranır.
 | Ctrl+Enter (Denetle) | Tümünü düzelt ve kopyala |
 | Ctrl+T | Sonraki tema |
 | Ctrl+M | Dar ya da geniş görünüm |
-| Ctrl+B | Sonraki arka plan (Kapalı, Mica, Akrilik) |
+| Ctrl+B | Sonraki arka plan (Kapalı, Mica, Akrilik); yalnızca Windows'ta |
 | PageUp, PageDown, Home | Sayfayı kaydır |
 
 ## Renkler

@@ -33,6 +33,8 @@ pub struct Prefs {
     pub auto_dict: bool,
     /// Show how an entry used to read (needs `history.sqlite`).
     pub history_notes: bool,
+    /// Look for a newer Sözlük at launch (only the macOS application updates itself).
+    pub update_check: bool,
     /// When the offline dictionary was last checked (seconds since 1970).
     pub dict_checked: u64,
     /// When an automatic check was last started (not shown): after a failed one the next waits.
@@ -64,6 +66,7 @@ impl Default for Prefs {
             watch_clipboard: false,
             auto_dict: true,
             history_notes: true,
+            update_check: true,
             dict_checked: 0,
             dict_tried: 0,
             tray_close: false,
@@ -128,6 +131,7 @@ impl Prefs {
                 "watch_clipboard" => p.watch_clipboard = v == "1",
                 "auto_dict" => p.auto_dict = v != "0",
                 "history_notes" => p.history_notes = v != "0",
+                "update_check" => p.update_check = v != "0",
                 "dict_checked" => p.dict_checked = v.parse().unwrap_or(0),
                 "dict_tried" => p.dict_tried = v.parse().unwrap_or(0),
                 "tray_close" => p.tray_close = v == "1",
@@ -168,6 +172,7 @@ impl Prefs {
         w.line("watch_clipboard", b(self.watch_clipboard));
         w.line("auto_dict", b(self.auto_dict));
         w.line("history_notes", b(self.history_notes));
+        w.line("update_check", b(self.update_check));
         w.line("dict_checked", &self.dict_checked.to_string());
         w.line("dict_tried", &self.dict_tried.to_string());
         w.line("tray_close", b(self.tray_close));
@@ -295,6 +300,18 @@ mod tests {
         p.tray_min = true;
         let back = Prefs::parse(&p.render());
         assert!(!back.tray_close && back.tray_min);
+    }
+
+    #[test]
+    fn the_look_for_a_newer_version_is_on_until_switched_off() {
+        let p = Prefs::default();
+        assert!(p.update_check);
+        assert!(Prefs::parse(&p.render().replace("update_check=1", "")).update_check);
+        let off = Prefs {
+            update_check: false,
+            ..p
+        };
+        assert!(!Prefs::parse(&off.render()).update_check);
     }
 
     #[test]

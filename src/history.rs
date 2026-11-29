@@ -538,6 +538,11 @@ impl History {
         History::check(conn)
     }
 
+    /// Gives back the database's page cache ([`crate::dict::shrink`]).
+    pub fn release_memory(&self) {
+        crate::dict::shrink(&self.conn);
+    }
+
     /// A file that is not a history database is no history: no notes rather than an error at
     /// every word.
     fn check(conn: Connection) -> Option<History> {
@@ -751,6 +756,11 @@ impl Replaced {
         Replaced::check(conn)
     }
 
+    /// Gives back the database's page cache ([`crate::dict::shrink`]).
+    pub fn release_memory(&self) {
+        crate::dict::shrink(&self.conn);
+    }
+
     fn check(conn: Connection) -> Option<Replaced> {
         conn.prepare("SELECT data, fetched, replaced, now FROM replaced WHERE word = ''")
             .ok()?;
@@ -873,23 +883,9 @@ mod tests {
     use super::*;
     use crate::dict::Meaning;
     use crate::lang::{self, Lang};
-    use std::sync::{Mutex, MutexGuard};
 
-    /// The interface language is global: a test that names one holds this, and leaves Turkish.
-    static LANG: Mutex<()> = Mutex::new(());
-
-    struct InLang(#[allow(dead_code)] MutexGuard<'static, ()>);
-
-    impl Drop for InLang {
-        fn drop(&mut self) {
-            lang::set(Lang::Tr);
-        }
-    }
-
-    fn english() -> InLang {
-        let g = InLang(LANG.lock().unwrap_or_else(|e| e.into_inner()));
-        lang::set(Lang::En);
-        g
+    fn english() -> lang::Held {
+        lang::hold(Lang::En)
     }
 
     fn db(versions: &[(&str, &str, &str, &str, &[&str])], spellings: &[[&str; 4]]) -> History {

@@ -2,8 +2,10 @@
 
 use crate::lang::tl;
 use crate::tf;
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -22,9 +24,13 @@ use crate::check::{self, Kind, Token};
 use crate::dict::{Index, Lookup, Store, fetch_live};
 use crate::download;
 use crate::history::{self, History, Note, OldSpelling, Removed, Replaced};
+use crate::instance::Instance as SingleInstance;
+use crate::launch::Launch;
 use crate::prefs::{NameError, Prefs};
 use crate::theme::{Colors, Mode};
+use crate::update::{self, Updater};
 use mdshared_app::backdrop::Backdrop;
+use mdshared_app::updater;
 
 pub const COMPACT: (f32, f32) = (420.0, 660.0);
 pub const FULL: (f32, f32) = (1120.0, 740.0);
@@ -102,6 +108,12 @@ pub enum Hit {
     DbHistory,
     /// A reworded line of the Changes box (its index): its older wording opens or closes.
     Note(usize),
+    /// Look for a newer Sözlük at launch, on or off (macOS).
+    UpdateAuto,
+    /// Look for a newer Sözlük now.
+    UpdateCheck,
+    /// Download and install the newer version, then restart.
+    UpdateGo,
     /// Close hides the window to the tray, on or off.
     TrayClose,
     /// Minimise hides the window to the tray, on or off.
@@ -114,8 +126,16 @@ pub enum Msg {
     Live(String, Result<Option<String>, String>),
     /// From the offline dictionary's worker.
     Dict(download::Event),
+    /// From the updater's threads (macOS).
+    Update(updater::Event),
     /// The tray icon has something to say: take it with `Tray::events`.
     Tray,
+    /// A second launch handed its command line over: take it with `Instance::take`.
+    Handover,
+    /// The application was opened again while it runs (macOS: the Dock icon, Finder, `open -a`).
+    Reopen,
+    /// The window shown in the turn before is on screen: give it the keyboard (macOS).
+    Focus,
 }
 
 pub struct Toast {
@@ -209,6 +229,12 @@ pub struct Sozluk {
     in_tray: bool,
     /// There is no tray on this system (or none could be made): the switches are off.
     pub tray_unavailable: bool,
+    /// The claim on being the one running Sözlük, which second launches reach.
+    pub instance: SingleInstance,
+    /// The application's own update: only for a macOS bundle.
+    pub updater: Option<Updater>,
+    /// The bundle to start once the window is gone, after an update; `main` takes it.
+    pub restart: Rc<Cell<Option<PathBuf>>>,
 }
 
 pub use mdshared_ui::gfx::Rect;
@@ -234,6 +260,11 @@ impl Field {
     }
 }
 
+/// Whether there is a backdrop (Mica or Acrylic) to choose. Only Windows has one, so elsewhere
+/// the Settings tab shows no row for it, the status strip names no key and Ctrl+B does nothing.
+/// Windows 10 keeps the row, and says there that it takes Windows 11.
+pub const HAS_BACKDROP: bool = cfg!(windows);
+
 const FIELD_SCROLL: &str = "field-scroll";
 /// The timer that looks again, now and then, whether the offline dictionary is due.
 const DICT_CHECK: &str = "dict-check";
@@ -243,9 +274,18 @@ const DICT_EVERY: u64 = 86_400;
 /// The least time between an automatic check that failed and the next automatic one: a failure
 /// can come after a long download, and the hourly timer would repeat it every hour.
 const DICT_RETRY: u64 = 6 * 3600;
+/// macOS: the timers of a minimise on its way to the tray, and of the keyboard for a window on its
+/// way out of the Dock. [`DOCK_MOVE`] is longer than the system takes to move a window.
+const MINIMISED: &str = "minimised";
+const LEAVE_DOCK: &str = "leave-dock";
+const FOCUS: &str = "focus";
+const DOCK_MOVE: Duration = Duration::from_millis(800);
 /// The tray menu's items.
 const TRAY_SHOW: u32 = 1;
 const TRAY_QUIT: u32 = 2;
+/// The timer that takes the keyboard for a window a second launch asked for: one turn of the loop
+/// later, when a window shown again is on screen (a hidden one cannot be focused).
+const RAISE: &str = "raise";
 
 /// Whether the offline dictionary is to be checked now: the switch is on, this is not `--demo`,
 /// no check is running, and a day has passed since the last (or `missing`: there is no
@@ -357,7 +397,10 @@ impl Sozluk {
             dict_installed: None,
             tray: None,
             in_tray: false,
-            tray_unavailable: cfg!(not(any(windows, target_os = "linux"))),
+            tray_unavailable: cfg!(not(any(windows, target_os = "linux", target_os = "macos"))),
+            instance: SingleInstance::default(),
+            updater: Updater::detect(),
+            restart: Rc::default(),
         };
         if let Some(w) = s.prefs.last.clone() {
             s.open_word(&w, false);
@@ -494,6 +537,67 @@ impl Sozluk {
     fn dict_checked_now(&mut self) {
         self.prefs.dict_checked = unix_now();
         self.prefs.save();
+    }
+
+    /// At launch, for a bundle that can be replaced: clears what an earlier update left beside
+    /// it and, when the switch is on, looks for a newer version. Not with `--demo`.
+    fn updates_at_launch(&mut self, cx: &mut Cx<'_, Msg>) {
+        let Some(files) = self.updater.as_ref().and_then(Updater::files) else {
+            return;
+        };
+        if crate::prefs::DEMO.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let due = updater::check_due(self.prefs.update_check, Prefs::path().is_some(), 0, 0);
+        let proxy = cx.proxy();
+        updater::spawn_at_launch(update::APP, files.clone(), due, update::fetch, move |e| {
+            proxy.send(Msg::Update(e));
+        });
+    }
+
+    fn check_for_update(&mut self, cx: &mut Cx<'_, Msg>) {
+        if self.updater.as_mut().is_some_and(Updater::begin_check) {
+            let proxy = cx.proxy();
+            updater::spawn_check(update::APP, true, update::fetch, move |e| {
+                proxy.send(Msg::Update(e));
+            });
+        }
+    }
+
+    fn install_update(&mut self, cx: &mut Cx<'_, Msg>) {
+        let Some((offer, files)) = self.updater.as_mut().and_then(Updater::begin_install) else {
+            return;
+        };
+        let proxy = cx.proxy();
+        updater::spawn_install(update::APP, offer, files, update::fetch, move |e| {
+            proxy.send(Msg::Update(e));
+        });
+    }
+
+    /// What an updater thread said. An installed update closes the window as the close button
+    /// does when it quits (the settings are saved), and `main` then starts the new version.
+    fn update_event(&mut self, cx: &mut Cx<'_, Msg>, e: updater::Event) {
+        let Some(u) = &mut self.updater else {
+            return;
+        };
+        match e {
+            updater::Event::Checked { manual, result } => {
+                if let Some(v) = u.checked(manual, result) {
+                    let text = tf!(
+                        "Yeni sürüm {v}: Ayarlar'dan güncelleyin",
+                        "New version {v}: update from Settings"
+                    );
+                    self.toast(cx, &text);
+                }
+            }
+            updater::Event::Installed(result) => {
+                if let Some(target) = u.installed(result) {
+                    self.restart.set(Some(target));
+                    return self.quit(cx);
+                }
+            }
+        }
+        cx.request_redraw_all();
     }
 
     /// Opens a headword. `push` keeps the one open now for Back.
@@ -661,6 +765,93 @@ impl Sozluk {
         }
     }
 
+    // ---- launch options -----------------------------------------------------------------------
+
+    /// Does what a command line asks, at start or when a second launch hands one over. `--demo`
+    /// and `--demo-switch` are the start's own and are not read here.
+    pub fn apply_launch(&mut self, l: &Launch) {
+        if let Some(lang) = l.lang {
+            self.prefs.lang = lang;
+            crate::lang::set(lang);
+        }
+        if let Some(mode) = l.theme {
+            self.prefs.mode = mode;
+        }
+        if let Some(full) = l.full {
+            self.prefs.full = full;
+        }
+        if let Some(w) = &l.word {
+            self.set_tab(Tab::Lookup);
+            // So that the word open already also replaces a query typed since.
+            self.search.set_text(w);
+            self.open_word(w, true);
+            self.set_focus(None);
+        }
+        if let Some(t) = &l.check {
+            self.check_field.set_text(t.lines().next().unwrap_or(""));
+            self.set_check_text(t);
+            self.scroll[Tab::Check.index()] = 0.0;
+        }
+        if let Some(tab) = l.tab {
+            self.set_tab(tab);
+            self.set_focus(None);
+        }
+        if let Some(q) = &l.search {
+            self.search.set_text(q);
+            self.update_results();
+        }
+        // The page of the tab chosen above, scrolled down.
+        if let Some(y) = l.scroll {
+            self.scroll[self.tab.index()] = y as f32;
+        }
+    }
+
+    /// A second launch while this window runs: it comes forward and does what that command line
+    /// asks. A text to check with nothing else that picks a page shows the check page, so that
+    /// the launch has something to show.
+    fn handed_over(&mut self, cx: &mut Cx<'_, Msg>, args: &[String]) {
+        self.surface(cx);
+        let l = Launch::parse(args);
+        if l == Launch::default() {
+            return;
+        }
+        self.cancel_pointers(cx);
+        self.popup = None;
+        self.pressed = None;
+        let full = self.prefs.full;
+        self.apply_launch(&l);
+        if l.check.is_some() && l.tab.is_none() && l.word.is_none() && l.search.is_none() {
+            self.set_tab(Tab::Check);
+        }
+        if l.search.is_some() && l.tab.is_none() && l.word.is_none() {
+            self.set_focus(Some(Field::Search));
+        }
+        if l.theme.is_some() {
+            cx.set_dark(self.dark());
+        }
+        if l.lang.is_some() {
+            self.tray_menu();
+        }
+        if self.prefs.full != full {
+            self.apply_size(cx);
+            self.page_epoch += 1;
+        }
+        cx.request_redraw_all();
+    }
+
+    /// Brings the window to the person: out of the tray, out of the taskbar, to the front.
+    fn surface(&mut self, cx: &mut Cx<'_, Msg>) {
+        if self.in_tray {
+            self.show_from_tray(cx);
+        }
+        // `None` is a system that cannot tell.
+        if cx.window().is_minimized() != Some(false) {
+            cx.window().set_minimized(false);
+        }
+        cx.timer_at(RAISE, cx.now());
+        cx.request_redraw_all();
+    }
+
     // ---- check --------------------------------------------------------------------------------
 
     pub fn set_check_text(&mut self, text: &str) {
@@ -810,17 +1001,10 @@ impl Sozluk {
         if b != Backdrop::Off && !platform::backdrop_available() {
             self.toast(
                 cx,
-                if cfg!(windows) {
-                    tl(
-                        "Bu Windows'ta Mica ve Akrilik yok",
-                        "This Windows has no Mica or Acrylic",
-                    )
-                } else {
-                    tl(
-                        "Mica ve Akrilik yalnızca Windows 11'de var",
-                        "Mica and Acrylic are Windows 11 only",
-                    )
-                },
+                tl(
+                    "Bu Windows'ta Mica ve Akrilik yok",
+                    "This Windows has no Mica or Acrylic",
+                ),
             );
         }
     }
@@ -1124,6 +1308,12 @@ impl Sozluk {
                 self.prefs.save();
             }
             Hit::DictCheck => self.start_dict(cx),
+            Hit::UpdateAuto => {
+                self.prefs.update_check = !self.prefs.update_check;
+                self.prefs.save();
+            }
+            Hit::UpdateCheck => self.check_for_update(cx),
+            Hit::UpdateGo => self.install_update(cx),
             Hit::Note(i) => {
                 if !self.notes_open.remove(&i) {
                     self.notes_open.insert(i);
@@ -1173,6 +1363,8 @@ impl Sozluk {
 
     fn quit(&mut self, cx: &mut Cx<'_, Msg>) {
         self.prefs.save();
+        // A launch from now on starts afresh instead of reaching a window that is going.
+        self.instance.release();
         cx.exit();
     }
 
@@ -1199,13 +1391,45 @@ impl Sozluk {
         }
         self.prefs.save();
         self.tray_menu();
+        self.release_memory();
         true
+    }
+
+    /// The window went out of sight (minimised, or into the tray): the databases give their
+    /// page caches back. The host does the same with what it draws with
+    /// (`Config::release_when_hidden`).
+    fn release_memory(&self) {
+        self.store.release_memory();
+        if let Some(h) = &self.history {
+            h.release_memory();
+        }
+        if let Some(r) = &self.replaced {
+            r.release_memory();
+        }
+    }
+
+    /// The application was opened again while it runs: the window comes back from the tray or
+    /// the Dock, or only to the front. This takes the place of AppKit's own answer, so it is
+    /// needed with the tray switches off too.
+    fn reopen(&mut self, cx: &mut Cx<'_, Msg>) {
+        if !self.in_tray && cx.window().is_minimized().unwrap_or(false) {
+            cx.window().set_minimized(false);
+        }
+        self.show_from_tray(cx);
     }
 
     fn show_from_tray(&mut self, cx: &mut Cx<'_, Msg>) {
         self.in_tray = false;
+        // macOS: a minimise still on its way to the tray is given up.
+        cx.cancel_timer(MINIMISED);
+        cx.cancel_timer(LEAVE_DOCK);
         cx.show_window();
         cx.window().focus_window();
+        // macOS: the host shows the window after this call, and winit focuses (and activates the
+        // application, which a click on the menu bar icon does not) only a window on screen.
+        if cfg!(target_os = "macos") {
+            cx.proxy().send(Msg::Focus);
+        }
         self.sync_tray(cx);
         self.tray_menu();
         cx.request_redraw_all();
@@ -1235,6 +1459,15 @@ impl Sozluk {
             match made {
                 Ok(mut t) => {
                     let _ = t.set_tooltip("Sözlük");
+                    // macOS: the menu bar takes a one-colour glyph, not the red application
+                    // icon. If it is refused, the icon of `Tray::new` stays.
+                    if cfg!(target_os = "macos") {
+                        let sizes: Vec<_> = [18, 36]
+                            .into_iter()
+                            .filter_map(|side| crate::draw::tray_glyph(&mut self.gfx, side))
+                            .collect();
+                        let _ = t.set_template_icon(&sizes);
+                    }
                     self.tray = Some(t);
                     self.tray_menu();
                 }
@@ -1261,8 +1494,48 @@ impl Sozluk {
         }
     }
 
-    /// What the person did with the tray icon.
+    /// The keyboard for a window just shown (macOS). winit focuses only a window that is not
+    /// minimised, so one still on its way out of the Dock is focused when it has arrived.
+    fn focus_shown(&mut self, cx: &mut Cx<'_, Msg>) {
+        if cx.window().is_minimized().unwrap_or(false) {
+            cx.window().set_minimized(false);
+            cx.timer_at(FOCUS, cx.now() + DOCK_MOVE);
+        } else {
+            cx.window().focus_window();
+        }
+    }
+
+    /// macOS: the two steps from a minimised window to the tray. A window hidden while it is
+    /// minimised, or on its way to or from the Dock, stays in the Dock or comes back on screen.
+    /// So it first arrives there, is then taken out again, and only then hidden.
+    fn minimise_to_tray_step(&mut self, cx: &mut Cx<'_, Msg>, name: &str) {
+        if !self.prefs.tray_min || self.in_tray {
+            return;
+        }
+        let minimized = cx.window().is_minimized().unwrap_or(false);
+        if name == MINIMISED && minimized {
+            cx.window().set_minimized(false);
+            cx.timer_at(LEAVE_DOCK, cx.now() + DOCK_MOVE);
+        } else if name == LEAVE_DOCK && !minimized {
+            self.hide_to_tray(cx);
+        }
+    }
+
+    /// What the person did with the tray icon, or what the system did to it.
     fn tray_events(&mut self, cx: &mut Cx<'_, Msg>) {
+        // The icon can be lost: Explorer restarted and did not take it back (the toolkit wakes
+        // the application for that, with no event). It is dropped, so that the next one is made
+        // anew, and a window in the tray, which has no other way back, is shown.
+        if self.tray.as_ref().is_some_and(|t| !t.is_shown()) {
+            self.tray = None;
+            if self.in_tray {
+                self.show_from_tray(cx);
+            } else {
+                self.sync_tray(cx);
+                cx.request_redraw_all();
+            }
+            return;
+        }
         let events = self.tray.as_ref().map(Tray::events).unwrap_or_default();
         for e in events {
             match e {
@@ -1313,8 +1586,10 @@ impl Sozluk {
                 return;
             }
             (KeyName::Char('b'), true, false, false) => {
-                let next = Backdrop::from_index((self.prefs.backdrop.index() + 1) % 3);
-                self.set_backdrop(cx, next);
+                if HAS_BACKDROP {
+                    let next = Backdrop::from_index((self.prefs.backdrop.index() + 1) % 3);
+                    self.set_backdrop(cx, next);
+                }
                 return;
             }
             (KeyName::Char('d'), true, false, false) => {
@@ -1454,6 +1729,14 @@ fn set_icons(cx: &mut Cx<'_, Msg>) {
     let _ = BIG;
 }
 
+/// The window events after which a minimise by the system shows in `is_minimized`. macOS sends
+/// no resize for one: the window loses the keyboard and, once in the Dock, is reported occluded.
+fn may_follow_a_minimise(event: &winit::event::WindowEvent) -> bool {
+    use winit::event::WindowEvent as E;
+    matches!(event, E::Resized(_))
+        || (cfg!(target_os = "macos") && matches!(event, E::Occluded(true) | E::Focused(false)))
+}
+
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1480,6 +1763,16 @@ impl App for Sozluk {
 
     fn start(&mut self, cx: &mut Cx<'_, Msg>) {
         self.live_tx = Some(spawn_live(cx.proxy()));
+        let proxy = cx.proxy();
+        self.instance.attach(cx.window(), move || {
+            proxy.send(Msg::Handover);
+        });
+        // macOS: a window hidden to the tray comes back when the application is opened again.
+        // Elsewhere this does nothing.
+        let proxy = cx.proxy();
+        mdshared_ui::open_documents::on_reopen(move || {
+            proxy.send(Msg::Reopen);
+        });
         self.blink = platform::caret_blink_time();
         // The double-click distance is in device px: made for the window's real scale.
         self.field_pointers = std::array::from_fn(|_| Pointer::system(cx.scale()));
@@ -1500,6 +1793,7 @@ impl App for Sozluk {
         }
         // An app left open looks again every hour (the day's rule still holds).
         cx.timer_at(DICT_CHECK, cx.now() + DICT_LOOK);
+        self.updates_at_launch(cx);
         self.sync_tray(cx);
         if self.demo_switch {
             cx.timer_at("demo-switch", cx.now() + Duration::from_millis(1500));
@@ -1524,8 +1818,34 @@ impl App for Sozluk {
             }
             cx.timer_at(DICT_CHECK, cx.now() + DICT_LOOK);
         }
+        if name == MINIMISED || name == LEAVE_DOCK {
+            self.minimise_to_tray_step(cx, name);
+        }
+        if name == FOCUS {
+            cx.window().focus_window();
+        }
         if name == "clipboard" {
             self.poll_clipboard(cx);
+        }
+        if name == crate::draw::FULL_SCREEN_LOOK {
+            // Still in full screen: look again later. Left: the title row is drawn again, for
+            // the system's buttons that came back over it.
+            if cx.window().fullscreen().is_some() {
+                cx.timer_at(
+                    crate::draw::FULL_SCREEN_LOOK,
+                    cx.now() + crate::draw::FULL_SCREEN_EVERY,
+                );
+            } else {
+                cx.request_redraw_all();
+            }
+        }
+        if name == RAISE {
+            // Windows lets this through for the launch the person started; Wayland does not let
+            // a window take the keyboard at all, so it also asks for attention there.
+            cx.window().focus_window();
+            #[cfg(not(windows))]
+            cx.window()
+                .request_user_attention(Some(winit::window::UserAttentionType::Informational));
         }
         if name == "demo-switch" {
             let next = if self.dark() { Mode::Light } else { Mode::Dark };
@@ -1538,7 +1858,16 @@ impl App for Sozluk {
         let (w, r) = match m {
             Msg::Live(w, r) => (w, r),
             Msg::Dict(e) => return self.dict_event(cx, e),
+            Msg::Update(e) => return self.update_event(cx, e),
             Msg::Tray => return self.tray_events(cx),
+            Msg::Handover => {
+                for args in self.instance.take(cx.window()) {
+                    self.handed_over(cx, &args);
+                }
+                return;
+            }
+            Msg::Reopen => return self.reopen(cx),
+            Msg::Focus => return self.focus_shown(cx),
         };
         self.live_pending.remove(&w);
         match r {
@@ -1748,6 +2077,12 @@ impl App for Sozluk {
                 cx.request_redraw_all();
             }
             Event::Focus(on) => {
+                // The attention asked for by a second launch has been given (X11 keeps the
+                // urgency mark otherwise).
+                #[cfg(not(windows))]
+                if on {
+                    cx.window().request_user_attention(None);
+                }
                 self.cancel_pointers(cx);
                 self.popup = None;
                 // A button held when the window lost the mouse does not act on a later release.
@@ -1774,19 +2109,29 @@ impl App for Sozluk {
 
     fn raw(&mut self, cx: &mut Cx<'_, Msg>, event: &winit::event::WindowEvent) {
         // Position (both views) and the Full view's size are kept; saved on close. Not while
-        // minimized (Windows parks the window at -32000) or maximized.
+        // minimized (Windows parks the window at -32000), maximized or in full screen (macOS's
+        // green button): the screen's rectangle is not the window's. winit says full screen from
+        // before the way in until after the way out, so the resizes in between are left too.
         let w = cx.window();
         let minimized = w.is_minimized().unwrap_or(false);
-        let parked = minimized || w.is_maximized();
+        let parked = minimized || w.is_maximized() || w.fullscreen().is_some();
         // The system's own minimise, with the tray asked for: to the tray instead.
         if self.prefs.tray_min
             && !self.tray_unavailable
             && !self.in_tray
             && minimized
-            && matches!(event, winit::event::WindowEvent::Resized(_))
+            && may_follow_a_minimise(event)
         {
-            self.hide_to_tray(cx);
+            if cfg!(target_os = "macos") {
+                cx.timer_at(MINIMISED, cx.now() + DOCK_MOVE);
+            } else {
+                self.hide_to_tray(cx);
+            }
             return;
+        }
+        // Minimised to the taskbar. (Windows says so with a `Resized`.)
+        if minimized && matches!(event, winit::event::WindowEvent::Resized(_)) {
+            self.release_memory();
         }
         let w = cx.window();
         match event {
@@ -1838,6 +2183,19 @@ impl App for Sozluk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_macos_looks_for_a_minimise_beyond_a_resize() {
+        use winit::event::WindowEvent as E;
+        let size = winit::dpi::PhysicalSize::new(1, 1);
+        assert!(may_follow_a_minimise(&E::Resized(size)));
+        for event in [E::Occluded(true), E::Focused(false)] {
+            assert_eq!(may_follow_a_minimise(&event), cfg!(target_os = "macos"));
+        }
+        for event in [E::Occluded(false), E::Focused(true)] {
+            assert!(!may_follow_a_minimise(&event));
+        }
+    }
 
     #[test]
     fn a_press_beside_the_text_goes_to_its_nearest_end() {

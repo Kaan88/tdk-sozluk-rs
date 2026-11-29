@@ -1,0 +1,118 @@
+//! The launch options, read the same way at start and when a second launch hands its command line
+//! to the window that is already open ([`crate::instance`]).
+
+use crate::app::Tab;
+use crate::lang::Lang;
+use crate::theme::Mode;
+
+/// What a command line asks for: `--demo` (settings untouched), `--demo-switch`, `--word W`,
+/// `--tab lookup|check|pinned|database`, `--check TEXT`, `--search Q`, `--theme
+/// system|light|dark`, `--lang tr|en`, `--full`, `--compact`, `--scroll
+/// PIXELS`. Anything else is ignored.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Launch {
+    pub demo: bool,
+    pub demo_switch: bool,
+    pub lang: Option<Lang>,
+    pub theme: Option<Mode>,
+    /// `--full` or `--compact`; with both, compact.
+    pub full: Option<bool>,
+    pub word: Option<String>,
+    /// The text to check, with a literal `\n` already made a line break.
+    pub check: Option<String>,
+    pub tab: Option<Tab>,
+    pub search: Option<String>,
+    /// How far down the page of the tab shown is scrolled, in pixels (for screenshots).
+    pub scroll: Option<u32>,
+}
+
+impl Launch {
+    /// Reads the arguments after the program's name. An option's value is whatever follows its
+    /// first appearance.
+    pub fn parse(args: &[String]) -> Launch {
+        let arg = |k: &str| {
+            args.iter()
+                .position(|a| a == k)
+                .and_then(|i| args.get(i + 1))
+                .cloned()
+        };
+        let has = |k: &str| args.iter().any(|a| a == k);
+        Launch {
+            demo: has("--demo"),
+            demo_switch: has("--demo-switch"),
+            lang: arg("--lang").map(|l| Lang::from_key(&l)),
+            theme: arg("--theme").map(|t| Mode::from_key(&t)),
+            full: if has("--compact") {
+                Some(false)
+            } else {
+                has("--full").then_some(true)
+            },
+            word: arg("--word"),
+            // A literal `\n` on the command line is a line break.
+            check: arg("--check").map(|t| t.replace("\\n", "\n")),
+            tab: arg("--tab").map(|t| match t.as_str() {
+                "check" => Tab::Check,
+                "pinned" => Tab::Pinned,
+                "database" | "settings" => Tab::Database,
+                _ => Tab::Lookup,
+            }),
+            search: arg("--search"),
+            scroll: arg("--scroll")
+                .and_then(|v| v.parse::<f32>().ok())
+                .map(|y| y.max(0.0) as u32),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Launch {
+        Launch::parse(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn no_arguments_ask_for_nothing() {
+        assert_eq!(parse(&[]), Launch::default());
+    }
+
+    #[test]
+    fn every_option_is_read() {
+        let l = parse(&[
+            "--demo",
+            "--demo-switch",
+            "--lang",
+            "en",
+            "--theme",
+            "dark",
+            "--full",
+            "--word",
+            "kalem",
+            "--check",
+            "bir\\niki",
+            "--tab",
+            "settings",
+            "--search",
+            "ka",
+            "--scroll",
+            "380",
+        ]);
+        assert!(l.demo && l.demo_switch);
+        assert_eq!(l.lang, Some(Lang::En));
+        assert_eq!(l.theme, Some(Mode::Dark));
+        assert_eq!(l.full, Some(true));
+        assert_eq!(l.word.as_deref(), Some("kalem"));
+        assert_eq!(l.check.as_deref(), Some("bir\niki"));
+        assert_eq!(l.tab, Some(Tab::Database));
+        assert_eq!(l.search.as_deref(), Some("ka"));
+        assert_eq!(l.scroll, Some(380));
+    }
+
+    #[test]
+    fn compact_wins_over_full_and_a_missing_value_is_nothing() {
+        assert_eq!(parse(&["--compact", "--full"]).full, Some(false));
+        assert_eq!(parse(&["--word"]).word, None);
+        assert_eq!(parse(&["--tab", "nonsense"]).tab, Some(Tab::Lookup));
+    }
+}

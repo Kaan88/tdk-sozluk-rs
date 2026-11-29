@@ -8,7 +8,7 @@ listesi programın içindedir, tam maddeler ise indirilir ve kendiliğinden gün
 
 Bu depo uygulamanın kendisini (Rust), Windows kurulum paketini, Linux AppImage ve macOS DMG
 paketlemesini ve geçmiş arşivini üreten `tools/build-history.py` betiğini içerir. Arayüz
-[markdown-shared-rs](https://github.com/Kaan88/markdown-shared-rs) ile çizilir (`ffffe3e`
+[markdown-shared-rs](https://github.com/Kaan88/markdown-shared-rs) ile çizilir (`c323535`
 sürümüne sabit); bu yüzden mdview ve mdedit gibi görünür ve devinir. Arayüz öntanımlı olarak
 Türkçedir; İngilizceye Ayarlar sekmesinden tek tıkla geçilir.
 
@@ -29,9 +29,31 @@ Türkçedir; İngilizceye Ayarlar sekmesinden tek tıkla geçilir.
 |---|---|
 | Windows 10 1809 ve sonrası | [Sürümler](https://github.com/Kaan88/tdk-sozluk-rs/releases/latest) sayfasından `Sozluk-Setup-<sürüm>.exe`: kullanıcıya kurulur, yönetici izni istemez. [mdhub](https://github.com/Kaan88/mdhub) güncellemeleri de sunar. |
 | Linux | Aynı sayfadan `Sozluk-<sürüm>-x86_64.AppImage`; çalıştırılabilir yapıp açın. |
-| macOS | Aynı sayfadan `Sozluk-<sürüm>.dmg`. Paket imzalı ya da noter onaylı değildir; ilk açılışta Sözlük simgesine sağ tıklayıp **Aç**'ı seçin. |
+| macOS | Aynı sayfadan `Sozluk-<sürüm>.dmg`; Sözlük'ü **Uygulamalar** klasörüne sürükleyin. Paket noter onaylı değildir ([ilk açılış](#macos-ilk-açılış-ve-güncelleme)). Sonraki sürümleri Sözlük kendisi kurar. |
 
 Linux ve macOS paketlerinde nelerin denenmediği [TODO.md](TODO.md) dosyasında yazar.
+
+### macOS: ilk açılış ve güncelleme
+
+**İlk açılış.** Paket yalnızca "ad-hoc" imzalıdır ve Apple'ın noter onayından geçmemiştir; bu
+yüzden macOS onu ilk açışta engeller. macOS 15'ten beri sağ tıklayıp **Aç** demek bu engeli
+aşmıyor: Sözlük'ü bir kez açmayı deneyin, uyarıyı kapatın, ardından **Sistem Ayarları →
+Gizlilik ve Güvenlik** bölümünde aşağı inip Sözlük için **Yine de Aç** düğmesine basın.
+Terminalden de olur: `xattr -dr com.apple.quarantine /Applications/Sözlük.app`.
+
+**Güncelleme.** macOS'ta Sözlük kendini günceller. Her açılışta GitHub'daki son sürüme bakar;
+**Ayarlar → Uygulama güncellemesi** bölümünde bu **"Açılışta yeni sürümü denetle"** anahtarıyla
+kapatılır, **"Güncellemeleri denetle"** düğmesi de elle bakar. Yeni sürüm varsa **Güncelle** onu
+indirir; boyutunu, SHA-256 sağlamasını, imzasının bütünlüğünü ve uygulama kimliğini denetler,
+eskisinin yerine koyar ve Sözlük'ü yeniden başlatır. Bir şey ters giderse eski sürüm olduğu gibi
+kalır. Bunun için Sözlük'ün Uygulamalar klasöründe (ya da yazabildiğiniz başka bir klasörde)
+durması gerekir: disk görüntüsünün içinden ya da taşınmadan indirildiği yerden açılan kopya
+güncellenemez ve bunu söyler. İmza ad-hoc olduğu için indirilenin kaynağının tek güvencesi,
+HTTPS ile gelen bildirim dosyasındaki sağlama değeridir.
+
+**v0.6.1 ve önceki sürümlerde güncelleyici yoktur:** güncelleyicisi olan ilk sürümü bir kez
+`.dmg` ile elle kurmanız gerekir. Güncellenmiş kopyanın gerçek bir Mac'te nasıl açıldığı henüz
+denenmedi ([TODO.md](TODO.md)).
 
 ## Neler yapar
 
@@ -43,7 +65,8 @@ Arama kutusuna yazın; eşleşmeler yazdıkça listelenir. Türkçe harfler olma
 ![Arama sonuçları: «kagit» yazınca kâğıt bulunur](docs/screenshots/arama-sonuclari.png)
 
 Tam madde anlamları sözcük türleriyle, ilk örneği ve yazarını, kökeni, birleşik sözcükleri ve
-deyimleri gösterir. Göndermeler (`► nişanlı`) tıklanınca hedefini açar. Yazım farkları
+deyimleri gösterir. TDK'nin özel ad olarak işaretlediği maddelerde "isim" yerine "özel isim"
+yazılır. Göndermeler (`► nişanlı`) tıklanınca hedefini açar. Yazım farkları
 (`yeraltı` / `yer altı`, `hala` / `hâlâ`) sayfanın üstünde "TDK'de ayrıca" satırıyla ve
 yan bölmede "TDK'deki öteki yazımlar" ile gösterilir. Başlıkta sabitleme yıldızı ve kopyalama
 düğmesi bulunur; Geri ve İleri düğmeleri açılan maddeler arasında gezdirir.
@@ -150,10 +173,44 @@ yeni sürüm olarak sayılır.
 
 ### Sistem tepsisi
 
-Windows ve Linux'ta Ayarlar'da iki anahtar vardır: **"Kapatınca tepsiye gönder"** ve
-**"Küçültünce tepsiye gönder"**. Simgeye tıklamak pencereyi geri getirir ya da gizler; simgenin
+Windows, Linux ve macOS'ta Ayarlar'da iki anahtar vardır (ikisi de öntanımlı olarak kapalıdır):
+**"Kapatınca tepsiye gönder"** ve **"Küçültünce tepsiye gönder"**. Simgeye tıklamak pencereyi geri getirir ya da gizler; simgenin
 menüsünde Göster/Gizle ve Çık vardır. Tepsi kurulamazsa (ya da sistem desteklemiyorsa) anahtarlar
 soluk görünür ve kapat/küçült her zamanki gibi çalışır.
+
+macOS'ta simge menü çubuğundadır: tek renkli bir kitaptır ve menü çubuğunun rengini alır.
+Simgeye tıklamak pencereyi getirir ya da gizler; menü sağ tıkla (iki parmakla ya da
+Control-tıkla) açılır. Tepsideki pencere, Dock simgesine tıklamakla, Finder'dan ya da
+`open -a` ile uygulamayı yeniden açmakla da geri gelir. ⌘Q ve uygulama menüsündeki Çık her
+zaman çıkar. Gerçek bir Mac'te denenmemiştir (bkz. [TODO.md](TODO.md)).
+
+Pencere simge durumundayken ya da tepsideyken Sözlük çizim tamponlarını ve veritabanı
+önbelleklerini geri verir; pencere dönünce yeniden kurar. Bellekteki kazanç yalnızca Windows'ta
+ölçülmüştür.
+
+### Tek pencere
+
+Sözlük tek kopya çalışır. Açıkken yeniden başlatmak ikinci bir pencere açmaz: açık pencere,
+tepside gizli ya da simge durumunda olsa da, öne gelir ve yeni komutun seçeneklerini uygular.
+
+```sh
+sozluk --word kalem        # açık pencere "kalem" maddesini gösterir
+```
+
+| Seçenek | Açık pencerede |
+|---|---|
+| (yok) | Yalnızca öne gelir. |
+| `--word W` | Ara sekmesinde W maddesini açar (Geri önceki maddeye döner). |
+| `--search Q` | Ara sekmesinde Q için eşleşmeleri listeler. |
+| `--check METİN` | Metni denetler; başka bir sayfa istenmemişse Denetle sekmesini gösterir. |
+| `--tab lookup\|check\|pinned\|settings` | O sekmeye geçer. |
+| `--theme`, `--lang`, `--full`, `--compact` | Ayarı değiştirir; açılıştaki gibi, sonraki kayıtta kalıcı olur. |
+
+`--demo` açılışları ayrı sayılır: bir demo penceresi olağan Sözlük'e hiçbir şey devretmez, ondan
+da almaz (`--demo` ve `--demo-switch` devredilen komutta okunmaz). Çöken ya da zorla kapatılan bir
+Sözlük sonraki açılışı engellemez. Açık pencereye ulaşılamazsa (yanıt vermiyorsa ya da yönetici
+olarak çalışıyorsa) yeni bir pencere açılır. Linux'ta Wayland bir pencerenin kendini öne
+getirmesine izin vermez: seçenekler uygulanır, pencere yalnızca dikkat ister.
 
 ### Tema ve arka plan
 
@@ -178,8 +235,8 @@ seçilir; sağ tık **Kes, Kopyala, Yapıştır, Tümünü seç** menüsünü a�
 ### Parçalar ve kim ne yapar
 
 - **Bu depo** ([Kaan88/tdk-sozluk-rs](https://github.com/Kaan88/tdk-sozluk-rs)): uygulama,
-  Windows kurulum paketi (`installer/sozluk.iss`), Linux AppImage ve macOS DMG paketlemesi
-  (`.github/workflows/package.yml`) ve geçmiş arşivini üreten `tools/build-history.py`. Arşivin
+  Windows kurulum paketi (`installer/sozluk.iss`), Linux AppImage ve macOS DMG paketlemesi ile
+  macOS güncellemesinin zip'i ve bildirim dosyası (`.github/workflows/package.yml`) ve geçmiş arşivini üreten `tools/build-history.py`. Arşivin
   dosya biçimi bu depoya aittir.
 - **Tarama deposu** (`kaan/tdk-gts-crawl`, yazarın kendi Forgejo sunucusunda; özel
   `Kaan88/tdk-gts-crawl` GitHub deposuna yansıtılır): sözlüğü güncel tutan taramayı ve sunucuyu
@@ -259,7 +316,7 @@ sırayla `$SOZLUK_HISTORY`'de, veri klasöründe ve programın yanında aranır.
 | Ctrl+Enter (Denetle) | Tümünü düzelt ve kopyala |
 | Ctrl+T | Sonraki tema |
 | Ctrl+M | Dar ya da geniş görünüm |
-| Ctrl+B | Sonraki arka plan (Kapalı, Mica, Akrilik) |
+| Ctrl+B | Sonraki arka plan (Kapalı, Mica, Akrilik); yalnızca Windows'ta |
 | PageUp, PageDown, Home | Sayfayı kaydır |
 
 ## Renkler
@@ -284,9 +341,17 @@ cargo test
 ```
 
 `--demo` ayarları okumadan ve yazmadan başlatır; onunla birlikte `--word W`, `--tab check`,
-`--check "metin\ndaha"`, `--search q`, `--theme light|dark|system`, `--lang tr|en`, `--full`
-ilk ekranı belirler (ekran görüntüleri için). `--demo-switch` temayı açılıştan 1,5 sn sonra
-değiştirir.
+`--check "metin\ndaha"`, `--search q`, `--theme light|dark|system`, `--lang tr|en`, `--full`,
+`--compact`, `--scroll 380` ilk ekranı belirler (ekran görüntüleri için). `--demo-switch` temayı
+açılıştan 1,5 sn sonra değiştirir. Aynı seçenekler `--demo` olmadan da geçerlidir; Sözlük açıksa
+[açık pencereye uygulanır](#tek-pencere), açık bir demo penceresi varsa yeni `--demo` açılışı da
+ona devredilir.
+
+macOS'ta `--install-update` pencere açmadan yeni sürümü kurar. `SOZLUK_UPDATE_MANIFEST` başka bir
+bildirim dosyasının (yalnızca `https`) adresini verir; sürüm derlemesi onu yalnızca
+`--install-update` ile ya da pencere için `--update-manifest-env` verilince okur (hata ayıklama
+derlemesi her zaman okur). `tests/mac-update.sh` güncellemeyi uçtan uca dener; yalnızca GitHub'ın
+macOS koşucusunda çalışır (`ci` iş akışını elle başlatınca).
 
 ## Açık işler
 

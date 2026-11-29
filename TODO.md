@@ -28,6 +28,14 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
   the StatusNotifierWatcher restarts (both in the toolkit, roadmap W10).
 - The AppImage has only run on the CI runner (Ubuntu 22.04 under Xvfb), not on a desktop.
 
+## Metin alanları / Text fields
+
+- The fields are still wired with `textfield::Pointer` and an application-owned menu. The pin now
+  has `textfield::FieldInput`, which the toolkit's guide and `AGENTS.md` rule 2 prefer; moving to
+  it is its own change. It would also fix this: with a line longer than the field, a click in the
+  padding right of the text selects a character (seen in a unit-level probe, not by hand), and
+  it would add Shift+F10 for the edit menu.
+
 ## Paketler / Packages
 
 - The `.dmg` is not notarised or signed with a Developer ID (that needs a paid Apple developer
@@ -45,6 +53,8 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
 
 - The tray icon has not been clicked with a real mouse yet.
 - Keyboard focus after showing the window from the tray is unverified.
+- Showing the window again when the shell drops the icon (`Tray::is_shown`) has only been
+  compiled: it needs an Explorer restart that refuses the icon.
 
 ## Geçmiş / History
 

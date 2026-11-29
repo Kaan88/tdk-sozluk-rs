@@ -8,7 +8,7 @@ listesi programın içindedir, tam maddeler ise indirilir ve kendiliğinden gün
 
 Bu depo uygulamanın kendisini (Rust), Windows kurulum paketini, Linux AppImage ve macOS DMG
 paketlemesini ve geçmiş arşivini üreten `tools/build-history.py` betiğini içerir. Arayüz
-[markdown-shared-rs](https://github.com/Kaan88/markdown-shared-rs) ile çizilir (`ffffe3e`
+[markdown-shared-rs](https://github.com/Kaan88/markdown-shared-rs) ile çizilir (`c5053ef`
 sürümüne sabit); bu yüzden mdview ve mdedit gibi görünür ve devinir. Arayüz öntanımlı olarak
 Türkçedir; İngilizceye Ayarlar sekmesinden tek tıkla geçilir.
 
@@ -43,7 +43,8 @@ Arama kutusuna yazın; eşleşmeler yazdıkça listelenir. Türkçe harfler olma
 ![Arama sonuçları: «kagit» yazınca kâğıt bulunur](docs/screenshots/arama-sonuclari.png)
 
 Tam madde anlamları sözcük türleriyle, ilk örneği ve yazarını, kökeni, birleşik sözcükleri ve
-deyimleri gösterir. Göndermeler (`► nişanlı`) tıklanınca hedefini açar. Yazım farkları
+deyimleri gösterir. TDK'nin özel ad olarak işaretlediği maddelerde "isim" yerine "özel isim"
+yazılır. Göndermeler (`► nişanlı`) tıklanınca hedefini açar. Yazım farkları
 (`yeraltı` / `yer altı`, `hala` / `hâlâ`) sayfanın üstünde "TDK'de ayrıca" satırıyla ve
 yan bölmede "TDK'deki öteki yazımlar" ile gösterilir. Başlıkta sabitleme yıldızı ve kopyalama
 düğmesi bulunur; Geri ve İleri düğmeleri açılan maddeler arasında gezdirir.

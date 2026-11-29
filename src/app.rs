@@ -1356,8 +1356,21 @@ impl Sozluk {
         }
     }
 
-    /// What the person did with the tray icon.
+    /// What the person did with the tray icon, or what the system did to it.
     fn tray_events(&mut self, cx: &mut Cx<'_, Msg>) {
+        // The icon can be lost: Explorer restarted and did not take it back (the toolkit wakes
+        // the application for that, with no event). It is dropped, so that the next one is made
+        // anew, and a window in the tray, which has no other way back, is shown.
+        if self.tray.as_ref().is_some_and(|t| !t.is_shown()) {
+            self.tray = None;
+            if self.in_tray {
+                self.show_from_tray(cx);
+            } else {
+                self.sync_tray(cx);
+                cx.request_redraw_all();
+            }
+            return;
+        }
         let events = self.tray.as_ref().map(Tray::events).unwrap_or_default();
         for e in events {
             match e {

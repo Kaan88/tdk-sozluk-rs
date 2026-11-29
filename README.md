@@ -8,7 +8,7 @@ listesi programın içindedir, tam maddeler ise indirilir ve kendiliğinden gün
 
 Bu depo uygulamanın kendisini (Rust), Windows kurulum paketini, Linux AppImage ve macOS DMG
 paketlemesini ve geçmiş arşivini üreten `tools/build-history.py` betiğini içerir. Arayüz
-[markdown-shared-rs](https://github.com/Kaan88/markdown-shared-rs) ile çizilir (`822763c`
+[markdown-shared-rs](https://github.com/Kaan88/markdown-shared-rs) ile çizilir (`c5053ef`
 sürümüne sabit); bu yüzden mdview ve mdedit gibi görünür ve devinir. Arayüz öntanımlı olarak
 Türkçedir; İngilizceye Ayarlar sekmesinden tek tıkla geçilir.
 

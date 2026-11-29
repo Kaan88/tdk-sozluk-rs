@@ -2,8 +2,10 @@
 
 use crate::lang::tl;
 use crate::tf;
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -24,7 +26,9 @@ use crate::download;
 use crate::history::{self, History, Note, OldSpelling, Removed, Replaced};
 use crate::prefs::{NameError, Prefs};
 use crate::theme::{Colors, Mode};
+use crate::update::{self, Updater};
 use mdshared_app::backdrop::Backdrop;
+use mdshared_app::updater;
 
 pub const COMPACT: (f32, f32) = (420.0, 660.0);
 pub const FULL: (f32, f32) = (1120.0, 740.0);
@@ -102,6 +106,12 @@ pub enum Hit {
     DbHistory,
     /// A reworded line of the Changes box (its index): its older wording opens or closes.
     Note(usize),
+    /// Look for a newer Sözlük at launch, on or off (macOS).
+    UpdateAuto,
+    /// Look for a newer Sözlük now.
+    UpdateCheck,
+    /// Download and install the newer version, then restart.
+    UpdateGo,
     /// Close hides the window to the tray, on or off.
     TrayClose,
     /// Minimise hides the window to the tray, on or off.
@@ -114,6 +124,8 @@ pub enum Msg {
     Live(String, Result<Option<String>, String>),
     /// From the offline dictionary's worker.
     Dict(download::Event),
+    /// From the updater's threads (macOS).
+    Update(updater::Event),
     /// The tray icon has something to say: take it with `Tray::events`.
     Tray,
 }
@@ -209,6 +221,10 @@ pub struct Sozluk {
     in_tray: bool,
     /// There is no tray on this system (or none could be made): the switches are off.
     pub tray_unavailable: bool,
+    /// The application's own update: only for a macOS bundle.
+    pub updater: Option<Updater>,
+    /// The bundle to start once the window is gone, after an update; `main` takes it.
+    pub restart: Rc<Cell<Option<PathBuf>>>,
 }
 
 pub use mdshared_ui::gfx::Rect;
@@ -358,6 +374,8 @@ impl Sozluk {
             tray: None,
             in_tray: false,
             tray_unavailable: cfg!(not(any(windows, target_os = "linux"))),
+            updater: Updater::detect(),
+            restart: Rc::default(),
         };
         if let Some(w) = s.prefs.last.clone() {
             s.open_word(&w, false);
@@ -494,6 +512,67 @@ impl Sozluk {
     fn dict_checked_now(&mut self) {
         self.prefs.dict_checked = unix_now();
         self.prefs.save();
+    }
+
+    /// At launch, for a bundle that can be replaced: clears what an earlier update left beside
+    /// it and, when the switch is on, looks for a newer version. Not with `--demo`.
+    fn updates_at_launch(&mut self, cx: &mut Cx<'_, Msg>) {
+        let Some(files) = self.updater.as_ref().and_then(Updater::files) else {
+            return;
+        };
+        if crate::prefs::DEMO.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let due = updater::check_due(self.prefs.update_check, Prefs::path().is_some(), 0, 0);
+        let proxy = cx.proxy();
+        updater::spawn_at_launch(update::APP, files.clone(), due, update::fetch, move |e| {
+            proxy.send(Msg::Update(e));
+        });
+    }
+
+    fn check_for_update(&mut self, cx: &mut Cx<'_, Msg>) {
+        if self.updater.as_mut().is_some_and(Updater::begin_check) {
+            let proxy = cx.proxy();
+            updater::spawn_check(update::APP, true, update::fetch, move |e| {
+                proxy.send(Msg::Update(e));
+            });
+        }
+    }
+
+    fn install_update(&mut self, cx: &mut Cx<'_, Msg>) {
+        let Some((offer, files)) = self.updater.as_mut().and_then(Updater::begin_install) else {
+            return;
+        };
+        let proxy = cx.proxy();
+        updater::spawn_install(update::APP, offer, files, update::fetch, move |e| {
+            proxy.send(Msg::Update(e));
+        });
+    }
+
+    /// What an updater thread said. An installed update closes the window as the close button
+    /// does when it quits (the settings are saved), and `main` then starts the new version.
+    fn update_event(&mut self, cx: &mut Cx<'_, Msg>, e: updater::Event) {
+        let Some(u) = &mut self.updater else {
+            return;
+        };
+        match e {
+            updater::Event::Checked { manual, result } => {
+                if let Some(v) = u.checked(manual, result) {
+                    let text = tf!(
+                        "Yeni sürüm {v}: Ayarlar'dan güncelleyin",
+                        "New version {v}: update from Settings"
+                    );
+                    self.toast(cx, &text);
+                }
+            }
+            updater::Event::Installed(result) => {
+                if let Some(target) = u.installed(result) {
+                    self.restart.set(Some(target));
+                    return self.quit(cx);
+                }
+            }
+        }
+        cx.request_redraw_all();
     }
 
     /// Opens a headword. `push` keeps the one open now for Back.
@@ -1124,6 +1203,12 @@ impl Sozluk {
                 self.prefs.save();
             }
             Hit::DictCheck => self.start_dict(cx),
+            Hit::UpdateAuto => {
+                self.prefs.update_check = !self.prefs.update_check;
+                self.prefs.save();
+            }
+            Hit::UpdateCheck => self.check_for_update(cx),
+            Hit::UpdateGo => self.install_update(cx),
             Hit::Note(i) => {
                 if !self.notes_open.remove(&i) {
                     self.notes_open.insert(i);
@@ -1513,6 +1598,7 @@ impl App for Sozluk {
         }
         // An app left open looks again every hour (the day's rule still holds).
         cx.timer_at(DICT_CHECK, cx.now() + DICT_LOOK);
+        self.updates_at_launch(cx);
         self.sync_tray(cx);
         if self.demo_switch {
             cx.timer_at("demo-switch", cx.now() + Duration::from_millis(1500));
@@ -1551,6 +1637,7 @@ impl App for Sozluk {
         let (w, r) = match m {
             Msg::Live(w, r) => (w, r),
             Msg::Dict(e) => return self.dict_event(cx, e),
+            Msg::Update(e) => return self.update_event(cx, e),
             Msg::Tray => return self.tray_events(cx),
         };
         self.live_pending.remove(&w);

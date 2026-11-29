@@ -13,14 +13,23 @@ mod lang;
 mod prefs;
 mod theme;
 mod turkish;
+mod update;
 mod widgets;
 
 use mdshared_ui::host::{self, Config};
 
 /// Launch options: `--demo` (settings untouched), `--word W`, `--tab lookup|check|pinned|database`,
-/// `--check TEXT`, `--theme system|light|dark`, `--full`, `--compact`.
+/// `--check TEXT`, `--theme system|light|dark`, `--full`, `--compact`, `--scroll PIXELS`.
+/// On macOS, `--install-update` installs a newer version without a window.
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Before anything else: no window, no settings, no download of the dictionary.
+    if cfg!(target_os = "macos") && args.iter().any(|a| a == "--install-update") {
+        std::process::exit(mdshared_app::updater::install_and_restart(
+            &update::APP,
+            &update::fetch,
+        ));
+    }
     let arg = |k: &str| {
         args.iter()
             .position(|a| a == k)
@@ -69,14 +78,26 @@ fn main() {
         app.search.set_text(&q);
         app.update_results();
     }
+    // The page of the tab chosen above, scrolled down (for screenshots).
+    if let Some(y) = arg("--scroll").and_then(|v| v.parse::<f32>().ok()) {
+        app.scroll[app.tab.index()] = y.max(0.0);
+    }
     let (w, h) = app.prefs.window_size();
     let config = Config::new("Sözlük")
         .size(w, h)
         .min_size(380.0, 520.0)
         .app_id("sozluk")
         .dark(app.dark());
+    let restart = app.restart.clone();
     if let Err(e) = host::run(config, app) {
         eprintln!("sozluk: {e}");
         std::process::exit(1);
+    }
+    // After an update: the window is closed and the settings are written, so the new version
+    // starts now.
+    if let Some(target) = restart.take()
+        && let Err(e) = mdshared_app::relaunch::spawn(&target)
+    {
+        eprintln!("sozluk: could not start {}: {e}", target.display());
     }
 }

@@ -21,6 +21,7 @@ use crate::dict::{Entry, Lookup};
 use crate::download::Event;
 use crate::theme::{self, Colors, Mode};
 use crate::turkish::{letters, lower};
+use crate::update::Updater;
 use crate::widgets::{self as w, RADIUS};
 
 const TITLE_H: f32 = chrome::TITLE_H;
@@ -2393,6 +2394,11 @@ fn draw_database(
     }
     y += card.h + 12.0;
 
+    // The application's own update (macOS).
+    if let Some(u) = &s.updater {
+        y += draw_update(u, s.prefs.update_check, g, p, x, y, wid) + 12.0;
+    }
+
     // Headword list.
     let card = Rect::new(x, y, wid, 112.0);
     w::card(p, &g.c, card);
@@ -2571,6 +2577,87 @@ fn draw_database(
     }
     let _ = Mode::ALL;
     y + 12.0 - page.y
+}
+
+/// The card of the application's own update: where it stands, the look at launch, and the
+/// buttons. A copy that cannot be updated where it is only says why. Returns the height.
+fn draw_update(
+    u: &Updater,
+    at_launch: bool,
+    g: &mut Pg<'_>,
+    p: &mut Painter,
+    x: f32,
+    y: f32,
+    wid: f32,
+) -> f32 {
+    let pal = g.c.pal;
+    let (state, warn) = u.status();
+    let text_w = wid - 28.0;
+    let state_h = p.paragraph_height(Face::Ui, 12.5, text_w, &state);
+    let usable = u.files().is_some();
+    let h = 38.0 + state_h + if usable { 76.0 } else { 12.0 };
+    let card = Rect::new(x, y, wid, h);
+    w::card(p, &g.c, card);
+    p.text(
+        Face::Semibold,
+        13.5,
+        card.x + 14.0,
+        card.y + 20.0,
+        tl("Sözlük güncellemesi", "Sözlük updates"),
+        pal.text,
+        wid,
+    );
+    p.paragraph(
+        Face::Ui,
+        12.5,
+        card.x + 14.0,
+        card.y + 36.0,
+        text_w,
+        &state,
+        if warn { pal.warn } else { pal.muted },
+    );
+    if !usable {
+        return h;
+    }
+    let row = card.y + 42.0 + state_h;
+    let tr = Rect::new(card.right() - 52.0, row + 6.0, 38.0, 20.0);
+    w::toggle(p, g.anim, &g.c, tr, at_launch, "update-auto");
+    p.text(
+        Face::Ui,
+        13.0,
+        card.x + 14.0,
+        tr.cy(),
+        tl(
+            "Açılışta yeni sürümü denetle",
+            "Look for a new version at launch",
+        ),
+        pal.text,
+        card.w - 80.0,
+    );
+    g.hit(Rect::new(card.x, row, card.w, 32.0), Hit::UpdateAuto);
+    let by = row + 36.0;
+    let mut bx = card.x + 14.0;
+    for (shown, label, hit, primary) in [
+        (
+            u.can_install(),
+            tl("Güncelle", "Update"),
+            Hit::UpdateGo,
+            true,
+        ),
+        (
+            u.can_check(),
+            tl("Güncellemeleri denetle", "Check for updates"),
+            Hit::UpdateCheck,
+            false,
+        ),
+    ] {
+        if shown {
+            let bw = w::text_button_w(p, label);
+            g.btn(p, Rect::new(bx, by, bw, 26.0), label, hit, primary);
+            bx += bw + 8.0;
+        }
+    }
+    h
 }
 
 fn draw_saved_names(

@@ -22,6 +22,10 @@ serde_json = "1"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 ureq = { version = "2", default-features = false, features = ["tls"] }
 
+# The updater's transport: only macOS updates itself.
+[target.'cfg(target_os = "macos")'.dependencies]
+mdshared-fetch = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "62578709e356d2eccbb419d53093f5e5e0cbaa3d" }
+
 [profile.release]
 opt-level = 3
 lto = "fat"

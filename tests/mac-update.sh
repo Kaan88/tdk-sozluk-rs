@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # The macOS self-update, whole, on a runner (after mdview's tests/mac-update.sh): the application
 # is packaged as the release is (tools/package-dmg.sh), a copy of it is installed in a folder this
-# user can write, and a server on this machine (HTTPS, with a throwaway certificate the system is
-# told to trust, because the updater fetches nothing else) offers it version 99.0.0: the same
-# binaries packaged under that number, so the bundle's version says which one is in place.
+# user can write, and a server on this machine (HTTPS, because the updater fetches nothing else)
+# offers it version 99.0.0: the same binaries packaged under that number, so the bundle's version
+# says which one is in place. The server's throwaway certificate is added to /etc/ssl/cert.pem for
+# the run: that file is what the system's curl and libcurl (the updater's transport) verify
+# against; trusting it in the System keychain did not make them accept it on the macos-15 runner.
 #
 #   * refused, with the installed copy left as it was and still starting: a wrong SHA-256, a
 #     wrong size, and a folder that cannot be written;
@@ -39,16 +41,16 @@ fail() { echo "FAIL $*"; exit 1; }
 pass() { echo "PASS $*"; }
 
 server=""
-cert_hash=""
+ca=/etc/ssl/cert.pem
+ca_saved=""
 running=""
 cleanup() {
     [ -z "$running" ] || kill "$running" 2>/dev/null || true
     pkill -f "$apps/" 2>/dev/null || true
     [ -z "$server" ] || kill "$server" 2>/dev/null || true
     chmod 755 "$apps" 2>/dev/null || true
-    if [ -n "$cert_hash" ]; then
-        sudo security delete-certificate -Z "$cert_hash" /Library/Keychains/System.keychain ||
-            echo "could not remove the temporary test certificate" >&2
+    if [ -n "$ca_saved" ]; then
+        sudo cp "$ca_saved" "$ca" || echo "could not remove the temporary test certificate" >&2
     fi
 }
 trap cleanup EXIT
@@ -96,10 +98,9 @@ fi
 "$openssl" req -x509 -newkey rsa:2048 -nodes -days 2 -keyout "$out/key.pem" -out "$out/cert.pem" \
     -subj /CN=localhost -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" \
     -addext "extendedKeyUsage=serverAuth" -addext "basicConstraints=critical,CA:true" 2>/dev/null
-fingerprint="$("$openssl" x509 -in "$out/cert.pem" -noout -fingerprint -sha1)"
-cert_hash="${fingerprint##*=}"
-cert_hash="${cert_hash//:/}"
-sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$out/cert.pem"
+cp "$ca" "$out/system-ca.pem"
+ca_saved="$out/system-ca.pem"
+sudo tee -a "$ca" < "$out/cert.pem" > /dev/null
 cat > "$out/serve.py" <<'PY'
 import functools, http.server, ssl, sys
 root, cert, key, port = sys.argv[1:5]
@@ -112,8 +113,14 @@ srv.serve_forever()
 PY
 python3 -I "$out/serve.py" "$out/srv" "$out/cert.pem" "$out/key.pem" "$port" > "$out/server.log" 2>&1 &
 server=$!
-for _ in $(seq 1 40); do curl -s -o /dev/null "$base/sozluk-update-macos.txt" && break; sleep 0.25; done
-curl -sSf "$base/sozluk-update-macos.txt" > /dev/null || fail "the system does not trust the test server"
+for _ in $(seq 1 40); do /usr/bin/curl -s -o /dev/null "$base/sozluk-update-macos.txt" && break; sleep 0.25; done
+# /usr/bin/curl by name: it is built from the same libcurl the application loads.
+if ! /usr/bin/curl -sSf "$base/sozluk-update-macos.txt" > /dev/null; then
+    /usr/bin/curl --version
+    /usr/bin/curl -v "$base/sozluk-update-macos.txt" || true
+    cat "$out/server.log"
+    fail "the system does not trust the test server"
+fi
 
 # ---- the installed copy ----------------------------------------------------------------------
 

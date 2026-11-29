@@ -67,6 +67,65 @@ jobs:
       - run: cargo clippy --release --locked --all-targets -- -D warnings
       - run: cargo test --release --locked --no-fail-fast
 
+  # Only when run by hand (`gh workflow run ci.yml --ref <branch>`): starts the app on a macOS
+  # runner and takes pictures of the screen, as there is no Mac to look at it on. Full screen,
+  # leaving it and the narrowest window are asked for through System Events, the way the green
+  # button does it; a runner that refuses says so in the log and the other pictures stand.
+  macos-screens:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked
+      - name: Take pictures of the running app
+        timeout-minutes: 10
+        run: |
+          mkdir shots
+          start() {
+            target/debug/sozluk --demo --theme light "$@" &
+            PID=$!
+            sleep 8
+            kill -0 "$PID"
+          }
+          stop() {
+            kill "$PID"
+            wait "$PID" || true
+          }
+          # set_window <property of the window> <value>
+          set_window() {
+            osascript -e "tell application \"System Events\" to set $1 of window 1 of (first process whose unix id is $PID) to $2" \
+              || echo "::warning::System Events refused to set $1"
+            sleep 5
+          }
+          shot() {
+            screencapture -x "shots/$1.png"
+          }
+          start --word anka --compact
+          shot compact
+          set_window size '{380, 600}'
+          shot compact-380
+          stop
+          start --word anka --full
+          shot full
+          set_window 'value of attribute "AXFullScreen"' true
+          shot full-screen
+          set_window 'value of attribute "AXFullScreen"' false
+          shot full-screen-left
+          stop
+          start --tab settings
+          shot settings
+          stop
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: macos-screens
+          path: shots
+
   # Run by hand only: the tray on macOS, walked by .github/scripts/mac-tray.sh on the runner's
   # screen. Pictures in the artifact mac-tray.
   macos-tray:

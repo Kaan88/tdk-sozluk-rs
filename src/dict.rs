@@ -168,6 +168,56 @@ pub struct Entry {
     pub meanings: Vec<Meaning>,
     pub compounds: Vec<String>,
     pub idioms: Vec<String>,
+    /// TDK marks the entry as a proper noun (`ozel_mi`). Its capital letter does not say so:
+    /// `Acem işi` is not one.
+    pub proper: bool,
+}
+
+/// The word types the line under the headword names.
+const WORD_TYPES: [&str; 8] = [
+    "isim", "sıfat", "zarf", "fiil", "zamir", "edat", "bağlaç", "ünlem",
+];
+
+impl Entry {
+    /// A tag of one of this entry's meanings as the app shows it: a proper noun's `isim` is
+    /// `özel isim`. The words are TDK's and stay Turkish in either language.
+    fn shown_tag<'a>(&self, tag: &'a str) -> &'a str {
+        if self.proper && tag == "isim" {
+            "özel isim"
+        } else {
+            tag
+        }
+    }
+
+    /// The tags of one of this entry's meanings, as shown.
+    pub fn tags<'a>(&self, m: &'a Meaning) -> Vec<&'a str> {
+        m.tags.iter().map(|t| self.shown_tag(t)).collect()
+    }
+
+    /// The first tag of one of this entry's meanings, as shown; empty when it has none.
+    pub fn first_tag<'a>(&self, m: &'a Meaning) -> &'a str {
+        m.tags.first().map_or("", |t| self.shown_tag(t))
+    }
+}
+
+/// The word types of the entries' meanings (each meaning's first tag), as shown, each once and in
+/// the order they come.
+pub fn word_types(es: &[Entry]) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for e in es {
+        for m in &e.meanings {
+            if m.tags
+                .first()
+                .is_some_and(|t| WORD_TYPES.contains(&t.as_str()))
+            {
+                let t = e.first_tag(m);
+                if !out.contains(&t) {
+                    out.push(t);
+                }
+            }
+        }
+    }
+    out
 }
 
 fn s(v: &Value, k: &str) -> String {
@@ -246,6 +296,7 @@ pub fn parse(json: &str) -> Option<Vec<Entry>> {
                             .collect()
                     })
                     .unwrap_or_default(),
+                proper: s(e, "ozel_mi") == "1",
             })
             .collect(),
     )
@@ -267,6 +318,12 @@ pub struct Store {
     pub crawl_path: Option<PathBuf>,
     cache: Option<Connection>,
     pub cache_path: Option<PathBuf>,
+}
+
+/// SQLite frees what it can of one connection's page cache. A failure leaves the cache as it
+/// was, which costs only the memory.
+pub(crate) fn shrink(c: &Connection) {
+    let _ = c.execute_batch("PRAGMA shrink_memory");
 }
 
 pub(crate) fn inflate(blob: &[u8]) -> Option<String> {
@@ -331,6 +388,14 @@ impl Store {
             crawl_path: None,
             cache: None,
             cache_path: None,
+        }
+    }
+
+    /// Gives back the page caches of both databases, for a window that is out of sight. The
+    /// next lookup reads its pages again.
+    pub fn release_memory(&self) {
+        for c in [&self.crawl, &self.cache].into_iter().flatten() {
+            shrink(c);
         }
     }
 
@@ -496,6 +561,21 @@ mod tests {
     }
 
     #[test]
+    fn a_store_that_gave_its_memory_back_still_looks_words_up() {
+        let dir = std::env::temp_dir().join(format!("sozluk-shrink-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(Some(&dir));
+        store.remember("anka", Some(r#"[{"madde":"anka"}]"#));
+        store.release_memory();
+        assert!(matches!(store.lookup("anka"), Lookup::Found(_)));
+        assert_eq!(store.cache_count(), 1);
+        // A store with nothing open has nothing to give back.
+        Store::closed().release_memory();
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn parse_entry() {
         let json = r#"[{"madde":"yeraltı","lisan":"","telaffuz":"ye'raltı","birlesikler":"yeraltı dünyası",
             "anlamlarListe":[{"anlam":"Gizli ve yasa dışı","ozelliklerListe":[{"tam_adi":"sıfat"},{"tam_adi":"mecaz"}],
@@ -506,5 +586,39 @@ mod tests {
         assert_eq!(es[0].compounds, vec!["yeraltı dünyası"]);
         assert!(parse(r#"{"error":"Sonuç bulunamadı"}"#).is_none());
         assert_eq!(encode("şu an"), "%C5%9Fu%20an");
+    }
+
+    #[test]
+    fn only_ozel_mi_one_makes_an_entry_a_proper_noun() {
+        let json = r#"[{"madde":"Anka","ozel_mi":"1"},{"madde":"Acem işi","ozel_mi":"0"},
+            {"madde":"Ankara"},{"madde":"Abana","ozel_mi":null},{"madde":"Abaza","ozel_mi":"evet"}]"#;
+        let proper: Vec<bool> = parse(json).unwrap().iter().map(|e| e.proper).collect();
+        assert_eq!(proper, [true, false, false, false, false]);
+    }
+
+    #[test]
+    fn a_proper_nouns_isim_is_shown_as_ozel_isim_and_a_common_ones_is_not() {
+        let json = r#"[{"madde":"ali","ozel_mi":"0","anlamlarListe":[
+              {"anlam":"a","ozelliklerListe":[{"tam_adi":"sıfat"},{"tam_adi":"eskimiş"}]},
+              {"anlam":"b","ozelliklerListe":[{"tam_adi":"isim"}]}]},
+            {"madde":"Ali","ozel_mi":"1","anlamlarListe":[
+              {"anlam":"c","ozelliklerListe":[{"tam_adi":"isim"},{"tam_adi":"din bilimi"}]},
+              {"anlam":"d","ozelliklerListe":[{"tam_adi":"sıfat"}]},
+              {"anlam":"e"}]}]"#;
+        let es = parse(json).unwrap();
+        let (common, proper) = (&es[0], &es[1]);
+        assert_eq!(common.tags(&common.meanings[1]), ["isim"]);
+        assert_eq!(common.first_tag(&common.meanings[1]), "isim");
+        assert_eq!(
+            proper.tags(&proper.meanings[0]),
+            ["özel isim", "din bilimi"]
+        );
+        assert_eq!(proper.first_tag(&proper.meanings[0]), "özel isim");
+        assert_eq!(proper.tags(&proper.meanings[1]), ["sıfat"]);
+        assert!(proper.tags(&proper.meanings[2]).is_empty());
+        assert_eq!(proper.first_tag(&proper.meanings[2]), "");
+        // The line under the headword.
+        assert_eq!(word_types(&es), ["sıfat", "isim", "özel isim"]);
+        assert_eq!(word_types(&es[1..]), ["özel isim", "sıfat"]);
     }
 }

@@ -8,7 +8,7 @@ listesi programın içindedir, tam maddeler ise indirilir ve kendiliğinden gün
 
 Bu depo uygulamanın kendisini (Rust), Windows kurulum paketini, Linux AppImage ve macOS DMG
 paketlemesini ve geçmiş arşivini üreten `tools/build-history.py` betiğini içerir. Arayüz
-[markdown-shared-rs](https://github.com/Kaan88/markdown-shared-rs) ile çizilir (`822763c`
+[markdown-shared-rs](https://github.com/Kaan88/markdown-shared-rs) ile çizilir (`c323535`
 sürümüne sabit); bu yüzden mdview ve mdedit gibi görünür ve devinir. Arayüz öntanımlı olarak
 Türkçedir; İngilizceye Ayarlar sekmesinden tek tıkla geçilir.
 
@@ -43,7 +43,8 @@ Arama kutusuna yazın; eşleşmeler yazdıkça listelenir. Türkçe harfler olma
 ![Arama sonuçları: «kagit» yazınca kâğıt bulunur](docs/screenshots/arama-sonuclari.png)
 
 Tam madde anlamları sözcük türleriyle, ilk örneği ve yazarını, kökeni, birleşik sözcükleri ve
-deyimleri gösterir. Göndermeler (`► nişanlı`) tıklanınca hedefini açar. Yazım farkları
+deyimleri gösterir. TDK'nin özel ad olarak işaretlediği maddelerde "isim" yerine "özel isim"
+yazılır. Göndermeler (`► nişanlı`) tıklanınca hedefini açar. Yazım farkları
 (`yeraltı` / `yer altı`, `hala` / `hâlâ`) sayfanın üstünde "TDK'de ayrıca" satırıyla ve
 yan bölmede "TDK'deki öteki yazımlar" ile gösterilir. Başlıkta sabitleme yıldızı ve kopyalama
 düğmesi bulunur; Geri ve İleri düğmeleri açılan maddeler arasında gezdirir.
@@ -161,6 +162,30 @@ Control-tıkla) açılır. Tepsideki pencere, Dock simgesine tıklamakla, Finder
 `open -a` ile uygulamayı yeniden açmakla da geri gelir. ⌘Q ve uygulama menüsündeki Çık her
 zaman çıkar. Gerçek bir Mac'te denenmemiştir (bkz. [TODO.md](TODO.md)).
 
+### Tek pencere
+
+Sözlük tek kopya çalışır. Açıkken yeniden başlatmak ikinci bir pencere açmaz: açık pencere,
+tepside gizli ya da simge durumunda olsa da, öne gelir ve yeni komutun seçeneklerini uygular.
+
+```sh
+sozluk --word kalem        # açık pencere "kalem" maddesini gösterir
+```
+
+| Seçenek | Açık pencerede |
+|---|---|
+| (yok) | Yalnızca öne gelir. |
+| `--word W` | Ara sekmesinde W maddesini açar (Geri önceki maddeye döner). |
+| `--search Q` | Ara sekmesinde Q için eşleşmeleri listeler. |
+| `--check METİN` | Metni denetler; başka bir sayfa istenmemişse Denetle sekmesini gösterir. |
+| `--tab lookup\|check\|pinned\|settings` | O sekmeye geçer. |
+| `--theme`, `--lang`, `--full`, `--compact` | Ayarı değiştirir; açılıştaki gibi, sonraki kayıtta kalıcı olur. |
+
+`--demo` açılışları ayrı sayılır: bir demo penceresi olağan Sözlük'e hiçbir şey devretmez, ondan
+da almaz (`--demo` ve `--demo-switch` devredilen komutta okunmaz). Çöken ya da zorla kapatılan bir
+Sözlük sonraki açılışı engellemez. Açık pencereye ulaşılamazsa (yanıt vermiyorsa ya da yönetici
+olarak çalışıyorsa) yeni bir pencere açılır. Linux'ta Wayland bir pencerenin kendini öne
+getirmesine izin vermez: seçenekler uygulanır, pencere yalnızca dikkat ister.
+
 ### Tema ve arka plan
 
 ![Koyu temada geniş görünüm](docs/screenshots/koyu-tam-gorunum.png)
@@ -265,7 +290,7 @@ sırayla `$SOZLUK_HISTORY`'de, veri klasöründe ve programın yanında aranır.
 | Ctrl+Enter (Denetle) | Tümünü düzelt ve kopyala |
 | Ctrl+T | Sonraki tema |
 | Ctrl+M | Dar ya da geniş görünüm |
-| Ctrl+B | Sonraki arka plan (Kapalı, Mica, Akrilik) |
+| Ctrl+B | Sonraki arka plan (Kapalı, Mica, Akrilik); yalnızca Windows'ta |
 | PageUp, PageDown, Home | Sayfayı kaydır |
 
 ## Renkler
@@ -290,9 +315,11 @@ cargo test
 ```
 
 `--demo` ayarları okumadan ve yazmadan başlatır; onunla birlikte `--word W`, `--tab check`,
-`--check "metin\ndaha"`, `--search q`, `--theme light|dark|system`, `--lang tr|en`, `--full`
-ilk ekranı belirler (ekran görüntüleri için). `--demo-switch` temayı açılıştan 1,5 sn sonra
-değiştirir.
+`--check "metin\ndaha"`, `--search q`, `--theme light|dark|system`, `--lang tr|en`, `--full`,
+`--compact` ilk ekranı belirler (ekran görüntüleri için). `--demo-switch` temayı açılıştan 1,5 sn
+sonra değiştirir. Aynı seçenekler `--demo` olmadan da geçerlidir; Sözlük açıksa
+[açık pencereye uygulanır](#tek-pencere), açık bir demo penceresi varsa yeni `--demo` açılışı da
+ona devredilir.
 
 ## Açık işler
 

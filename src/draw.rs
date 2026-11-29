@@ -17,9 +17,9 @@ use mdshared_ui::keys::label;
 use mdshared_ui::overlay::Bubble;
 use mdshared_ui::textfield::{FieldColors, TextField};
 
-use crate::app::{Field, Hit, Msg, Sozluk, Tab};
+use crate::app::{Field, HAS_BACKDROP, Hit, Msg, Sozluk, Tab};
 use crate::check::Kind;
-use crate::dict::{Entry, Lookup};
+use crate::dict::{Entry, Lookup, word_types};
 use crate::download::Event;
 use crate::theme::{self, Colors, Mode};
 use crate::turkish::{letters, lower};
@@ -198,6 +198,37 @@ pub fn synonyms(s: &Sozluk, entries: &[Entry]) -> Vec<String> {
     out
 }
 
+/// The timer that looks, while the window is in full screen on macOS, whether it still is.
+pub const FULL_SCREEN_LOOK: &str = "full-screen";
+pub const FULL_SCREEN_EVERY: Duration = Duration::from_millis(250);
+
+/// What the left end and the right end of the title row hold.
+struct TitleRow {
+    /// The small logo before the name.
+    logo: bool,
+    /// Where the application's name starts.
+    name_x: f32,
+    /// The application's own close, maximize and minimise buttons (and with them the room they
+    /// take from the switches).
+    caption_buttons: bool,
+}
+
+/// The title row for a window with the system's frame (`native`, macOS:
+/// [`chrome::NATIVE_FRAME`]) or one the application draws whole. With the system's frame there
+/// is no logo and there are no window buttons of ours, and the name starts after the system's
+/// three buttons, except in full screen, where the system hides them.
+fn title_row(native: bool, full_screen: bool) -> TitleRow {
+    TitleRow {
+        logo: !native,
+        name_x: match (native, full_screen) {
+            (false, _) => 38.0,
+            (true, false) => chrome::TABS_LEFT,
+            (true, true) => 13.0,
+        },
+        caption_buttons: !native,
+    }
+}
+
 pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
     let (ww, wh) = cx.size();
     let maximized = cx.maximized();
@@ -206,6 +237,9 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
     let full = s.full();
     let target = Colors::of(s.dark());
     let frosted = cx.frosted();
+    // Only the system's frame changes with full screen (its buttons are hidden there); the
+    // application has no full screen of its own anywhere else.
+    let full_screen = chrome::NATIVE_FRAME && cx.window().fullscreen().is_some();
     let anim = cx.anim();
     let c = theme::animated(anim, &target);
     let pal = c.pal;
@@ -235,31 +269,44 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
     let title = Rect::new(0.0, 0.0, ww, TITLE_H);
     p.fill(title, pal.title);
     g.hit(title, Hit::Title);
-    // The logo in small: the accent tile and the white book.
-    let tile = Rect::new(13.0, title.cy() - 9.0, 18.0, 18.0);
-    p.rbox(tile, 4.5, pal.accent);
-    p.icon(BOOK, 13.0, tile.cx(), tile.cy() + 0.5, pal.on_accent);
+    let row = title_row(chrome::NATIVE_FRAME, full_screen);
+    if row.logo {
+        // The logo in small: the accent tile and the white book.
+        let tile = Rect::new(13.0, title.cy() - 9.0, 18.0, 18.0);
+        p.rbox(tile, 4.5, pal.accent);
+        p.icon(BOOK, 13.0, tile.cx(), tile.cy() + 0.5, pal.on_accent);
+    }
     let name_w = p.text(
         Face::Semibold,
         13.0,
-        38.0,
+        row.name_x,
         title.cy(),
         "Sözlük",
         pal.text,
         80.0,
     );
     if full && let Some(cur) = &s.current {
+        let x = row.name_x + name_w + 8.0;
+        // With the system's frame the name starts further right: the word stops before the
+        // theme switch, which starts 202 px from the window's right edge there.
+        let room = if row.caption_buttons {
+            260.0
+        } else {
+            (ww - 210.0 - x).clamp(0.0, 260.0)
+        };
         p.text(
             Face::Ui,
             13.0,
-            38.0 + name_w + 8.0,
+            x,
             title.cy(),
             &format!("· {cur}"),
             pal.muted,
-            260.0,
+            room,
         );
     }
-    let buttons: Vec<WinButton> = if full {
+    let buttons: Vec<WinButton> = if !row.caption_buttons {
+        Vec::new()
+    } else if full {
         vec![WinButton::Close, WinButton::Max, WinButton::Min]
     } else {
         vec![WinButton::Close, WinButton::Min]
@@ -506,12 +553,13 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
             label("Ctrl+Enter")
         ),
         Tab::Pinned => tf!("{}–4 sekme değiştir", "{}–4 switch tabs", label("Ctrl+1")),
-        Tab::Database => tf!(
+        Tab::Database if HAS_BACKDROP => tf!(
             "{} tema · {} arka plan",
             "{} theme · {} backdrop",
             label("Ctrl+T"),
             label("Ctrl+B")
         ),
+        Tab::Database => tf!("{} tema", "{} theme", label("Ctrl+T")),
     };
     let hw = p.measure(Face::Ui, 12.0, &hint);
     if hw < ww * 0.45 {
@@ -542,7 +590,12 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
         menu.draw_in(p, &pal, win);
     }
     s.hits = g.hits;
-    cx.set_maximize_button(if full { Some(max) } else { None });
+    cx.set_maximize_button((full && !chrome::NATIVE_FRAME).then_some(max));
+    // Leaving full screen on macOS can bring no event after the window says it has left, so
+    // while a frame is drawn for full screen the window is asked again shortly.
+    if full_screen {
+        cx.timer_at(FULL_SCREEN_LOOK, now + FULL_SCREEN_EVERY);
+    }
     // The colours of this frame are what the chrome was drawn in: the backdrop takes out that
     // flat colour, so it follows the theme while it glides.
     cx.set_backdrop(s.prefs.backdrop, &pal);
@@ -1048,20 +1101,7 @@ fn draw_entry(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect, big: 
     // Meta: word types, meanings, letters.
     let mut meta: Vec<String> = Vec::new();
     if let Lookup::Found(es) = s.shown() {
-        let mut tags: Vec<String> = Vec::new();
-        for e in es {
-            for m in &e.meanings {
-                if let Some(t) = m.tags.first()
-                    && !tags.contains(t)
-                    && [
-                        "isim", "sıfat", "zarf", "fiil", "zamir", "edat", "bağlaç", "ünlem",
-                    ]
-                    .contains(&t.as_str())
-                {
-                    tags.push(t.clone());
-                }
-            }
-        }
+        let tags = word_types(es);
         if !tags.is_empty() {
             meta.push(tags.join(", "));
         }
@@ -1128,13 +1168,9 @@ fn draw_entry(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect, big: 
             Lookup::Found(es) => es
                 .first()
                 .and_then(|e| {
-                    e.meanings.first().map(|m| {
-                        format!(
-                            " ({}) \u{201c}{}\u{201d}",
-                            m.tags.first().cloned().unwrap_or_default(),
-                            m.text
-                        )
-                    })
+                    e.meanings
+                        .first()
+                        .map(|m| format!(" ({}) \u{201c}{}\u{201d}", e.first_tag(m), m.text))
                 })
                 .unwrap_or_default()
                 .replace(" () ", " "),
@@ -1215,7 +1251,7 @@ fn draw_entry(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect, big: 
                             12.0,
                             tx,
                             my + 8.0,
-                            &m.tags.join(", "),
+                            &e.tags(m).join(", "),
                             g.c.tag,
                             tw,
                         );
@@ -1869,15 +1905,8 @@ fn draw_check(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) -> f3
                     match s.store.lookup(&head) {
                         Lookup::Found(es) => es
                             .first()
-                            .and_then(|e| e.meanings.first())
-                            .map(|m| {
-                                format!(
-                                    "{} {}: {}",
-                                    head,
-                                    m.tags.first().cloned().unwrap_or_default(),
-                                    m.text
-                                )
-                            })
+                            .and_then(|e| e.meanings.first().map(|m| (e, m)))
+                            .map(|(e, m)| format!("{} {}: {}", head, e.first_tag(m), m.text))
                             .unwrap_or(head),
                         _ => tf!(
                             "{head}: anlamı henüz indirilmedi",
@@ -2091,8 +2120,9 @@ fn draw_database(
     let mut y = page.y + 12.0;
     let n = s.ix.len() as u64;
 
-    // Appearance.
-    let card = Rect::new(x, y, wid, 190.0);
+    // Appearance. Without a backdrop its row and its note go, and the language row moves up.
+    let (card_h, lang_up) = appearance_card(HAS_BACKDROP);
+    let card = Rect::new(x, y, wid, card_h);
     w::card(p, &g.c, card);
     p.text(
         Face::Semibold,
@@ -2135,43 +2165,24 @@ fn draw_database(
     for (i, r) in segs.into_iter().enumerate() {
         g.hit(r, Hit::Theme(i));
     }
-    p.text(
-        Face::Ui,
-        12.5,
-        card.x + 14.0,
-        card.y + 96.0,
-        tl("Arka plan", "Backdrop"),
-        pal.muted,
-        100.0,
-    );
-    let r = Rect::new(card.right() - 14.0 - seg_w, card.y + 82.0, seg_w, 30.0);
-    let hov = match &g.hover {
-        Some(Hit::Backdrop(i)) => Some(*i),
-        _ => None,
-    };
-    let segs = w::segmented_text(
-        p,
-        g.anim,
-        &g.c,
-        r,
-        &[tl("Kapalı", "Off"), "Mica", tl("Akrilik", "Acrylic")],
-        s.prefs.backdrop.index(),
-        hov,
-        "backdrop",
-    );
-    for (i, r) in segs.into_iter().enumerate() {
-        g.hit(r, Hit::Backdrop(i));
+    if HAS_BACKDROP {
+        draw_backdrop_row(s, g, p, card, seg_w);
     }
     p.text(
         Face::Ui,
         12.5,
         card.x + 14.0,
-        card.y + 136.0,
+        card.y + 136.0 - lang_up,
         "Dil · Language",
         pal.muted,
         110.0,
     );
-    let r = Rect::new(card.right() - 14.0 - seg_w, card.y + 122.0, seg_w, 30.0);
+    let r = Rect::new(
+        card.right() - 14.0 - seg_w,
+        card.y + 122.0 - lang_up,
+        seg_w,
+        30.0,
+    );
     let hov = match &g.hover {
         Some(Hit::Lang(i)) => Some(*i),
         _ => None,
@@ -2190,25 +2201,6 @@ fn draw_database(
     for (i, r) in segs.into_iter().enumerate() {
         g.hit(r, Hit::Lang(i));
     }
-    p.text(
-        Face::Ui,
-        11.5,
-        card.x + 14.0,
-        card.y + 172.0,
-        if cfg!(windows) {
-            tl(
-                "Windows 11: çubukların ve yan bölmelerin arkasında, pencere etkinken.",
-                "Windows 11: behind the bars and side panes, while the window is active.",
-            )
-        } else {
-            tl(
-                "Mica ve Akrilik yalnızca Windows 11'de var.",
-                "Mica and Acrylic are Windows 11 only.",
-            )
-        },
-        pal.muted,
-        card.w - 28.0,
-    );
     y += card.h + 12.0;
 
     y += draw_saved_names(s, g, p, x, y, wid, focused) + 12.0;
@@ -2591,6 +2583,61 @@ fn draw_database(
     y + 12.0 - page.y
 }
 
+/// The height of the appearance card and how far up its language row moves, with the backdrop
+/// row and its note (`backdrop`) or without them.
+fn appearance_card(backdrop: bool) -> (f32, f32) {
+    if backdrop {
+        (190.0, 0.0)
+    } else {
+        // Theme and language only, 40 px apart, with the same 12 px under the last row.
+        (124.0, 40.0)
+    }
+}
+
+/// The backdrop's row of the appearance card, and the note under the card's last row.
+fn draw_backdrop_row(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, card: Rect, seg_w: f32) {
+    let pal = g.c.pal;
+    p.text(
+        Face::Ui,
+        12.5,
+        card.x + 14.0,
+        card.y + 96.0,
+        tl("Arka plan", "Backdrop"),
+        pal.muted,
+        100.0,
+    );
+    let r = Rect::new(card.right() - 14.0 - seg_w, card.y + 82.0, seg_w, 30.0);
+    let hov = match &g.hover {
+        Some(Hit::Backdrop(i)) => Some(*i),
+        _ => None,
+    };
+    let segs = w::segmented_text(
+        p,
+        g.anim,
+        &g.c,
+        r,
+        &[tl("Kapalı", "Off"), "Mica", tl("Akrilik", "Acrylic")],
+        s.prefs.backdrop.index(),
+        hov,
+        "backdrop",
+    );
+    for (i, r) in segs.into_iter().enumerate() {
+        g.hit(r, Hit::Backdrop(i));
+    }
+    p.text(
+        Face::Ui,
+        11.5,
+        card.x + 14.0,
+        card.y + 172.0,
+        tl(
+            "Windows 11: çubukların ve yan bölmelerin arkasında, pencere etkinken.",
+            "Windows 11: behind the bars and side panes, while the window is active.",
+        ),
+        pal.muted,
+        card.w - 28.0,
+    );
+}
+
 fn draw_saved_names(
     s: &mut Sozluk,
     g: &mut Pg<'_>,
@@ -2747,6 +2794,33 @@ fn why_text(why: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_title_row_leaves_the_system_frame_its_buttons() {
+        // Our own frame (Windows, Linux): the logo, the name after it, our window buttons.
+        for full_screen in [false, true] {
+            let own = title_row(false, full_screen);
+            assert!(own.logo && own.caption_buttons);
+            assert_eq!(own.name_x, 38.0);
+        }
+        // The system's frame (macOS): neither, and the name starts after its three buttons.
+        let mac = title_row(true, false);
+        assert!(!mac.logo && !mac.caption_buttons);
+        assert_eq!(mac.name_x, chrome::TABS_LEFT);
+        // In full screen the system hides them, and the name moves back to the margin.
+        let full = title_row(true, true);
+        assert!(!full.logo && !full.caption_buttons);
+        assert_eq!(full.name_x, 13.0);
+    }
+
+    #[test]
+    fn the_appearance_card_closes_up_without_a_backdrop() {
+        assert_eq!(appearance_card(true), (190.0, 0.0));
+        // The language row takes the backdrop row's place, and the card ends 12 px under it.
+        let (h, up) = appearance_card(false);
+        assert_eq!(122.0 - up, 82.0);
+        assert_eq!(h, 122.0 - up + 30.0 + 12.0);
+    }
 
     #[test]
     fn the_menu_bar_glyph_is_a_black_book_with_room_around_it() {

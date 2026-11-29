@@ -1270,7 +1270,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "mdshared-app"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=f21c35e8199bad0316f8c391c81c9874a33f04a7#f21c35e8199bad0316f8c391c81c9874a33f04a7"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=c323535bf9441f8f3c615476cdbfc2f6cc6ec7c7#c323535bf9441f8f3c615476cdbfc2f6cc6ec7c7"
 dependencies = [
  "libc",
  "notify",
@@ -1280,19 +1280,21 @@ dependencies = [
 [[package]]
 name = "mdshared-text"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=f21c35e8199bad0316f8c391c81c9874a33f04a7#f21c35e8199bad0316f8c391c81c9874a33f04a7"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=c323535bf9441f8f3c615476cdbfc2f6cc6ec7c7#c323535bf9441f8f3c615476cdbfc2f6cc6ec7c7"
 dependencies = [
  "parley",
  "png",
  "skrifa",
  "swash",
+ "windows",
+ "windows-core",
  "zune-jpeg",
 ]
 
 [[package]]
 name = "mdshared-ui"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=f21c35e8199bad0316f8c391c81c9874a33f04a7#f21c35e8199bad0316f8c391c81c9874a33f04a7"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=c323535bf9441f8f3c615476cdbfc2f6cc6ec7c7#c323535bf9441f8f3c615476cdbfc2f6cc6ec7c7"
 dependencies = [
  "arboard",
  "mdshared-app",
@@ -1304,6 +1306,7 @@ dependencies = [
  "rfd",
  "rustix 1.1.6",
  "softbuffer",
+ "unicode-segmentation",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols-plasma",

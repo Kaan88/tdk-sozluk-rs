@@ -116,6 +116,10 @@ pub enum Msg {
     Dict(download::Event),
     /// The tray icon has something to say: take it with `Tray::events`.
     Tray,
+    /// The application was opened again while it runs (macOS: the Dock icon, Finder, `open -a`).
+    Reopen,
+    /// The window shown in the turn before is on screen: give it the keyboard (macOS).
+    Focus,
 }
 
 pub struct Toast {
@@ -357,7 +361,7 @@ impl Sozluk {
             dict_installed: None,
             tray: None,
             in_tray: false,
-            tray_unavailable: cfg!(not(any(windows, target_os = "linux"))),
+            tray_unavailable: cfg!(not(any(windows, target_os = "linux", target_os = "macos"))),
         };
         if let Some(w) = s.prefs.last.clone() {
             s.open_word(&w, false);
@@ -1202,10 +1206,25 @@ impl Sozluk {
         true
     }
 
+    /// The application was opened again while it runs: the window comes back from the tray or
+    /// the Dock, or only to the front. This takes the place of AppKit's own answer, so it is
+    /// needed with the tray switches off too.
+    fn reopen(&mut self, cx: &mut Cx<'_, Msg>) {
+        if !self.in_tray && cx.window().is_minimized().unwrap_or(false) {
+            cx.window().set_minimized(false);
+        }
+        self.show_from_tray(cx);
+    }
+
     fn show_from_tray(&mut self, cx: &mut Cx<'_, Msg>) {
         self.in_tray = false;
         cx.show_window();
         cx.window().focus_window();
+        // macOS: the host shows the window after this call, and winit focuses (and activates the
+        // application, which a click on the menu bar icon does not) only a window on screen.
+        if cfg!(target_os = "macos") {
+            cx.proxy().send(Msg::Focus);
+        }
         self.sync_tray(cx);
         self.tray_menu();
         cx.request_redraw_all();
@@ -1467,6 +1486,14 @@ fn set_icons(cx: &mut Cx<'_, Msg>) {
     let _ = BIG;
 }
 
+/// The window events after which a minimise by the system shows in `is_minimized`. macOS sends
+/// no resize for one: the window loses the keyboard and, once in the Dock, is reported occluded.
+fn may_follow_a_minimise(event: &winit::event::WindowEvent) -> bool {
+    use winit::event::WindowEvent as E;
+    matches!(event, E::Resized(_))
+        || (cfg!(target_os = "macos") && matches!(event, E::Occluded(true) | E::Focused(false)))
+}
+
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1493,6 +1520,12 @@ impl App for Sozluk {
 
     fn start(&mut self, cx: &mut Cx<'_, Msg>) {
         self.live_tx = Some(spawn_live(cx.proxy()));
+        // macOS: a window hidden to the tray comes back when the application is opened again.
+        // Elsewhere this does nothing.
+        let proxy = cx.proxy();
+        mdshared_ui::open_documents::on_reopen(move || {
+            proxy.send(Msg::Reopen);
+        });
         self.blink = platform::caret_blink_time();
         // The double-click distance is in device px: made for the window's real scale.
         self.field_pointers = std::array::from_fn(|_| Pointer::system(cx.scale()));
@@ -1552,6 +1585,8 @@ impl App for Sozluk {
             Msg::Live(w, r) => (w, r),
             Msg::Dict(e) => return self.dict_event(cx, e),
             Msg::Tray => return self.tray_events(cx),
+            Msg::Reopen => return self.reopen(cx),
+            Msg::Focus => return cx.window().focus_window(),
         };
         self.live_pending.remove(&w);
         match r {
@@ -1796,7 +1831,7 @@ impl App for Sozluk {
             && !self.tray_unavailable
             && !self.in_tray
             && minimized
-            && matches!(event, winit::event::WindowEvent::Resized(_))
+            && may_follow_a_minimise(event)
         {
             self.hide_to_tray(cx);
             return;
@@ -1851,6 +1886,19 @@ impl App for Sozluk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_macos_looks_for_a_minimise_beyond_a_resize() {
+        use winit::event::WindowEvent as E;
+        let size = winit::dpi::PhysicalSize::new(1, 1);
+        assert!(may_follow_a_minimise(&E::Resized(size)));
+        for event in [E::Occluded(true), E::Focused(false)] {
+            assert_eq!(may_follow_a_minimise(&event), cfg!(target_os = "macos"));
+        }
+        for event in [E::Occluded(false), E::Focused(true)] {
+            assert!(!may_follow_a_minimise(&event));
+        }
+    }
 
     #[test]
     fn a_press_beside_the_text_goes_to_its_nearest_end() {

@@ -1527,6 +1527,18 @@ impl App for Sozluk {
         if name == "clipboard" {
             self.poll_clipboard(cx);
         }
+        if name == crate::draw::FULL_SCREEN_LOOK {
+            // Still in full screen: look again later. Left: the title row is drawn again, for
+            // the system's buttons that came back over it.
+            if cx.window().fullscreen().is_some() {
+                cx.timer_at(
+                    crate::draw::FULL_SCREEN_LOOK,
+                    cx.now() + crate::draw::FULL_SCREEN_EVERY,
+                );
+            } else {
+                cx.request_redraw_all();
+            }
+        }
         if name == "demo-switch" {
             let next = if self.dark() { Mode::Light } else { Mode::Dark };
             self.set_mode(cx, next);

@@ -180,6 +180,37 @@ pub fn synonyms(s: &Sozluk, entries: &[Entry]) -> Vec<String> {
     out
 }
 
+/// The timer that looks, while the window is in full screen on macOS, whether it still is.
+pub const FULL_SCREEN_LOOK: &str = "full-screen";
+pub const FULL_SCREEN_EVERY: Duration = Duration::from_millis(250);
+
+/// What the left end and the right end of the title row hold.
+struct TitleRow {
+    /// The small logo before the name.
+    logo: bool,
+    /// Where the application's name starts.
+    name_x: f32,
+    /// The application's own close, maximize and minimise buttons (and with them the room they
+    /// take from the switches).
+    caption_buttons: bool,
+}
+
+/// The title row for a window with the system's frame (`native`, macOS:
+/// [`chrome::NATIVE_FRAME`]) or one the application draws whole. With the system's frame there
+/// is no logo and there are no window buttons of ours, and the name starts after the system's
+/// three buttons, except in full screen, where the system hides them.
+fn title_row(native: bool, full_screen: bool) -> TitleRow {
+    TitleRow {
+        logo: !native,
+        name_x: match (native, full_screen) {
+            (false, _) => 38.0,
+            (true, false) => chrome::TABS_LEFT,
+            (true, true) => 13.0,
+        },
+        caption_buttons: !native,
+    }
+}
+
 pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
     let (ww, wh) = cx.size();
     let maximized = cx.maximized();
@@ -188,6 +219,9 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
     let full = s.full();
     let target = Colors::of(s.dark());
     let frosted = cx.frosted();
+    // Only the system's frame changes with full screen (its buttons are hidden there); the
+    // application has no full screen of its own anywhere else.
+    let full_screen = chrome::NATIVE_FRAME && cx.window().fullscreen().is_some();
     let anim = cx.anim();
     let c = theme::animated(anim, &target);
     let pal = c.pal;
@@ -217,31 +251,44 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
     let title = Rect::new(0.0, 0.0, ww, TITLE_H);
     p.fill(title, pal.title);
     g.hit(title, Hit::Title);
-    // The logo in small: the accent tile and the white book.
-    let tile = Rect::new(13.0, title.cy() - 9.0, 18.0, 18.0);
-    p.rbox(tile, 4.5, pal.accent);
-    p.icon(BOOK, 13.0, tile.cx(), tile.cy() + 0.5, pal.on_accent);
+    let row = title_row(chrome::NATIVE_FRAME, full_screen);
+    if row.logo {
+        // The logo in small: the accent tile and the white book.
+        let tile = Rect::new(13.0, title.cy() - 9.0, 18.0, 18.0);
+        p.rbox(tile, 4.5, pal.accent);
+        p.icon(BOOK, 13.0, tile.cx(), tile.cy() + 0.5, pal.on_accent);
+    }
     let name_w = p.text(
         Face::Semibold,
         13.0,
-        38.0,
+        row.name_x,
         title.cy(),
         "Sözlük",
         pal.text,
         80.0,
     );
     if full && let Some(cur) = &s.current {
+        let x = row.name_x + name_w + 8.0;
+        // With the system's frame the name starts further right: the word stops before the
+        // theme switch, which starts 202 px from the window's right edge there.
+        let room = if row.caption_buttons {
+            260.0
+        } else {
+            (ww - 210.0 - x).clamp(0.0, 260.0)
+        };
         p.text(
             Face::Ui,
             13.0,
-            38.0 + name_w + 8.0,
+            x,
             title.cy(),
             &format!("· {cur}"),
             pal.muted,
-            260.0,
+            room,
         );
     }
-    let buttons: Vec<WinButton> = if full {
+    let buttons: Vec<WinButton> = if !row.caption_buttons {
+        Vec::new()
+    } else if full {
         vec![WinButton::Close, WinButton::Max, WinButton::Min]
     } else {
         vec![WinButton::Close, WinButton::Min]
@@ -524,7 +571,12 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
         menu.draw_in(p, &pal, win);
     }
     s.hits = g.hits;
-    cx.set_maximize_button(if full { Some(max) } else { None });
+    cx.set_maximize_button((full && !chrome::NATIVE_FRAME).then_some(max));
+    // Leaving full screen on macOS can bring no event after the window says it has left, so
+    // while a frame is drawn for full screen the window is asked again shortly.
+    if full_screen {
+        cx.timer_at(FULL_SCREEN_LOOK, now + FULL_SCREEN_EVERY);
+    }
     // The colours of this frame are what the chrome was drawn in: the backdrop takes out that
     // flat colour, so it follows the theme while it glides.
     cx.set_backdrop(s.prefs.backdrop, &pal);
@@ -2723,5 +2775,28 @@ fn why_text(why: &str) -> &'static str {
         "TDK spelling of the stem" => tl("kökün TDK yazımı", "TDK spelling of the stem"),
         "colloquial" => tl("konuşma dili", "colloquial"),
         _ => tl("TDK yazımı", "TDK spelling"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_title_row_leaves_the_system_frame_its_buttons() {
+        // Our own frame (Windows, Linux): the logo, the name after it, our window buttons.
+        for full_screen in [false, true] {
+            let own = title_row(false, full_screen);
+            assert!(own.logo && own.caption_buttons);
+            assert_eq!(own.name_x, 38.0);
+        }
+        // The system's frame (macOS): neither, and the name starts after its three buttons.
+        let mac = title_row(true, false);
+        assert!(!mac.logo && !mac.caption_buttons);
+        assert_eq!(mac.name_x, chrome::TABS_LEFT);
+        // In full screen the system hides them, and the name moves back to the margin.
+        let full = title_row(true, true);
+        assert!(!full.logo && !full.caption_buttons);
+        assert_eq!(full.name_x, 13.0);
     }
 }

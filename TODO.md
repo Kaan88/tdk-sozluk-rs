@@ -4,11 +4,22 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
 
 ## macOS
 
-- Sözlük has never been run on a real Mac: the title bar and window buttons, the ⌘ hints, the
-  clipboard watch, "show in Finder", the `.dmg` and the first-open path through Gatekeeper are
-  all untried.
+- Sözlük has never been run on a real Mac. The title row has only been seen in the pictures CI's
+  `macos-screens` job takes on a macOS 15 runner (run by hand): beside the system's buttons, in
+  full screen and after leaving it, and at 380 px. Untried by hand: dragging and double-clicking
+  the title row, the system's buttons, clicking the switches at the top, the ⌘ keys, the
+  clipboard watch, "show in Finder", the `.dmg` and the first-open path through Gatekeeper.
+- The system's three buttons are not centred in the title row: AppKit places them for its own
+  28 pt title bar, about 6 pt above the middle of the 40 px row. The toolkit's host leaves them
+  there; moving them takes native calls, which belong in the toolkit.
 - The toolkit's tray answers `Unsupported` on macOS, so the tray switches are greyed out there
   (toolkit roadmap W10).
+
+## Alt şerit / Status strip
+
+- At the narrowest width (380 px) the status text and the key hint can run into each other (seen
+  on the Ara tab in the macOS runner's picture; the widths allowed for the two add up to more
+  than the strip on every system).
 
 ## Linux
 

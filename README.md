@@ -150,10 +150,15 @@ yeni sürüm olarak sayılır.
 
 ### Sistem tepsisi
 
-Windows ve Linux'ta Ayarlar'da iki anahtar vardır: **"Kapatınca tepsiye gönder"** ve
-**"Küçültünce tepsiye gönder"**. Simgeye tıklamak pencereyi geri getirir ya da gizler; simgenin
-menüsünde Göster/Gizle ve Çık vardır. Tepsi kurulamazsa (ya da sistem desteklemiyorsa) anahtarlar
-soluk görünür ve kapat/küçült her zamanki gibi çalışır.
+Windows, Linux ve macOS'ta Ayarlar'da iki anahtar vardır: **"Kapatınca tepsiye gönder"** ve
+**"Küçültünce tepsiye gönder"**; ikisi de başta kapalıdır. Simgeye tıklamak pencereyi geri getirir
+ya da gizler; simgenin menüsünde Göster/Gizle ve Çık vardır. Tepsi kurulamazsa (ya da sistem
+desteklemiyorsa) anahtarlar soluk görünür ve kapat/küçült her zamanki gibi çalışır.
+
+macOS'ta simge menü çubuğundadır: tıklamak pencereyi geri getirir ya da gizler, menü sağ tıkla
+(iki parmakla ya da Control tuşuyla tıklayarak) açılır. Pencere tepsideyken Dock simgesi durur;
+ona tıklamak ya da uygulamayı Finder'dan yeniden açmak pencereyi geri getirir. ⌘Q ve uygulama
+menüsündeki Quit, anahtarlar açık olsa da uygulamadan çıkar.
 
 ### Tema ve arka plan
 

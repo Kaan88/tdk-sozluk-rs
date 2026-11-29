@@ -75,7 +75,9 @@ fn main() {
         .min_size(380.0, 520.0)
         .app_id("sozluk")
         .dark(app.dark());
-    if let Err(e) = host::run(config, app) {
+    let ran = host::run(config, app);
+    eprintln!("PROBE run returned {ran:?}");
+    if let Err(e) = ran {
         eprintln!("sozluk: {e}");
         std::process::exit(1);
     }

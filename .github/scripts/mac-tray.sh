@@ -114,7 +114,7 @@ elsewhere() {
     sleep 1
 }
 start() {
-    open --stdout "$out/stdout.txt" --stderr "$out/stderr.txt" "$app" --args --demo --tab settings || exit 1
+    open --stdout "$out/stdout.txt" --stderr "$out/stderr.txt" "$app" --args --demo --tab settings ${variant:-} || exit 1
     sleep 8
     pid=$(app_pids | head -n1)
     echo "started: process $pid, windows $(windows)"
@@ -129,6 +129,8 @@ gone() { # name: whether the process ended
     sleep 3
     if kill -0 "$pid" 2> /dev/null; then
         check "$1" "ended" "running"
+        sample "$pid" 2 2> /dev/null | head -120
+        echo "--- stderr"; grep -v "PROBE draw" "$out/stderr.txt" | tail -20; echo "draws $(grep -c "PROBE draw" "$out/stderr.txt")"
         kill "$pid"
         sleep 2
     else
@@ -243,6 +245,14 @@ close_switch
 title_button AXCloseButton
 menu_quit 16-menu-window-in-tray
 gone "the tray menu's Quit with the window in the tray"
+
+echo "=== deferred quit"
+variant=--probe-q
+start
+close_switch
+menu_quit 17-menu-deferred
+gone "deferred Quit with the window shown"
+variant=""
 
 # The close button with the switches off quits, as before.
 start

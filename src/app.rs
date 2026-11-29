@@ -1182,6 +1182,7 @@ impl Sozluk {
     }
 
     fn quit(&mut self, cx: &mut Cx<'_, Msg>) {
+        eprintln!("PROBE quit hidden={}", cx.hidden());
         self.prefs.save();
         cx.exit();
     }
@@ -1342,7 +1343,13 @@ impl Sozluk {
                         self.hide_to_tray(cx);
                     }
                 }
-                tray::Event::Chosen(TRAY_QUIT) => return self.quit(cx),
+                tray::Event::Chosen(TRAY_QUIT) => {
+                    if std::env::args().any(|a| a == "--probe-q") {
+                        cx.timer_at("probe-q", cx.now() + Duration::from_millis(300));
+                        return;
+                    }
+                    return self.quit(cx);
+                }
                 _ => {}
             }
         }
@@ -1608,6 +1615,9 @@ impl App for Sozluk {
         }
         if name == FOCUS {
             cx.window().focus_window();
+        }
+        if name == "probe-q" {
+            self.quit(cx);
         }
         if name == "clipboard" {
             self.poll_clipboard(cx);
@@ -1922,6 +1932,7 @@ impl App for Sozluk {
     }
 
     fn draw(&mut self, cx: &mut Cx<'_, Msg>, p: &mut mdshared_ui::gfx::Painter, _damage: Rect) {
+        eprintln!("PROBE draw");
         crate::draw::frame(self, cx, p);
     }
 }

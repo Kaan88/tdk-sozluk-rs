@@ -6,9 +6,11 @@ use crate::lang::{en, tl};
 use crate::tf;
 use std::time::{Duration, Instant};
 
+use mdshared_text::bitmap::Bitmap;
+use mdshared_text::image::Image;
 use mdshared_ui::anim::{Animator, fluent};
 use mdshared_ui::chrome::{self, WinButton};
-use mdshared_ui::gfx::{Face, Painter, Rect, mix};
+use mdshared_ui::gfx::{Face, Gfx, Painter, Rect, mix};
 use mdshared_ui::glyph;
 use mdshared_ui::host::Cx;
 use mdshared_ui::keys::label;
@@ -30,6 +32,22 @@ const STATUS_H: f32 = 28.0;
 const BOOK: &str = "M2.5 3h4a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 0-1.5-1.5h-4zM13.5 3h-4A1.5 1.5 0 0 0 8 4.5v9a1.5 1.5 0 0 1 1.5-1.5h4z";
 const LEFT: &str = "M10.2 3.5L5.7 8l4.5 4.5";
 const STAR: &str = "M8 1.8l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6z";
+
+/// The menu bar's glyph on macOS: the logo's book, black on transparency with its shape in the
+/// alpha, `side` px square (18 for a screen of one pixel a point, 36 for one of two). The
+/// system reads the alpha only and draws the shape in the menu bar's colour.
+pub fn tray_glyph(gfx: &mut Gfx, side: u32) -> Option<Image> {
+    // White on black, so that each pixel's brightness is its coverage.
+    let mut bmp = Bitmap::new(side, side);
+    let s = side as f32;
+    // The book is 11 of the icon grid's 16 units wide, and sits a quarter unit below its middle.
+    let size = s * 20.0 / 18.0;
+    let cy = s / 2.0 - size / 64.0;
+    Painter::new(&mut bmp, gfx, 1.0).icon(BOOK, size, s / 2.0, cy, [255; 3]);
+    let (pixels, _) = bmp.pixels.as_chunks::<4>();
+    let rgba = pixels.iter().flat_map(|p| [0, 0, 0, p[1]]).collect();
+    Image::new(side, side, rgba)
+}
 
 /// Intersection of two rectangles (empty when apart).
 fn meet(a: Rect, b: Rect) -> Rect {
@@ -2723,5 +2741,37 @@ fn why_text(why: &str) -> &'static str {
         "TDK spelling of the stem" => tl("kökün TDK yazımı", "TDK spelling of the stem"),
         "colloquial" => tl("konuşma dili", "colloquial"),
         _ => tl("TDK yazımı", "TDK spelling"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_menu_bar_glyph_is_a_black_book_with_room_around_it() {
+        let mut gfx = Gfx::new();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/tray-glyph");
+        std::fs::create_dir_all(&dir).unwrap();
+        for side in [18, 36] {
+            let glyph = tray_glyph(&mut gfx, side).unwrap();
+            let png = mdshared_text::image::encode_png(&glyph);
+            std::fs::write(dir.join(format!("{side}.png")), png).unwrap();
+            let alpha = |x: u32, y: u32| glyph.rgba[((y * side + x) * 4 + 3) as usize];
+            let (pixels, _) = glyph.rgba.as_chunks::<4>();
+            assert!(pixels.iter().all(|p| p[..3] == [0, 0, 0]));
+            assert!(pixels.iter().any(|p| p[3] > 200));
+            // Nothing on the outermost pixels, and the two pages mirror each other.
+            for i in 0..side {
+                for (x, y) in [(i, 0), (i, side - 1), (0, i), (side - 1, i)] {
+                    assert_eq!(alpha(x, y), 0, "{side}: {x} {y}");
+                }
+            }
+            for y in 0..side {
+                for x in 0..side / 2 {
+                    assert!(alpha(x, y).abs_diff(alpha(side - 1 - x, y)) <= 8);
+                }
+            }
+        }
     }
 }

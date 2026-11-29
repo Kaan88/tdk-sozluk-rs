@@ -1260,6 +1260,15 @@ impl Sozluk {
             match made {
                 Ok(mut t) => {
                     let _ = t.set_tooltip("Sözlük");
+                    // macOS: the menu bar takes a one-colour glyph, not the red application
+                    // icon. If it is refused, the icon of `Tray::new` stays.
+                    if cfg!(target_os = "macos") {
+                        let sizes: Vec<_> = [18, 36]
+                            .into_iter()
+                            .filter_map(|side| crate::draw::tray_glyph(&mut self.gfx, side))
+                            .collect();
+                        let _ = t.set_template_icon(&sizes);
+                    }
                     self.tray = Some(t);
                     self.tray_menu();
                 }

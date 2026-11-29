@@ -2603,7 +2603,7 @@ fn draw_update(
         13.5,
         card.x + 14.0,
         card.y + 20.0,
-        tl("Sözlük güncellemesi", "Sözlük updates"),
+        tl("Uygulama güncellemesi", "App update"),
         pal.text,
         wid,
     );

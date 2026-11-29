@@ -42,7 +42,7 @@ Gizlilik ve Güvenlik** bölümünde aşağı inip Sözlük için **Yine de Aç*
 Terminalden de olur: `xattr -dr com.apple.quarantine /Applications/Sözlük.app`.
 
 **Güncelleme.** macOS'ta Sözlük kendini günceller. Her açılışta GitHub'daki son sürüme bakar;
-**Ayarlar → Sözlük güncellemesi** bölümünde bu **"Açılışta yeni sürümü denetle"** anahtarıyla
+**Ayarlar → Uygulama güncellemesi** bölümünde bu **"Açılışta yeni sürümü denetle"** anahtarıyla
 kapatılır, **"Güncellemeleri denetle"** düğmesi de elle bakar. Yeni sürüm varsa **Güncelle** onu
 indirir; boyutunu, SHA-256 sağlamasını, imzasının bütünlüğünü ve uygulama kimliğini denetler,
 eskisinin yerine koyar ve Sözlük'ü yeniden başlatır. Bir şey ters giderse eski sürüm olduğu gibi

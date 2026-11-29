@@ -46,6 +46,27 @@ pub fn en() -> bool {
     EN.load(Ordering::Relaxed)
 }
 
+/// The language [`hold`] has set, for as long as this lives.
+#[cfg(test)]
+pub(crate) struct Held(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+#[cfg(test)]
+impl Drop for Held {
+    fn drop(&mut self) {
+        set(Lang::Tr);
+    }
+}
+
+/// Sets the language for a test that reads the interface's words. The language is process-wide
+/// and tests run side by side, so every such test holds this until it ends; Turkish is left.
+#[cfg(test)]
+pub(crate) fn hold(l: Lang) -> Held {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let held = Held(LOCK.lock().unwrap_or_else(|e| e.into_inner()));
+    set(l);
+    held
+}
+
 /// The string of the interface language.
 pub fn tl(tr: &'static str, en_text: &'static str) -> &'static str {
     if en() { en_text } else { tr }

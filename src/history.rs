@@ -873,23 +873,9 @@ mod tests {
     use super::*;
     use crate::dict::Meaning;
     use crate::lang::{self, Lang};
-    use std::sync::{Mutex, MutexGuard};
 
-    /// The interface language is global: a test that names one holds this, and leaves Turkish.
-    static LANG: Mutex<()> = Mutex::new(());
-
-    struct InLang(#[allow(dead_code)] MutexGuard<'static, ()>);
-
-    impl Drop for InLang {
-        fn drop(&mut self) {
-            lang::set(Lang::Tr);
-        }
-    }
-
-    fn english() -> InLang {
-        let g = InLang(LANG.lock().unwrap_or_else(|e| e.into_inner()));
-        lang::set(Lang::En);
-        g
+    fn english() -> lang::Held {
+        lang::hold(Lang::En)
     }
 
     fn db(versions: &[(&str, &str, &str, &str, &[&str])], spellings: &[[&str; 4]]) -> History {

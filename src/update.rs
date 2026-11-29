@@ -255,6 +255,7 @@ fn blocker_text(blocker: Blocker) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lang::{self, Lang};
 
     fn offer() -> Offer {
         let mut manifest = String::from("manifest: 1\nversion: 99.0.0\n");
@@ -289,6 +290,8 @@ mod tests {
 
     #[test]
     fn a_failed_automatic_look_says_nothing_and_a_manual_one_answers() {
+        // Two readings of the status are compared, so the language must not change between them.
+        let _lang = lang::hold(Lang::Tr);
         let mut u = installed();
         let quiet = u.status();
         assert_eq!(u.checked(false, Err("offline".into())), None);
@@ -342,6 +345,7 @@ mod tests {
 
     #[test]
     fn a_copy_that_cannot_be_updated_says_where_to_move_it() {
+        let _lang = lang::hold(Lang::Tr);
         for b in [Blocker::Translocated, Blocker::ReadOnlyVolume] {
             let mut u = Updater::new(Place::Blocked(b));
             assert!(u.status().0.contains("Uygulamalar klasörüne taşıyın"));

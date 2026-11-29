@@ -66,3 +66,23 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --release --locked --all-targets -- -D warnings
       - run: cargo test --release --locked --no-fail-fast
+
+  # Run by hand only: the tray on macOS, walked by .github/scripts/mac-tray.sh on the runner's
+  # screen. Pictures in the artifact mac-tray.
+  macos-tray:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: bash .github/scripts/mac-tray.sh
+        timeout-minutes: 30
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mac-tray
+          path: target/mac-tray

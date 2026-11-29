@@ -7,11 +7,6 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
 - Sözlük has never been run on a real Mac: the title bar and window buttons, the ⌘ hints, the
   clipboard watch, "show in Finder", the `.dmg` and the first-open path through Gatekeeper are
   all untried.
-- **Bug:** "Çık" chosen from the menu bar icon's menu closes the window and takes the icon away,
-  but the process does not end (seen on CI, `macos-tray`, with the window shown and in the tray;
-  ⌘Q ends it). The toolkit opens the menu on the right button's press, inside AppKit's mouse
-  tracking, which then waits for a release the menu took. The fix belongs in the toolkit
-  (`tray/mac.rs`: act on `RightMouseUp`); it has not been committed there or run.
 - The tray has only run on CI's macOS 15 runner, walked by `.github/scripts/mac-tray.sh`
   (dispatch the `ci` workflow to run it): posted clicks and `open`, one screen of one pixel a
   point. Not tried on a real Mac: a Dock or Finder click to reopen, a Control-click or

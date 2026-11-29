@@ -1224,6 +1224,9 @@ impl Sozluk {
 
     fn show_from_tray(&mut self, cx: &mut Cx<'_, Msg>) {
         self.in_tray = false;
+        // macOS: a minimise still on its way to the tray is given up.
+        cx.cancel_timer(MINIMISED);
+        cx.cancel_timer(LEAVE_DOCK);
         cx.show_window();
         cx.window().focus_window();
         // macOS: the host shows the window after this call, and winit focuses (and activates the

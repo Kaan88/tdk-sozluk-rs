@@ -22,7 +22,8 @@ use mdshared_ui::host::{self, Config};
 
 /// The launch options are in [`launch::Launch`]. Only one Sözlük runs: a second launch hands its
 /// command line to the first and ends ([`instance`]). On macOS, `--install-update` installs a newer
-/// version without a window.
+/// version without a window, and `--update-manifest-env` lets the window's own update check read the
+/// manifest named in the environment, as a debug build always does.
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Before anything else: no window, no settings, no download of the dictionary, and no hand-over
@@ -32,6 +33,11 @@ fn main() {
             &update::APP,
             &update::fetch,
         ));
+    }
+    // A release build ignores a manifest variable that was only left in the environment; whoever
+    // tries a release in the window asks for it here. A second launch does not hand this over.
+    if args.iter().any(|a| a == "--update-manifest-env") {
+        mdshared_app::updater::allow_manifest_env();
     }
     let launch = launch::Launch::parse(&args);
     if launch.demo {

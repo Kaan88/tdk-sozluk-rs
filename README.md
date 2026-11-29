@@ -347,9 +347,11 @@ açılıştan 1,5 sn sonra değiştirir. Aynı seçenekler `--demo` olmadan da g
 [açık pencereye uygulanır](#tek-pencere), açık bir demo penceresi varsa yeni `--demo` açılışı da
 ona devredilir.
 
-macOS'ta `--install-update` pencere açmadan yeni sürümü kurar; `SOZLUK_UPDATE_MANIFEST` başka bir
-bildirim dosyasının (yalnızca `https`) adresini verir. `tests/mac-update.sh` güncellemeyi uçtan
-uca dener; yalnızca GitHub'ın macOS koşucusunda çalışır (`ci` iş akışını elle başlatınca).
+macOS'ta `--install-update` pencere açmadan yeni sürümü kurar. `SOZLUK_UPDATE_MANIFEST` başka bir
+bildirim dosyasının (yalnızca `https`) adresini verir; sürüm derlemesi onu yalnızca
+`--install-update` ile ya da pencere için `--update-manifest-env` verilince okur (hata ayıklama
+derlemesi her zaman okur). `tests/mac-update.sh` güncellemeyi uçtan uca dener; yalnızca GitHub'ın
+macOS koşucusunda çalışır (`ci` iş akışını elle başlatınca).
 
 ## Açık işler
 

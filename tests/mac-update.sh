@@ -11,7 +11,8 @@
 #   * `--install-update`: the swap, the new version's Info.plist and signature, no quarantine
 #     mark, and the restart through LaunchServices, which then removes the old copy;
 #   * the window: the look at launch (and none with the setting off), with screenshots of the
-#     Settings card.
+#     Settings card. A release build reads the manifest variable in its window only with
+#     `--update-manifest-env`, and that the variable alone changes nothing is checked too.
 #
 #   tests/mac-update.sh <out-dir>
 # Each run leaves its logs, pictures and test bundles in a fresh run.* child of out-dir.
@@ -262,9 +263,12 @@ for w in list where (w[kCGWindowOwnerPID as String] as? Int32) == pid && (w[kCGW
     break
 }' "$1"
 }
-# Opens the window on the Settings tab with the manifest $1 and takes its picture as $2.
+# Opens the window on the Settings tab with the manifest $1 and takes its picture as $2. $trial is
+# the flag that lets the window read the manifest from the variable; empty, it is not given.
+trial=--update-manifest-env
 open_settings() {
-    SOZLUK_UPDATE_MANIFEST="$base/$1" "$exe" --tab settings --scroll 380 > "$out/$2.log" 2>&1 &
+    # shellcheck disable=SC2086
+    SOZLUK_UPDATE_MANIFEST="$base/$1" "$exe" $trial --tab settings --scroll 380 > "$out/$2.log" 2>&1 &
     running=$!
     sleep 8
     kill -0 "$running" 2>/dev/null || { cat "$out/$2.log"; fail "$2: the window did not stay up"; }
@@ -289,6 +293,14 @@ close_window
 pass "no look at launch with the setting off"
 
 settings update_check=1 $window
+before="$(asked window.txt)"
+trial=""
+open_settings window.txt variable-alone
+close_window
+trial=--update-manifest-env
+[ "$(asked window.txt)" = "$before" ] || fail "the variable alone chose the window's manifest"
+pass "the variable alone does not point the window at another manifest"
+
 open_settings window.txt available
 close_window
 [ "$(asked window.txt)" -ge 1 ] || fail "the window did not look at launch"

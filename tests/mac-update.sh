@@ -3,9 +3,8 @@
 # is packaged as the release is (tools/package-dmg.sh), a copy of it is installed in a folder this
 # user can write, and a server on this machine (HTTPS, because the updater fetches nothing else)
 # offers it version 99.0.0: the same binaries packaged under that number, so the bundle's version
-# says which one is in place. The server's throwaway certificate is added to /etc/ssl/cert.pem for
-# the run: that file is what the system's curl and libcurl (the updater's transport) verify
-# against; trusting it in the System keychain did not make them accept it on the macos-15 runner.
+# says which one is in place. The server's certificate is signed by a throwaway authority that the
+# system is told to trust for the run.
 #
 #   * refused, with the installed copy left as it was and still starting: a wrong SHA-256, a
 #     wrong size, and a folder that cannot be written;
@@ -43,6 +42,7 @@ pass() { echo "PASS $*"; }
 server=""
 ca=/etc/ssl/cert.pem
 ca_saved=""
+cert_hash=""
 running=""
 cleanup() {
     [ -z "$running" ] || kill "$running" 2>/dev/null || true
@@ -50,10 +50,74 @@ cleanup() {
     [ -z "$server" ] || kill "$server" 2>/dev/null || true
     chmod 755 "$apps" 2>/dev/null || true
     if [ -n "$ca_saved" ]; then
-        sudo cp "$ca_saved" "$ca" || echo "could not remove the temporary test certificate" >&2
+        sudo cp "$ca_saved" "$ca" || echo "could not remove the temporary test authority" >&2
+    fi
+    if [ -n "$cert_hash" ]; then
+        sudo security delete-certificate -Z "$cert_hash" /Library/Keychains/System.keychain ||
+            echo "could not remove the temporary test authority from the keychain" >&2
     fi
 }
 trap cleanup EXIT
+
+# ---- the server ------------------------------------------------------------------------------
+# First, so that a certificate the system will not take fails before the long build.
+
+openssl="$(command -v openssl)"
+if [ "$openssl" = /usr/bin/openssl ]; then
+    for p in /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl; do
+        [ -x "$p" ] && openssl="$p" && break
+    done
+fi
+tls="$out/tls"
+mkdir -p "$tls"
+# An authority of its own and a server certificate it signs: a certificate that signs itself
+# was refused by the runner's curl ("self signed certificate").
+printf '%s\n' '[req]' 'distinguished_name=dn' 'prompt=no' 'x509_extensions=v3' \
+    '[dn]' 'CN=Sozluk update test authority' \
+    '[v3]' 'basicConstraints=critical,CA:true' 'keyUsage=critical,keyCertSign,cRLSign' \
+    'subjectKeyIdentifier=hash' > "$tls/ca.cnf"
+printf '%s\n' 'basicConstraints=critical,CA:false' 'keyUsage=critical,digitalSignature,keyEncipherment' \
+    'extendedKeyUsage=serverAuth' 'subjectAltName=DNS:localhost,IP:127.0.0.1' > "$tls/leaf.ext"
+"$openssl" req -x509 -newkey rsa:2048 -nodes -sha256 -days 2 -config "$tls/ca.cnf" \
+    -keyout "$tls/ca.key" -out "$tls/ca.pem"
+"$openssl" req -new -newkey rsa:2048 -nodes -subj /CN=localhost -keyout "$tls/leaf.key" -out "$tls/leaf.csr"
+"$openssl" x509 -req -sha256 -days 2 -in "$tls/leaf.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca.key" \
+    -set_serial 2 -extfile "$tls/leaf.ext" -out "$tls/leaf.pem"
+cat > "$out/serve.py" <<'PY'
+import functools, http.server, ssl, sys
+root, cert, key, port = sys.argv[1:5]
+handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=root)
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", int(port)), handler)
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain(cert, key)
+srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+srv.serve_forever()
+PY
+python3 -I "$out/serve.py" "$out/srv" "$tls/leaf.pem" "$tls/leaf.key" "$port" > "$out/server.log" 2>&1 &
+server=$!
+echo probe > "$out/srv/probe"
+# /usr/bin/curl by name: it is built from the same libcurl the application loads.
+trusted() { /usr/bin/curl -sSf "$base/probe" > /dev/null; }
+for _ in $(seq 1 40); do /usr/bin/curl -sk -o /dev/null "$base/probe" && break; sleep 0.25; done
+/usr/bin/curl -sSf --cacert "$tls/ca.pem" "$base/probe" > /dev/null || fail "the test certificate does not verify"
+# The file the system's curl names as its authorities; then the System keychain, if need be.
+cp "$ca" "$out/system-ca.pem"
+ca_saved="$out/system-ca.pem"
+{ echo; cat "$tls/ca.pem"; } | sudo tee -a "$ca" > /dev/null
+if trusted; then
+    echo "the test authority is trusted through $ca"
+else
+    fingerprint="$("$openssl" x509 -in "$tls/ca.pem" -noout -fingerprint -sha1)"
+    cert_hash="${fingerprint##*=}"
+    cert_hash="${cert_hash//:/}"
+    sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$tls/ca.pem"
+    if ! trusted; then
+        /usr/bin/curl --version
+        /usr/bin/curl -v "$base/probe" || true
+        fail "the system does not trust the test server"
+    fi
+    echo "the test authority is trusted through the System keychain"
+fi
 
 # ---- the packages ----------------------------------------------------------------------------
 
@@ -81,46 +145,12 @@ ditto -x -k "$zip" "$out/marked"
 xattr -r "$out/marked" | grep -q com.apple.quarantine || fail "the test zip carries no quarantine mark"
 UPDATE_BASE_URL="$base" tools/write-macos-manifest.sh "$newer" "$zip" "$out/srv"
 good="$out/srv/sozluk-update-macos.txt"
+/usr/bin/curl -sSf "$base/sozluk-update-macos.txt" | cmp - "$good" || fail "the server does not serve the manifest"
 size="$(wc -c < "$zip" | tr -d '[:space:]')"
 sed "s/\.sha256: .*/.sha256: $(printf '0%.0s' {1..64})/" "$good" > "$out/srv/bad-sha.txt"
 sed "s/\.size: .*/.size: $((size + 1))/" "$good" > "$out/srv/bad-size.txt"
 cp "$good" "$out/srv/window.txt"
 cp "$good" "$out/srv/switched-off.txt"
-
-# ---- the server ------------------------------------------------------------------------------
-
-openssl="$(command -v openssl)"
-if [ "$openssl" = /usr/bin/openssl ]; then
-    for p in /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl; do
-        [ -x "$p" ] && openssl="$p" && break
-    done
-fi
-"$openssl" req -x509 -newkey rsa:2048 -nodes -days 2 -keyout "$out/key.pem" -out "$out/cert.pem" \
-    -subj /CN=localhost -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" \
-    -addext "extendedKeyUsage=serverAuth" -addext "basicConstraints=critical,CA:true" 2>/dev/null
-cp "$ca" "$out/system-ca.pem"
-ca_saved="$out/system-ca.pem"
-sudo tee -a "$ca" < "$out/cert.pem" > /dev/null
-cat > "$out/serve.py" <<'PY'
-import functools, http.server, ssl, sys
-root, cert, key, port = sys.argv[1:5]
-handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=root)
-srv = http.server.ThreadingHTTPServer(("127.0.0.1", int(port)), handler)
-ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-ctx.load_cert_chain(cert, key)
-srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
-srv.serve_forever()
-PY
-python3 -I "$out/serve.py" "$out/srv" "$out/cert.pem" "$out/key.pem" "$port" > "$out/server.log" 2>&1 &
-server=$!
-for _ in $(seq 1 40); do /usr/bin/curl -s -o /dev/null "$base/sozluk-update-macos.txt" && break; sleep 0.25; done
-# /usr/bin/curl by name: it is built from the same libcurl the application loads.
-if ! /usr/bin/curl -sSf "$base/sozluk-update-macos.txt" > /dev/null; then
-    /usr/bin/curl --version
-    /usr/bin/curl -v "$base/sozluk-update-macos.txt" || true
-    cat "$out/server.log"
-    fail "the system does not trust the test server"
-fi
 
 # ---- the installed copy ----------------------------------------------------------------------
 

@@ -269,6 +269,12 @@ pub struct Store {
     pub cache_path: Option<PathBuf>,
 }
 
+/// SQLite frees what it can of one connection's page cache. A failure leaves the cache as it
+/// was, which costs only the memory.
+pub(crate) fn shrink(c: &Connection) {
+    let _ = c.execute_batch("PRAGMA shrink_memory");
+}
+
 pub(crate) fn inflate(blob: &[u8]) -> Option<String> {
     let mut out = String::new();
     flate2::read::ZlibDecoder::new(blob)
@@ -331,6 +337,14 @@ impl Store {
             crawl_path: None,
             cache: None,
             cache_path: None,
+        }
+    }
+
+    /// Gives back the page caches of both databases, for a window that is out of sight. The
+    /// next lookup reads its pages again.
+    pub fn release_memory(&self) {
+        for c in [&self.crawl, &self.cache].into_iter().flatten() {
+            shrink(c);
         }
     }
 
@@ -493,6 +507,21 @@ mod tests {
         assert!(ix.search("kağıt", 3).contains(&"kâğıt"));
         assert_eq!(ix.search("kagit", 3)[0], "kâğıt");
         assert!(ix.is_stem("görün"));
+    }
+
+    #[test]
+    fn a_store_that_gave_its_memory_back_still_looks_words_up() {
+        let dir = std::env::temp_dir().join(format!("sozluk-shrink-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(Some(&dir));
+        store.remember("anka", Some(r#"[{"madde":"anka"}]"#));
+        store.release_memory();
+        assert!(matches!(store.lookup("anka"), Lookup::Found(_)));
+        assert_eq!(store.cache_count(), 1);
+        // A store with nothing open has nothing to give back.
+        Store::closed().release_memory();
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

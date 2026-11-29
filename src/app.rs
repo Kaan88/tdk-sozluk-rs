@@ -1199,7 +1199,21 @@ impl Sozluk {
         }
         self.prefs.save();
         self.tray_menu();
+        self.release_memory();
         true
+    }
+
+    /// The window went out of sight (minimised, or into the tray): the databases give their
+    /// page caches back. The host does the same with what it draws with
+    /// (`Config::release_when_hidden`).
+    fn release_memory(&self) {
+        self.store.release_memory();
+        if let Some(h) = &self.history {
+            h.release_memory();
+        }
+        if let Some(r) = &self.replaced {
+            r.release_memory();
+        }
     }
 
     fn show_from_tray(&mut self, cx: &mut Cx<'_, Msg>) {
@@ -1800,6 +1814,10 @@ impl App for Sozluk {
         {
             self.hide_to_tray(cx);
             return;
+        }
+        // Minimised to the taskbar. (Windows says so with a `Resized`.)
+        if minimized && matches!(event, winit::event::WindowEvent::Resized(_)) {
+            self.release_memory();
         }
         let w = cx.window();
         match event {

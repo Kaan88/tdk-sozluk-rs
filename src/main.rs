@@ -74,6 +74,8 @@ fn main() {
         .size(w, h)
         .min_size(380.0, 520.0)
         .app_id("sozluk")
+        // Minimised or in the tray, the window gives its drawing buffers and caches back.
+        .release_when_hidden(true)
         .dark(app.dark());
     if let Err(e) = host::run(config, app) {
         eprintln!("sozluk: {e}");

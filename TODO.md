@@ -44,6 +44,17 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
 - Showing the window again when the shell drops the icon (`Tray::is_shown`) has only been
   compiled: it needs an Explorer restart that refuses the icon.
 
+## Bellek / Memory
+
+- The headword index takes about 33 MB of private bytes in every state and about 0.1 s to build
+  (measured 2026-11-29, Windows 11, release build). Making it smaller would help every state;
+  nobody has tried.
+- Releasing memory while minimised or in the tray has only been measured on Windows at 100%
+  scale. On Linux less goes (the toolkit's `Config::release_when_hidden` says what), macOS has
+  only been compiled.
+- The toolkit's label cache keeps one layout per colour (its roadmap GC1): about half of its
+  entries after some use were the same label in another colour.
+
 ## Geçmiş / History
 
 - Notes that rest on Wayback Machine pages are unverified until the full archive build (running

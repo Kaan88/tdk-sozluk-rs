@@ -538,6 +538,11 @@ impl History {
         History::check(conn)
     }
 
+    /// Gives back the database's page cache ([`crate::dict::shrink`]).
+    pub fn release_memory(&self) {
+        crate::dict::shrink(&self.conn);
+    }
+
     /// A file that is not a history database is no history: no notes rather than an error at
     /// every word.
     fn check(conn: Connection) -> Option<History> {
@@ -749,6 +754,11 @@ impl Replaced {
         )
         .ok()?;
         Replaced::check(conn)
+    }
+
+    /// Gives back the database's page cache ([`crate::dict::shrink`]).
+    pub fn release_memory(&self) {
+        crate::dict::shrink(&self.conn);
     }
 
     fn check(conn: Connection) -> Option<Replaced> {

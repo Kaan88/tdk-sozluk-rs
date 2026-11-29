@@ -7,8 +7,16 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
 - Sözlük has never been run on a real Mac: the title bar and window buttons, the ⌘ hints, the
   clipboard watch, "show in Finder", the `.dmg` and the first-open path through Gatekeeper are
   all untried.
-- The toolkit's tray answers `Unsupported` on macOS, so the tray switches are greyed out there
-  (toolkit roadmap W10).
+- The tray has only run on CI's macOS 15 runner, walked by `.github/scripts/mac-tray.sh`
+  (dispatch the `ci` workflow to run it): posted clicks and `open`, one screen of one pixel a
+  point. Not tried on a real Mac: a Dock or Finder click to reopen, a Control-click or
+  two-finger tap for the menu, the app menu's Quit item (only ⌘Q), the menu bar glyph on a
+  Retina screen and over a real wallpaper, a menu bar with no room for the icon.
+- Minimise to tray on macOS lets the window go into the Dock, takes it out again and only then
+  hides it, in two steps of 800 ms: it is seen to come back before it goes. A minimise slower
+  than that (Shift held, a loaded machine) is likely to leave the window on screen.
+- In the CI pictures the system's three window buttons are drawn over the logo in the title row,
+  beside the application's own minimise and close buttons.
 
 ## Linux
 

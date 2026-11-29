@@ -247,6 +247,12 @@ const DICT_EVERY: u64 = 86_400;
 /// The least time between an automatic check that failed and the next automatic one: a failure
 /// can come after a long download, and the hourly timer would repeat it every hour.
 const DICT_RETRY: u64 = 6 * 3600;
+/// macOS: the timers of a minimise on its way to the tray, and of the keyboard for a window on its
+/// way out of the Dock. [`DOCK_MOVE`] is longer than the system takes to move a window.
+const MINIMISED: &str = "minimised";
+const LEAVE_DOCK: &str = "leave-dock";
+const FOCUS: &str = "focus";
+const DOCK_MOVE: Duration = Duration::from_millis(800);
 /// The tray menu's items.
 const TRAY_SHOW: u32 = 1;
 const TRAY_QUIT: u32 = 2;
@@ -1280,6 +1286,33 @@ impl Sozluk {
         }
     }
 
+    /// The keyboard for a window just shown (macOS). winit focuses only a window that is not
+    /// minimised, so one still on its way out of the Dock is focused when it has arrived.
+    fn focus_shown(&mut self, cx: &mut Cx<'_, Msg>) {
+        if cx.window().is_minimized().unwrap_or(false) {
+            cx.window().set_minimized(false);
+            cx.timer_at(FOCUS, cx.now() + DOCK_MOVE);
+        } else {
+            cx.window().focus_window();
+        }
+    }
+
+    /// macOS: the two steps from a minimised window to the tray. A window hidden while it is
+    /// minimised, or on its way to or from the Dock, stays in the Dock or comes back on screen.
+    /// So it first arrives there, is then taken out again, and only then hidden.
+    fn minimise_to_tray_step(&mut self, cx: &mut Cx<'_, Msg>, name: &str) {
+        if !self.prefs.tray_min || self.in_tray {
+            return;
+        }
+        let minimized = cx.window().is_minimized().unwrap_or(false);
+        if name == MINIMISED && minimized {
+            cx.window().set_minimized(false);
+            cx.timer_at(LEAVE_DOCK, cx.now() + DOCK_MOVE);
+        } else if name == LEAVE_DOCK && !minimized {
+            self.hide_to_tray(cx);
+        }
+    }
+
     /// What the person did with the tray icon, or what the system did to it.
     fn tray_events(&mut self, cx: &mut Cx<'_, Msg>) {
         // The icon can be lost: Explorer restarted and did not take it back (the toolkit wakes
@@ -1570,6 +1603,12 @@ impl App for Sozluk {
             }
             cx.timer_at(DICT_CHECK, cx.now() + DICT_LOOK);
         }
+        if name == MINIMISED || name == LEAVE_DOCK {
+            self.minimise_to_tray_step(cx, name);
+        }
+        if name == FOCUS {
+            cx.window().focus_window();
+        }
         if name == "clipboard" {
             self.poll_clipboard(cx);
         }
@@ -1586,7 +1625,7 @@ impl App for Sozluk {
             Msg::Dict(e) => return self.dict_event(cx, e),
             Msg::Tray => return self.tray_events(cx),
             Msg::Reopen => return self.reopen(cx),
-            Msg::Focus => return cx.window().focus_window(),
+            Msg::Focus => return self.focus_shown(cx),
         };
         self.live_pending.remove(&w);
         match r {
@@ -1833,7 +1872,11 @@ impl App for Sozluk {
             && minimized
             && may_follow_a_minimise(event)
         {
-            self.hide_to_tray(cx);
+            if cfg!(target_os = "macos") {
+                cx.timer_at(MINIMISED, cx.now() + DOCK_MOVE);
+            } else {
+                self.hide_to_tray(cx);
+            }
             return;
         }
         let w = cx.window();

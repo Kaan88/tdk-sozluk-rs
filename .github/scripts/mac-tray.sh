@@ -3,7 +3,7 @@
 # Sözlük (debug) into a throwaway bundle, runs it with --demo (settings neither read nor written),
 # turns the tray switches on with posted clicks, and walks the ways out of the window and back:
 # the close and minimise buttons, `open` (the reopen Apple Event), the menu bar icon, its menu,
-# and Command-Q. Pictures and output go to target/mac-tray for a person to look at; a step whose
+# and Command-Q; photographs the menu bar icon in light and dark mode. Pictures and output go to target/mac-tray for a person to look at; a step whose
 # window is not there, or not gone, as expected fails the script at the end.
 set -u
 
@@ -138,6 +138,26 @@ gone() { # name: whether the process ended
     fi
 }
 
+# The menu bar around the icon, and the whole screen, with the menu closed and open: for the
+# person to see that the glyph takes the menu bar's colour.
+bar() { # name
+    local x y
+    read -r x y <<< "$(centre 'menu bar item 1 of menu bar 2')"
+    screencapture -x -R "$((x - 40)),0,80,24" "$out/$1.png"
+}
+bar_pictures() { # light or dark
+    bar "bar-$1"
+    shot "screen-$1"
+    icon right
+    bar "bar-$1-menu-open"
+    shot "screen-$1-menu-open"
+    "$input" key 53
+    sleep 1
+}
+dark() { # true or false
+    osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to $1" 2>> "$out/osascript.txt"
+}
+
 start
 shot 01-settings
 close_switch
@@ -170,6 +190,18 @@ icon right
 shot 07-menu
 "$input" key 53
 sleep 1
+
+bar_pictures light
+if dark true; then
+    sleep 5
+    echo "dark mode: $(defaults read -g AppleInterfaceStyle 2>&1)"
+    bar_pictures dark
+    dark false
+    sleep 3
+else
+    echo "dark mode could not be set; no dark pictures"
+fi
+elsewhere
 icon click
 
 min_switch
@@ -246,6 +278,15 @@ close_switch
 title_button AXCloseButton
 menu_quit 16-menu-window-in-tray
 gone "the tray menu's Quit with the window in the tray"
+
+# The application menu's Quit item, with the window shown.
+start
+close_switch
+ax 'set m to menu 1 of menu bar item 2 of menu bar 1
+    click menu bar item 2 of menu bar 1
+    delay 1
+    click (first menu item of m whose name begins with "Quit")' > /dev/null
+gone "the application menu's Quit"
 
 # The close button with the switches off quits, as before.
 start

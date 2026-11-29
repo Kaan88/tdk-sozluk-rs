@@ -173,6 +173,7 @@ icon click
 min_switch
 shot 08-both-on
 title_button AXMinimizeButton
+sleep 2
 shot 09-minimised-to-tray
 check "minimise button, switch on: no window left, minimised or not" 0 "$(windows)"
 elsewhere
@@ -184,6 +185,7 @@ check "and is not minimised" false "$(minimised)"
 check "and it is the front application" "$pid" "$(frontmost)"
 
 title_button AXMinimizeButton
+sleep 2
 check "minimised to the tray again" 0 "$(windows)"
 elsewhere
 open "$app"
@@ -191,6 +193,7 @@ sleep 5
 shot 11-reopened-after-minimise
 check "after minimise to tray, reopen: the window is back" 1 "$(windows)"
 check "and is not minimised" false "$(minimised)"
+check "and it is the front application" "$pid" "$(frontmost)"
 
 min_switch
 title_button AXMinimizeButton
@@ -201,6 +204,13 @@ open "$app"
 sleep 4
 shot 13-reopened-from-dock
 check "reopen of a minimised window: not minimised" false "$(minimised)"
+
+title_button AXMinimizeButton
+elsewhere
+icon click
+shot 13b-icon-click-from-dock
+check "icon click on a window in the Dock: not minimised" false "$(minimised)"
+check "and it is the front application" "$pid" "$(frontmost)"
 
 # Command-Q with the window on screen and close-to-tray on, then with the window in the tray.
 "$input" cmd 12
@@ -215,15 +225,29 @@ shot 14-hidden-before-quit
 "$input" cmd 12
 gone "Command-Q with the window in the tray"
 
-# The tray menu's second item: Down, Down, Return.
+# The tray menu's second item (Down, Down, Return), with the window shown and in the tray.
+menu_quit() {
+    icon right
+    shot "$1"
+    "$input" key 125
+    "$input" key 125
+    "$input" key 36
+}
 start
 close_switch
-icon right
-shot 15-menu-before-quit
-"$input" key 125
-"$input" key 125
-"$input" key 36
-gone "the tray menu's Quit"
+menu_quit 15-menu-window-shown
+gone "the tray menu's Quit with the window shown"
+
+start
+close_switch
+title_button AXCloseButton
+menu_quit 16-menu-window-in-tray
+gone "the tray menu's Quit with the window in the tray"
+
+# The close button with the switches off quits, as before.
+start
+title_button AXCloseButton
+gone "close button with close-to-tray off"
 
 for p in $(app_pids); do kill "$p"; done
 rm -rf "$app" "$out/input"

@@ -51,8 +51,8 @@ runner. Unverified:
   state tested.
 - A real GitHub release has not been fetched: the test serves the update from the runner itself,
   so GitHub's redirect and certificate have not gone through the system's libcurl.
-- No release carries `sozluk-update-macos.txt` yet. v0.6.1 and earlier have no updater, so the
-  first release with it has to be installed by hand.
+- v0.6.1 and earlier have no updater, so 0.7.0 has to be installed by hand once. An update from
+  one real release to a newer one can only be tried after the release that follows 0.7.0.
 
 ## Linux
 

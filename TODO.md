@@ -41,6 +41,8 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
 
 - The tray icon has not been clicked with a real mouse yet.
 - Keyboard focus after showing the window from the tray is unverified.
+- Showing the window again when the shell drops the icon (`Tray::is_shown`) has only been
+  compiled: it needs an Explorer restart that refuses the icon.
 
 ## Geçmiş / History
 

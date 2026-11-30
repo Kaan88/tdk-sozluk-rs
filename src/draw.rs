@@ -822,35 +822,10 @@ fn draw_lookup(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect, full
     if s.prefs.ozel && !s.other.shown_in.gts() {
         return other::scoped(s, g, p, area) + 24.0;
     }
+    // The compact view has no "Alt yazı için" section (its synonym and antonym chips were
+    // removed 2026-11-30; TODO.md asks for a review): the meanings' own lines still name them.
     let mut h = draw_entry(s, g, p, area, false);
-    if let Some(cur) = s.current.clone()
-        && let Lookup::Found(es) = s.shown()
-    {
-        let syn = synonyms(&s.ix, es);
-        let ant = antonyms(es, &syn);
-        // The synonyms' chips without a heading in the compact view (removed 2026-11-30;
-        // TODO.md asks for a review).
-        if !syn.is_empty() {
-            let y = area.y + h + 6.0;
-            let labels: Vec<String> = syn.iter().map(|x| diff_label(x, &cur)).collect();
-            let ch = chips_open_as(g, p, area.x, y, area.w, &labels, &syn, "syn");
-            h += ch + 12.0;
-        }
-        if !ant.is_empty() {
-            let y = area.y + h + 6.0;
-            w::label(
-                p,
-                &g.c,
-                area.x,
-                y,
-                tl("Karşıt anlamlılar (TDK)", "Antonyms (TDK)"),
-            );
-            let labels: Vec<String> = ant.iter().map(|x| diff_label(x, &cur)).collect();
-            let ch = chips_open_as(g, p, area.x, y + 22.0, area.w, &labels, &ant, "ant");
-            h += 28.0 + ch + 6.0;
-        }
-    }
-    // The foot of the page, after the synonyms.
+    // The foot of the page.
     h += draw_notes(s, g, p, area.x, area.y + h, area.w);
     if s.prefs.ozel {
         h += other::card(s, g, p, Rect::new(area.x, area.y + h, area.w, 0.0));
@@ -876,37 +851,6 @@ pub fn redirect_targets(m: &crate::dict::Meaning, text_after_arrow: &str) -> Vec
         vec![t.to_string()]
     }
 }
-
-fn diff_label(x: &str, cur: &str) -> String {
-    let d = letters(x) as i64 - letters(cur) as i64;
-    if d == 0 {
-        x.to_string()
-    } else {
-        format!("{x}  {d:+}")
-    }
-}
-
-/// Chips whose labels differ from the word they open.
-fn chips_open_as(
-    g: &mut Pg<'_>,
-    p: &mut Painter,
-    x: f32,
-    y: f32,
-    width: f32,
-    labels: &[String],
-    words: &[String],
-    id: &str,
-) -> f32 {
-    let hov = words
-        .iter()
-        .position(|l| g.hovered(&Hit::Alt(Box::new(Hit::Open(l.clone())))));
-    let (rects, h) = w::chip_rows(p, g.anim, &g.c, x, y, width, labels, hov, id);
-    for (r, wd) in rects.into_iter().zip(words) {
-        g.hit(r, Hit::Alt(Box::new(Hit::Open(wd.clone()))));
-    }
-    h
-}
-
 fn draw_results(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect) -> f32 {
     let pal = g.c.pal;
     if s.results.is_empty() {

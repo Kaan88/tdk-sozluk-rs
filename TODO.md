@@ -97,10 +97,11 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
 
 ## Belki / Maybe
 
-- Sıkışık görünümde eş anlamlı yongalarının üstündeki "Anlamlarındaki eş anlamlılar" başlığı
-  kaldırıldı (2026-11-30): ne işe yaradığını söylemiyordu. Yongalar başlıksız kaldı; sahibi bunu
-  sonra gözden geçirecek. / The compact view's "Anlamlarındaki eş anlamlılar" heading over the
-  synonym chips was removed (2026-11-30); the owner will review it later.
+- Sıkışık görünümden "Alt yazı için" içeriği (eş ve karşıt anlamlı yongaları, harf farklarıyla)
+  kaldırıldı (2026-11-30); anlamların altındaki "Eş anlamlı / Karşıt anlamlı" satırları kalır.
+  Sahibi bunu sonra gözden geçirecek. / The compact view's "Alt yazı için" content (the synonym
+  and antonym chips with letter differences) was removed (2026-11-30); the lines under each
+  meaning stay. The owner will review it later.
 
 - "Alt yazı için" bölmesine "Eş ve karşıt anlamlılar" adı verilip harf farkları kaldırılabilir;
   sahibi henüz karar vermedi. / Maybe rename the "Alt yazı için" pane to "Eş ve karşıt

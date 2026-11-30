@@ -34,6 +34,10 @@ const TABS_H: f32 = 36.0;
 const STATUS_H: f32 = 28.0;
 const BOOK: &str = "M2.5 3h4a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 0-1.5-1.5h-4zM13.5 3h-4A1.5 1.5 0 0 0 8 4.5v9a1.5 1.5 0 0 1 1.5-1.5h4z";
 const LEFT: &str = "M10.2 3.5L5.7 8l4.5 4.5";
+/// A loudspeaker with two sound waves, on the toolkit's 16 by 16 grid and stroked like its glyphs
+/// (Sözlük's own: the toolkit has none yet, see TODO.md).
+pub const SPEAKER: &str =
+    "M2.5 6h2.5L8.5 3v10L5 10H2.5zM10.5 5.5a3.5 3.5 0 0 1 0 5M12.5 3.5a6.5 6.5 0 0 1 0 9";
 const STAR: &str = "M8 1.8l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6z";
 
 /// The menu bar's glyph on macOS: the logo's book, black on transparency with its shape in the
@@ -162,6 +166,13 @@ pub fn synonyms(s: &Sozluk, entries: &[Entry]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for e in entries {
         for m in &e.meanings {
+            // TDK's own list for the meaning (`/gts-yeni`), as it gives it.
+            for word in &m.synonyms {
+                if lower(word) != lower(&e.headword) && !out.iter().any(|o| lower(o) == lower(word))
+                {
+                    out.push(word.clone());
+                }
+            }
             let t = m.text.trim();
             let tail = if let Some(r) = t.strip_prefix('►') {
                 r.to_string()
@@ -1181,22 +1192,32 @@ fn draw_entry(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect, big: 
             .unwrap_or_default(),
         _ => String::new(),
     };
+    let mut after = x + hw;
     if !pron.is_empty() {
-        p.text(
-            Face::Ui,
-            13.5,
-            x + hw + 10.0,
-            y + size * 0.66,
-            &pron,
-            pal.muted,
-            160.0,
-        );
+        after += 10.0
+            + p.text(
+                Face::Ui,
+                13.5,
+                x + hw + 10.0,
+                y + size * 0.66,
+                &pron,
+                pal.muted,
+                160.0,
+            );
     }
     let pin = Rect::new(x + wid - 30.0, y + size * 0.6 - 15.0, 30.0, 30.0);
     let copy = Rect::new(pin.x - 34.0, pin.y, 30.0, 30.0);
     g.icon_btn(p, copy, glyph::COPY, Hit::CopyHead, false);
     let pinned = s.prefs.is_pinned(&cur);
     g.icon_btn(p, pin, STAR, Hit::PinHead, pinned);
+    // The pronunciation, beside the headword; with several entries each has its own, by its name.
+    if let Lookup::Found(es) = s.shown()
+        && let [e] = es.as_slice()
+        && s.has_audio(e)
+    {
+        let r = Rect::new((after + 6.0).min(copy.x - 34.0), pin.y, 30.0, 30.0);
+        g.icon_btn(p, r, SPEAKER, Hit::GtsAudio(0), false);
+    }
     y += size * 1.2 + 6.0;
 
     // Meta: word types, meanings, letters.
@@ -1214,6 +1235,15 @@ fn draw_entry(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect, big: 
         } else {
             format!("{n} meanings")
         });
+        // TDK's syllables and phonemic form, when it has them (`/gts-yeni`).
+        if let Some(e) = es.first() {
+            if !e.syllables.is_empty() {
+                meta.push(e.syllables.clone());
+            }
+            if !e.phonemic.is_empty() {
+                meta.push(format!("/{}/", e.phonemic.trim_matches('/')));
+            }
+        }
     }
     let only_other = s.prefs.ozel
         && s.other.shown_in == crate::ozel::Scope::All
@@ -1354,18 +1384,21 @@ fn draw_entry(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect, big: 
             let many = es.len() > 1;
             for (ei, e) in es.iter().enumerate() {
                 if many {
-                    p.text(
-                        Face::Semibold,
-                        12.0,
-                        x,
-                        y + 8.0,
-                        &format!("{} {}", e.headword, ei + 1),
-                        g.c.tag,
-                        wid,
-                    );
+                    let label = format!("{} {}", e.headword, ei + 1);
+                    let lw = p.text(Face::Semibold, 12.0, x, y + 8.0, &label, g.c.tag, wid);
+                    if s.has_audio(e) {
+                        let r = Rect::new(x + lw + 4.0, y - 3.0, 30.0, 24.0);
+                        g.icon_btn(p, r, SPEAKER, Hit::GtsAudio(ei), false);
+                    }
                     y += 22.0;
                 }
                 for (mi, m) in e.meanings.iter().enumerate() {
+                    // Meanings sit under their word type (`/gts-yeni` groups them).
+                    let kind = e.shown_tag(&m.kind);
+                    if !m.kind.is_empty() && (mi == 0 || e.meanings[mi - 1].kind != m.kind) {
+                        p.text(Face::Semibold, 12.5, x, y + 8.0, kind, g.c.tag, wid);
+                        y += 24.0;
+                    }
                     let n = Rect::new(x, y, 22.0, 22.0);
                     let first = ei == 0 && mi == 0;
                     p.rbox(n, 11.0, if first { pal.accent } else { pal.hover });
@@ -1379,39 +1412,36 @@ fn draw_entry(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect, big: 
                     let tx = x + 34.0;
                     let tw = wid - 34.0;
                     let mut my = y;
-                    if !m.tags.is_empty() {
-                        p.text(
-                            Face::Ui,
-                            12.0,
-                            tx,
-                            my + 8.0,
-                            &e.tags(m).join(", "),
-                            g.c.tag,
-                            tw,
-                        );
+                    // The word type is the group's heading, not repeated on each meaning.
+                    let tags: Vec<&str> = e
+                        .tags(m)
+                        .into_iter()
+                        .filter(|t| m.kind.is_empty() || *t != kind)
+                        .collect();
+                    if !tags.is_empty() {
+                        p.text(Face::Ui, 12.0, tx, my + 8.0, &tags.join(", "), g.c.tag, tw);
                         my += 18.0;
                     }
                     // A redirect (► x) opens its target.
-                    if let Some(target) = m.text.strip_prefix('►') {
-                        let target = target
-                            .trim()
-                            .split(" (")
-                            .next()
-                            .unwrap_or("")
-                            .trim()
-                            .to_string();
-                        let tw2 = p.measure(Face::Ui, 14.0, &format!("→ {target}"));
-                        let r = Rect::new(tx - 4.0, my, tw2 + 8.0, 24.0);
-                        g.row(p, r, Hit::Open(target.clone()));
-                        p.text(
-                            Face::Ui,
-                            14.0,
-                            tx,
-                            my + 12.0,
-                            &format!("→ {target}"),
-                            pal.accent,
-                            tw,
-                        );
+                    if let Some(rest) = m.text.strip_prefix('►') {
+                        let targets: Vec<String> = rest
+                            .split(',')
+                            .map(|t| t.trim().split(" (").next().unwrap_or("").trim().to_string())
+                            .filter(|t| !t.is_empty())
+                            .collect();
+                        let mut bx = tx;
+                        for target in targets {
+                            let label = format!("→ {target}");
+                            let tw2 = p.measure(Face::Ui, 14.0, &label);
+                            if bx > tx && bx + tw2 > tx + tw {
+                                bx = tx;
+                                my += 26.0;
+                            }
+                            let r = Rect::new(bx - 4.0, my, tw2 + 8.0, 24.0);
+                            g.row(p, r, Hit::Open(target));
+                            p.text(Face::Ui, 14.0, bx, my + 12.0, &label, pal.accent, tw);
+                            bx += tw2 + 14.0;
+                        }
                         my += 26.0;
                     } else {
                         my +=
@@ -1423,6 +1453,17 @@ fn draw_entry(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect, big: 
                             None => format!("\u{201c}{ex}\u{201d}"),
                         };
                         my += p.paragraph(Face::Ui, 12.5, tx, my + 2.0, tw, &t, pal.muted) + 4.0;
+                    }
+                    // TDK's own synonyms and antonyms of this meaning.
+                    for (label, list) in [
+                        (tl("Eş anlamlı", "Synonyms"), &m.synonyms),
+                        (tl("Karşıt anlamlı", "Antonyms"), &m.antonyms),
+                    ] {
+                        if !list.is_empty() {
+                            let t = format!("{label}: {}", list.join(", "));
+                            my +=
+                                p.paragraph(Face::Ui, 12.5, tx, my + 2.0, tw, &t, pal.muted) + 4.0;
+                        }
                     }
                     y = my.max(y + 24.0) + 12.0;
                 }
@@ -2367,7 +2408,12 @@ fn draw_database(
     }
 
     // Full entries.
-    let card_h = 150.0;
+    // While the old file still answers the words the new one lacks, the new one has a row too.
+    let gtsy = s
+        .store
+        .gtsy_counts()
+        .filter(|_| s.store.crawl_path.is_some());
+    let card_h = if gtsy.is_some() { 172.0 } else { 150.0 };
     let card = Rect::new(x, y, wid, card_h);
     w::card(p, &g.c, card);
     p.text(
@@ -2427,6 +2473,17 @@ fn draw_database(
             tl("Yeniden denenecek", "To retry"),
             &fmt_n(err),
         );
+        if let Some((found, _, _)) = gtsy {
+            line(
+                p,
+                card.y + 150.0,
+                tl(
+                    "gts-yeni (gtsy.sqlite) bulunan",
+                    "gts-yeni (gtsy.sqlite) found",
+                ),
+                &fmt_n(found),
+            );
+        }
     } else {
         p.paragraph(
             Face::Ui,
@@ -2713,7 +2770,7 @@ fn draw_database(
     );
     y += card.h + 12.0;
 
-    if let Some(path) = &s.store.crawl_path {
+    if let Some(path) = s.store.crawl_file() {
         p.paragraph(
             Face::Ui,
             11.5,

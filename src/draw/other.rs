@@ -596,7 +596,7 @@ fn entry_block(
             g.icon_btn(
                 p,
                 Rect::new(x + inline_kind + tw, y, 28.0, 22.0),
-                glyph::PLAY,
+                crate::draw::SPEAKER,
                 Hit::OzelAudio(e.audio.clone()),
                 false,
             );
@@ -607,7 +607,7 @@ fn entry_block(
             g.icon_btn(
                 p,
                 Rect::new(x, y, 28.0, 22.0),
-                glyph::PLAY,
+                crate::draw::SPEAKER,
                 Hit::OzelAudio(e.audio.clone()),
                 false,
             );

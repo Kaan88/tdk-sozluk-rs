@@ -3,7 +3,7 @@
 use crate::lang::tl;
 use crate::tf;
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::{Sender, channel};
@@ -120,6 +120,8 @@ pub enum Hit {
     OzelMore(Dict),
     OzelSite,
     OzelAudio(String),
+    /// The speaker of the shown entry with this index: its pronunciation (GTS).
+    GtsAudio(usize),
     /// The notes on how an entry used to read, on or off.
     DbHistory,
     /// A reworded line of the Changes box (its index): its older wording opens or closes.
@@ -146,6 +148,9 @@ pub enum Msg {
     OzelIndex(u64, ozel::Index),
     OzelLive(u64, String, Dict, Result<Vec<serde_json::Value>, String>),
     OzelAudioFailed,
+    /// The answer to the one request a speaker click makes for an entry of the old file: the
+    /// word, the entry's number, and the live answer.
+    GtsAudio(String, String, Result<Option<String>, String>),
     /// From the updater's threads (macOS).
     Update(updater::Event),
     /// The tray icon has something to say: take it with `Tray::events`.
@@ -203,6 +208,10 @@ pub struct Sozluk {
     pub live_pending: HashSet<String>,
     pub live_error: Option<String>,
     pub live_blocked_until: Option<Instant>,
+    /// The audio code of an entry of the old file, by TDK's number of the entry, once a click
+    /// asked `/gts-yeni` (empty: TDK has none).
+    pub audio_codes: HashMap<String, String>,
+    audio_asking: HashSet<String>,
 
     pub check_field: TextField,
     pub check_text: String,
@@ -359,6 +368,9 @@ impl Sozluk {
             download::install_pending(d);
             download::install_extra_pending(d, &download::REPLACED);
             download::install_extra_pending(d, &download::HISTORY);
+            // The new dictionary, and the end of the old one once it is complete.
+            download::install_extra_pending(d, &download::GTSY);
+            download::retire_old(d);
             download::clean_ozel_startup(d);
             if prefs.ozel {
                 download::install_extra_pending(d, &download::OZEL);
@@ -396,6 +408,8 @@ impl Sozluk {
             live_pending: HashSet::new(),
             live_error: None,
             live_blocked_until: None,
+            audio_codes: HashMap::new(),
+            audio_asking: HashSet::new(),
             check_field: TextField::new(),
             check_text: String::new(),
             check_tokens: Vec::new(),
@@ -728,6 +742,7 @@ impl Sozluk {
         };
         let replaced = download::extra_pending(&dir, &download::REPLACED).is_some();
         let history = download::extra_pending(&dir, &download::HISTORY).is_some();
+        let gtsy = download::extra_pending(&dir, &download::GTSY).is_some();
         if replaced {
             self.replaced = None;
             let _ = download::install_extra(&dir, &download::REPLACED);
@@ -738,7 +753,18 @@ impl Sozluk {
             let _ = download::install_extra(&dir, &download::HISTORY);
             self.history = History::open(Some(&dir));
         }
-        replaced || history
+        if gtsy {
+            // Windows does not rename a file SQLite has open.
+            self.store = Store::closed();
+            let _ = download::install_extra(&dir, &download::GTSY);
+            // Never before the new file is in place; then the old one goes.
+            download::retire_old(&dir);
+            self.refresh_counts();
+            if let Some(w) = self.current.clone() {
+                self.lookup = self.store.lookup(&w);
+            }
+        }
+        replaced || history || gtsy
     }
 
     /// Reads what the history says of the open word. Done when the lookup changes, not per frame.
@@ -774,6 +800,64 @@ impl Sozluk {
             }
             _ => {}
         }
+    }
+
+    /// Whether the speaker of an entry is shown: when TDK gave a code, or, for an entry of the old
+    /// file (which has none), until a click asked and TDK had none.
+    pub fn has_audio(&self, e: &crate::dict::Entry) -> bool {
+        if !e.audio.is_empty() {
+            return true;
+        }
+        e.legacy
+            && self.removed.is_none()
+            && !e.id.is_empty()
+            && self.audio_codes.get(&e.id).is_none_or(|c| !c.is_empty())
+    }
+
+    /// A click on an entry's speaker. An entry with a code plays it; one of the old file makes
+    /// one request to `/gts-yeni` for its word (only a click does), then plays.
+    fn gts_audio(&mut self, cx: &mut Cx<'_, Msg>, i: usize) {
+        if crate::prefs::DEMO.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(w) = self.current.clone() else {
+            return;
+        };
+        let Lookup::Found(es) = self.shown() else {
+            return;
+        };
+        let Some(e) = es.get(i) else {
+            return;
+        };
+        let id = e.id.clone();
+        let code = if e.audio.is_empty() {
+            self.audio_codes.get(&id).cloned()
+        } else {
+            Some(e.audio.clone())
+        };
+        match code {
+            Some(code) => self.play_gts(cx, code),
+            None if self.audio_asking.insert(id.clone()) => {
+                let proxy = cx.proxy();
+                std::thread::spawn(move || {
+                    let r = fetch_live(&w);
+                    proxy.send(Msg::GtsAudio(w, id, r));
+                });
+            }
+            None => {}
+        }
+    }
+
+    fn play_gts(&mut self, cx: &mut Cx<'_, Msg>, code: String) {
+        if code.is_empty() || crate::prefs::DEMO.load(Ordering::Relaxed) {
+            return;
+        }
+        let proxy = cx.proxy();
+        std::thread::spawn(move || {
+            if ozel::play_gts(&code).is_err() {
+                proxy.send(Msg::OzelAudioFailed);
+            }
+        });
     }
 
     pub fn ask_live_if_missing(&mut self) {
@@ -1331,6 +1415,7 @@ impl Sozluk {
             | Hit::OzelAudio(_) => {
                 self.activate_ozel(cx, h);
             }
+            Hit::GtsAudio(i) => self.gts_audio(cx, i),
             Hit::CopyHead => {
                 if let Some(w) = self.current.clone() {
                     self.copy(cx, &w);
@@ -1421,8 +1506,8 @@ impl Sozluk {
             Hit::DbFolder => {
                 let target = self
                     .store
-                    .crawl_path
-                    .clone()
+                    .crawl_file()
+                    .cloned()
                     .or_else(|| self.store.cache_path.clone());
                 if let Some(p) = target {
                     platform::reveal_in_file_manager(&p);
@@ -2099,6 +2184,27 @@ impl App for Sozluk {
             }
             Msg::OzelLive(id, w, d, answer) => {
                 self.other.answer(id, &w, d, answer);
+                cx.request_redraw_all();
+                return;
+            }
+            Msg::GtsAudio(w, id, r) => {
+                self.audio_asking.remove(&id);
+                match r {
+                    Ok(json) => {
+                        self.store.remember(&w, json.as_deref());
+                        for e in json
+                            .as_deref()
+                            .and_then(crate::dict::parse)
+                            .unwrap_or_default()
+                        {
+                            self.audio_codes.insert(e.id, e.audio);
+                        }
+                        // An entry the answer lacks has none either.
+                        let code = self.audio_codes.entry(id).or_default().clone();
+                        self.play_gts(cx, code);
+                    }
+                    Err(_) => self.toast(cx, tl("Ses çalınamadı", "Could not play audio")),
+                }
                 cx.request_redraw_all();
                 return;
             }

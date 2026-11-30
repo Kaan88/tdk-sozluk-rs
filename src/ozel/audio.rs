@@ -11,9 +11,40 @@ const MAX_INPUT: u64 = 2 << 20;
 const MAX_SECONDS: usize = 15;
 const TOO_LONG: &str = "audio exceeds the duration limit";
 
+/// What the bytes are, whatever the URL or `Content-Type` said: TDK serves MP3 under `.wav` and
+/// `audio/wav`.
+#[derive(Debug, PartialEq, Eq)]
+enum Kind {
+    Wav,
+    Mp3,
+    Unknown,
+}
+
+fn sniff(bytes: &[u8]) -> Kind {
+    if bytes.starts_with(b"RIFF") {
+        Kind::Wav
+    } else if bytes.starts_with(b"ID3")
+        || (bytes.len() > 1 && bytes[0] == 0xff && bytes[1] & 0xe0 == 0xe0)
+    {
+        Kind::Mp3
+    } else {
+        Kind::Unknown
+    }
+}
+
+/// Plays a code of the special dictionaries (asked with their site's headers).
 pub fn play(code: &str) -> Result<(), String> {
+    play_with(code, request)
+}
+
+/// Plays a code of the Güncel Türkçe Sözlük (asked with sozluk.gov.tr's headers).
+pub fn play_gts(code: &str) -> Result<(), String> {
+    play_with(code, crate::dict::request)
+}
+
+fn play_with(code: &str, ask: fn(&str) -> ureq::Request) -> Result<(), String> {
     let url = audio_url(code).ok_or("invalid audio code")?;
-    let reply = request(&url).call().map_err(|e| e.to_string())?;
+    let reply = ask(&url).call().map_err(|e| e.to_string())?;
     let bytes = read_limited(reply.into_reader(), MAX_INPUT)?;
     play_wav(&playback_wav(bytes)?)
 }
@@ -22,11 +53,14 @@ fn playback_wav(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
     if bytes.len() as u64 > MAX_INPUT {
         return Err("audio exceeds the size limit".into());
     }
-    if bytes.starts_with(b"RIFF") {
-        check_pcm_wav(&bytes)?;
-        return Ok(bytes);
+    match sniff(&bytes) {
+        Kind::Wav => {
+            check_pcm_wav(&bytes)?;
+            Ok(bytes)
+        }
+        Kind::Mp3 => mp3_to_wav(bytes),
+        Kind::Unknown => Err("the answer is not audio".into()),
     }
-    mp3_to_wav(bytes)
 }
 
 fn check_pcm_wav(bytes: &[u8]) -> Result<(), &'static str> {
@@ -222,6 +256,22 @@ mod tests {
                 .any(|s| i16::from_le_bytes(*s).abs_diff(0) > 100)
         );
         assert_eq!(playback_wav(wav.clone()).unwrap(), wav);
+    }
+
+    #[test]
+    fn the_bytes_decide_what_audio_is_not_the_name() {
+        // TDK's `.wav` is MP3: with a frame header, or after an ID3 tag.
+        assert_eq!(sniff(TONE), Kind::Mp3);
+        assert_eq!(sniff(b"ID3\x04\0\0\0\0\0\0"), Kind::Mp3);
+        assert_eq!(sniff(b"RIFF\0\0\0\0WAVE"), Kind::Wav);
+        assert_eq!(sniff(b"<html>"), Kind::Unknown);
+        assert_eq!(sniff(b""), Kind::Unknown);
+        assert_eq!(sniff(&[0xff]), Kind::Unknown);
+        assert!(playback_wav(b"<html>not audio".to_vec()).is_err());
+        // The GTS code goes to the same `/ses/` address, with the site's headers.
+        let req = crate::dict::request(&audio_url("k0682").unwrap());
+        assert_eq!(req.url(), "https://api.sozluk.gov.tr/ses/k0682.wav");
+        assert_eq!(req.header("Origin"), Some("https://sozluk.gov.tr"));
     }
 
     #[test]

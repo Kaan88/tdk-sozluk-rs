@@ -14,7 +14,7 @@ use crate::turkish::{lower, search_key};
 
 mod audio;
 mod entries;
-pub use audio::play;
+pub use audio::{play, play_gts};
 pub use entries::{Entry, Group, render};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

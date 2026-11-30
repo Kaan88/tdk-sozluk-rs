@@ -2,6 +2,23 @@
 
 # Sözlük (tdk-sozluk-rs)
 
+> [!IMPORTANT]
+> **Bu program neden var?**
+>
+> Türk Dil Kurumunun Güncel Türkçe Sözlük'ü, Türkçenin başvuru kaynağıdır; ama sitesi bu işi
+> göremiyor. sozluk.gov.tr sık sık yanıt vermiyor, verdiğinde de bir sözcük için yarım dakika
+> bekletebiliyor. Alt yazı çevirirken, yazarken ya da bir sözcüğün doğru yazılışına bakmak
+> isterken bu, işi durdurur. Bir dilin resmî sözlüğü, ona en çok ihtiyaç duyulduğu anda
+> erişilemez olmamalı.
+>
+> Sözlük bu yüzden yazıldı. Bütün maddeleri bilgisayarınızda tutar; TDK'nin sitesi çökse de
+> sözcük aramak, satır denetlemek ve eş anlamlılara bakmak kesintisiz sürer. Maddeler TDK'nin
+> kendi yanıtlarından alınır ve her gün güncellenir; sözlüğün içeriği değiştirilmez. TDK'nin
+> öbür on sözlüğü de, atasözlerinden kişi adlarına, aynı biçimde maddelerin altında durur.
+>
+> Sözlük bağımsız bir programdır; Türk Dil Kurumu ile bir bağı yoktur, kurum tarafından
+> desteklenmez ya da onaylanmaz. Maddelerin bütün hakları Türk Dil Kurumuna aittir.
+
 TDK Güncel Türkçe Sözlük'ün masaüstü istemcisi: sözcük arayın, alt yazı satırlarını sözlüğe göre
 denetleyin, bir maddenin eskiden nasıl yazıldığını görün. Çevrim dışı çalışır; 81.017 maddenin
 listesi programın içindedir, tam maddeler ise indirilir ve kendiliğinden güncel kalır.
@@ -73,10 +90,31 @@ düğmesi bulunur; Geri ve İleri düğmeleri açılan maddeler arasında gezdir
 
 ### TDK'nin öbür sözlükleri
 
+Güncel Türkçe Sözlük'ün yanında TDK'nin ozel.sozluk.gov.tr'deki on sözlüğü: Atasözleri ve
+Deyimler, Kişi Adları, Derleme, Yeni Derleme, Tarama, Eren Türk Dilinin Etimolojik Sözlüğü, Köken
+Bilgisi, Karşılaştırmalı Türk Lehçeleri, Bilim ve Sanat Terimleri ve Osmanlıca.
+
 **Ayarlar → TDK'nin öbür sözlükleri → İndir ve maddelerin altında göster** öntanımlı olarak
-kapalıdır. Açınca Sözlük `ozel.sqlite` dosyasını denetler. **Ara** sayfasında Birleşik sözcükler
-ve Değişiklikler'in ardından, sonuç gelen sözlükler sayılarıyla görünür. Satırlar başta kapalıdır;
-oklarına tıklayınca açılır. Eski derlemeler **Eski TDK verisi** diye işaretlenir.
+kapalıdır; kapalıyken ne bir şey indirilir ne de Ara sayfası değişir. Açınca `ozel.sqlite`
+indirilir ve günde bir kez denetlenir.
+
+**Ne hazır, ne yolda:**
+
+- **Atasözleri ve Deyimler** (13.603 söz) ile **Kişi Adları** (10.686 ad) dosyayla birlikte gelir;
+  ilk günden çevrim dışı çalışır. Ayarlar kartındaki **Hazır** satırı bunları gösterir.
+- Öbür sekiz sözlük, sunucu TDK'ye sözcük sözcük sorup doldurdukça dosyaya girer. TDK istekleri
+  yavaşlattığı için bu haftalar sürer; **TDK'den alınan söz** satırı ne kadarının geldiğini
+  gösterir.
+- Dosyada henüz olmayan bir söz, siz baktığınızda TDK'ye bir kez sorulur ve bu bilgisayarda
+  saklanır. TDK'nin bu yanıtları yarım dakikayı bulabilir; TDK yanıt vermezse
+  **ozel.sozluk.gov.tr'de aç** bağlantısı çıkar.
+
+**Ara** sayfasında, Birleşik sözcükler ve Değişiklikler'in ardından, sonuç veren sözlükler
+sayılarıyla sıralanır. Satırlar başta kapalıdır; oklarına tıklayınca açılır. Aranan söz Güncel
+Türkçe Sözlük'te yoksa (örneğin **sakla samanı, gelir zamanı** gibi bir atasözü) sayfanın başında
+“Bu söz Güncel Türkçe Sözlük'te yok” notu çıkar ve sonuç veren satırlar açık gelir. Eski
+derlemeden gelenler **Eski TDK verisi** diye işaretlenir. TDK'ye o an ulaşılamıyorsa bu, tek
+satırlık “TDK'ye şu an ulaşılamıyor.” notuyla söylenir; dosyadaki sonuçlar yine görünür.
 
 Arama kutusunun sağındaki **Tümü** düğmesiyle (ya da kutudayken **Alt+↓**) yalnızca Güncel Türkçe
 Sözlük'ü, yalnızca öbür sözlükleri veya tek bir sözlüğü seçin. Oklarla gezinip Enter'a basın;
@@ -90,8 +128,9 @@ de kullanılır. Arap harfli sözcükler önerilmez. Bu listede hangi sözcüğ�
 yazmadığı için tek sözlük kapsamında yalnızca o sözlükte bulunduğu bilinen başlıklar önerilir.
 Öneriyi tıklamak veya oklarla seçip Enter'a basmak onu açar. Tek sözlükte veya **Öbür sözlükler**
 kapsamında öneri seçmeden Enter'a basmak yazılan sözü arar. Ayarlar'da hangi sözlüklerin
-gösterileceğini seçebilirsiniz; Osmanlıca başta gizlidir. Aynı kartta **Önbellekteki söz** satırı,
-sunucunun bildirdiği önbellekteki ve toplam söz sayılarını gösterir. İndirme sırasında ilerleme
+gösterileceğini seçebilirsiniz; Osmanlıca başta gizlidir. Aynı kartta **Hazır** satırı dosyayla
+gelen atasözü ve ad sayılarını, **TDK'den alınan söz** satırı sunucunun TDK'den aldığı ve toplam
+söz sayılarını gösterir. İndirme sırasında ilerleme
 çubuğu indirilen baytları gösterir. **Şimdi denetle** yalnızca bu dosyayı denetler. **Dosyayı sil**,
 özellik kapalıyken de `ozel.sqlite` ve ona ait indirme dosyalarını temizler; başka bir sözlüğü
 ya da saklanan canlı yanıtları silmez.

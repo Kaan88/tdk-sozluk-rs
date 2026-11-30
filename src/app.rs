@@ -270,6 +270,8 @@ pub struct Sozluk {
     pub instance: SingleInstance,
     /// The application's own update: only for a macOS bundle.
     pub updater: Option<Updater>,
+    /// When the application's own update was last looked for (Unix seconds; 0: not yet).
+    pub update_looked: u64,
     /// The bundle to start once the window is gone, after an update; `main` takes it.
     pub restart: Rc<Cell<Option<PathBuf>>>,
 }
@@ -311,6 +313,9 @@ const DICT_EVERY: u64 = 86_400;
 /// The least time between an automatic check that failed and the next automatic one: a failure
 /// can come after a long download, and the hourly timer would repeat it every hour.
 const DICT_RETRY: u64 = 6 * 3600;
+/// The least time between two automatic looks for a newer Sözlük in a window left open; a launch
+/// always looks.
+const UPDATE_EVERY: u64 = 86_400;
 /// macOS: the timers of a minimise on its way to the tray, and of the keyboard for a window on its
 /// way out of the Dock. [`DOCK_MOVE`] is longer than the system takes to move a window.
 const MINIMISED: &str = "minimised";
@@ -323,6 +328,13 @@ const TRAY_QUIT: u32 = 2;
 /// The timer that takes the keyboard for a window a second launch asked for: one turn of the loop
 /// later, when a window shown again is on screen (a hidden one cannot be focused).
 const RAISE: &str = "raise";
+
+/// Whether a window left open looks for a newer Sözlük now: the launch's rule holds (the switch
+/// is on and there is a settings file) and a day has passed since the last look.
+fn update_due(enabled: bool, remembers: bool, looked: u64, now: u64) -> bool {
+    updater::check_due(enabled, remembers, looked, now)
+        && now.saturating_sub(looked) >= UPDATE_EVERY
+}
 
 /// Whether the offline dictionary is to be checked now: the switch is on, this is not `--demo`,
 /// no check is running, and a day has passed since the last (or `missing`: there is no
@@ -451,6 +463,7 @@ impl Sozluk {
             tray_unavailable: cfg!(not(any(windows, target_os = "linux", target_os = "macos"))),
             instance: SingleInstance::default(),
             updater: Updater::detect(),
+            update_looked: 0,
             restart: Rc::default(),
         };
         if s.prefs.ozel {
@@ -626,6 +639,9 @@ impl Sozluk {
             return;
         }
         let due = updater::check_due(self.prefs.update_check, Prefs::path().is_some(), 0, 0);
+        if due {
+            self.update_looked = unix_now();
+        }
         let proxy = cx.proxy();
         updater::spawn_at_launch(update::APP, files.clone(), due, update::fetch, move |e| {
             proxy.send(Msg::Update(e));
@@ -633,11 +649,33 @@ impl Sozluk {
     }
 
     fn check_for_update(&mut self, cx: &mut Cx<'_, Msg>) {
+        self.look_for_update(cx, true);
+    }
+
+    /// A look for a newer Sözlük: `manual` from the button, else the hourly timer's daily one.
+    fn look_for_update(&mut self, cx: &mut Cx<'_, Msg>, manual: bool) {
         if self.updater.as_mut().is_some_and(Updater::begin_check) {
+            self.update_looked = unix_now();
             let proxy = cx.proxy();
-            updater::spawn_check(update::APP, true, update::fetch, move |e| {
+            updater::spawn_check(update::APP, manual, update::fetch, move |e| {
                 proxy.send(Msg::Update(e));
             });
+        }
+    }
+
+    /// The hourly timer's look for a newer Sözlük, once a day, for a window left open (in the tray
+    /// above all), which otherwise only looked when it was started.
+    fn update_if_due(&mut self, cx: &mut Cx<'_, Msg>) {
+        let demo = crate::prefs::DEMO.load(std::sync::atomic::Ordering::Relaxed);
+        if !demo
+            && update_due(
+                self.prefs.update_check,
+                Prefs::path().is_some(),
+                self.update_looked,
+                unix_now(),
+            )
+        {
+            self.look_for_update(cx, false);
         }
     }
 
@@ -2130,6 +2168,7 @@ impl App for Sozluk {
             if self.dict_is_due(false) {
                 self.start_dict_auto(cx);
             }
+            self.update_if_due(cx);
             cx.timer_at(DICT_CHECK, cx.now() + DICT_LOOK);
         }
         if name == MINIMISED || name == LEAVE_DOCK {
@@ -2717,6 +2756,21 @@ mod tests {
         assert!(dict_due(now, 0, 0, true, false, false, false));
         // A clock that went back is not a day.
         assert!(!dict_due(now, now + 5, 0, true, false, false, false));
+    }
+
+    #[test]
+    fn a_window_left_open_looks_for_an_update_once_a_day() {
+        let day = 86_400;
+        let now = 10 * day;
+        assert!(update_due(true, true, now - day, now));
+        assert!(!update_due(true, true, now - day + 1, now));
+        // Never looked (the launch did not, its switch was off then): due.
+        assert!(update_due(true, true, 0, now));
+        // The switch off, or no settings file: never.
+        assert!(!update_due(false, true, 0, now));
+        assert!(!update_due(true, false, 0, now));
+        // A clock that went back is not a day.
+        assert!(!update_due(true, true, now + 5, now));
     }
 
     #[test]

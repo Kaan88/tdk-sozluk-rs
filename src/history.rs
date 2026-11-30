@@ -614,6 +614,12 @@ pub struct Current<'a> {
     pub lookup: &'a dyn Fn(&str) -> Vec<Entry>,
 }
 
+/// Whether the “…bugünkü maddede yok” lines are shown. Off for this release: about 3% of them
+/// were still false after three rounds of review, and word overlap cannot settle it. The
+/// removal code, its tests and the gate's removal checks stay; they return when a person has read
+/// every removal against its forms (TODO.md).
+const SHOW_REMOVALS: bool = false;
+
 pub fn notes(
     history: Option<&History>,
     replaced: Option<&Replaced>,
@@ -621,7 +627,21 @@ pub fn notes(
     entries: &[Entry],
     current: Current<'_>,
 ) -> Vec<Note> {
+    notes_with(SHOW_REMOVALS, history, replaced, word, entries, current)
+}
+
+fn notes_with(
+    show_removals: bool,
+    history: Option<&History>,
+    replaced: Option<&Replaced>,
+    word: &str,
+    entries: &[Entry],
+    current: Current<'_>,
+) -> Vec<Note> {
     let mut out = all_notes(history, replaced, word, entries, &current);
+    if !show_removals {
+        out.retain(|n| !matches!(n.0, NoteKind::Removed { .. }));
+    }
     fit_notes(&mut out);
     out
 }
@@ -929,7 +949,8 @@ mod tests {
         es: &[Entry],
         is_headword: impl Fn(&str) -> bool,
     ) -> Vec<Note> {
-        super::notes(
+        super::notes_with(
+            true,
             history,
             replaced,
             word,
@@ -1271,7 +1292,8 @@ mod tests {
             &[],
         );
         assert!(
-            super::notes(
+            super::notes_with(
+                true,
                 Some(&h),
                 None,
                 "kazı",
@@ -2406,7 +2428,8 @@ mod tests {
         let (a, b) = ("Bir şeyin üst yanı", "Bir kuşun kanadı ve içi");
         let h = db(&[("w", "2024-03-29", "2024-03-29", "copy 2024", &[a])], &[]);
         let es = [entry("w", &[a, b])];
-        let got = super::notes(
+        let got = super::notes_with(
+            true,
             Some(&h),
             None,
             "w",
@@ -2475,7 +2498,8 @@ mod tests {
         );
         let es = [entry("w", &["Bir şeyin üst yanı ile yüzeyi ve dışı"])];
         let at = |fetched: &str| {
-            super::notes(
+            super::notes_with(
+                true,
                 Some(&h),
                 None,
                 "w",
@@ -3040,7 +3064,8 @@ mod tests {
             &[],
         );
         let es = [entry("manav", &[a, b])];
-        let got = super::notes(
+        let got = super::notes_with(
+            true,
             Some(&h),
             None,
             "manav",
@@ -3053,5 +3078,105 @@ mod tests {
             },
         );
         assert!(removed(&got).is_empty(), "{got:?}");
+    }
+
+    #[test]
+    fn no_removal_line_is_shown_in_this_release() {
+        // The display is off (SHOW_REMOVALS); the notes behind it are still found.
+        assert!(!SHOW_REMOVALS);
+        let _lang = english();
+        let one = "Bir şeyin üst yanı";
+        let h = db(
+            &[
+                (
+                    "w",
+                    "2007",
+                    "2007",
+                    "copy 2007",
+                    &[one, "Kaldırılan anlam gizemi"],
+                ),
+                ("w", "2019-06-06", "2024-03-29", "copy 2019", &[one]),
+            ],
+            &[],
+        );
+        let es = [entry("w", &[one])];
+        let cur = || Current {
+            fetched: "2026-11-29",
+            is_headword: &|_| false,
+            sibling_names: &|_| Vec::new(),
+            lookup: &|_| Vec::new(),
+        };
+        let shown = super::notes(Some(&h), None, "w", &es, cur());
+        assert!(
+            shown
+                .iter()
+                .all(|n| !matches!(n.0, NoteKind::Removed { .. })),
+            "{shown:?}"
+        );
+        assert!(shown.is_empty());
+        let all = super::notes_with(true, Some(&h), None, "w", &es, cur());
+        assert_eq!(removed(&all), ["Kaldırılan anlam gizemi"]);
+    }
+
+    #[test]
+    fn one_shared_stem_pairs_a_rewording_only_when_it_is_the_whole_shorter_gloss() {
+        // mafya 2 and mırmır share one stem with an unrelated old gloss; abece and lehimlemek are
+        // the whole of their short gloss.
+        let got = real(
+            "mafya",
+            [
+                Some(&[
+                    "Gizli örgüt",
+                    "Bu örgüte mensup olan kimse ve başka bir söz",
+                ]),
+                None,
+                Some(&[
+                    "Çıkar amacıyla kurulan gizli suç örgütü",
+                    "Bu örgüte mensup olan kimse",
+                ]),
+            ],
+            &[
+                "Çıkar amacıyla kurulan gizli suç örgütü",
+                "Bu örgüte mensup olan kimse",
+            ],
+        );
+        assert_ne!(
+            of(&got, 2).and_then(|x| x.1),
+            Some("Gizli örgüt".to_string())
+        );
+        let now = "Sularımızda yaşayan bir tür yılan balığı (Echelus myrus)";
+        let got = real(
+            "mırmır",
+            [
+                Some(&["Bir tür kedi", "Yüzgeçsiz, uzun çıplak gövdeli balık"]),
+                Some(&[now]),
+                None,
+            ],
+            &[now],
+        );
+        assert_ne!(
+            of(&got, 1).and_then(|x| x.1),
+            Some("Bir tür kedi".to_string())
+        );
+        let got = real(
+            "abece",
+            [
+                Some(&["Başlangıç"]),
+                None,
+                Some(&["Bir şeyin başlangıç noktası ve ilk adımı"]),
+            ],
+            &["Bir şeyin başlangıç noktası ve ilk adımı"],
+        );
+        told_of(&got, 1, "Başlangıç");
+        let got = real(
+            "lehimlemek",
+            [
+                Some(&["Bağlamak"]),
+                None,
+                Some(&["Madeni parçaları lehimle bağlamak"]),
+            ],
+            &["Madeni parçaları lehimle bağlamak"],
+        );
+        told_of(&got, 1, "Bağlamak");
     }
 }

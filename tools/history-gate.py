@@ -27,7 +27,7 @@ KINDS = ('added', 'undecided', 'redefined', 'reworded', 'removed', 'spelling')
 # The kinds whose sample is drawn from entries with more than one sense: a lone sense then and now
 # is the easy case, and the others are where the pairing can be wrong.
 MULTI_SENSE = ('added', 'undecided', 'reworded')
-SEED = 20261201
+SEED = 20261202
 STOP = set('bir ve veya ile için olan olarak bu şey kimse gibi vb da de bk olma durumu işi biçimde'.split())
 NOT_ADDED = {
     'madenî': [1], 'tanıtlanış': [1], 'köşeli ayraç': [1], 'barut rengi': [1], 'helecan': [1],
@@ -152,7 +152,11 @@ def checked_cases(rows, archive, fixture):
         yield check(f'{head}: {gloss} ← {old}', after(head, gloss, old))
     yield check('el: no “Aracı, vasıta”', all('Aracı, vasıta' not in json.dumps(n, ensure_ascii=False)
                                            for n in rows['el']['notes']))
-    for w, old, number in [('kesim', 'Kesme zamanı', 4), ('ikibuçukluk', 'Top toplayıcı', 1)]:
+    # kesim 4 shares one word (“zaman”) with “Kesme zamanı”, which pairs nothing any more: it is
+    # told as added or rewritten, never as added alone and never with another gloss's quote.
+    yield check('kesim: 4 undecided, not added', {n['kind'] for n in rows['kesim']['notes']
+                for s in n.get('senses', ()) if s['number'] == 4} == {'undecided'})
+    for w, old, number in [('ikibuçukluk', 'Top toplayıcı', 1)]:
         yield check(f'{w}: {old}', any(
             s['number'] == number and s['old'] and s['old'][1] == old
             and (w != 'ikibuçukluk' or 'top toplay' in current(rows[w], s).lower())

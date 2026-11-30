@@ -177,7 +177,9 @@ fn align(a: &Version, b: &Version) -> Step {
                     Match::Words => {
                         let shared = ta[i].intersection(&tb[j]).count();
                         let small = ta[i].len().min(tb[j].len());
-                        if shared > 0 && shared * 2 >= small {
+                        // One shared stem pairs only when it is the whole of the shorter gloss
+                        // (abece “Başlangıç”); otherwise two are needed.
+                        if (shared >= 2 && shared * 2 >= small) || (shared == 1 && small == 1) {
                             // Among plausible candidates prefer more shared words, not a lone
                             // generic five-letter stem covering the whole of a short gloss.
                             shared as f32 + 2.0 * shared as f32 / (ta[i].len() + tb[j].len()) as f32

@@ -164,16 +164,29 @@ def read_gts(path):
 
 def read_2007(path):
     db = sqlite3.connect(f'file:{path}?mode=ro', uri=True)
+    rows = db.execute(
+        'SELECT m.WORD_ID, m.MULT_NO, m.HEAD_MULT, s.MEANING FROM WORDMULT m LEFT JOIN SENSES s '
+        'ON s.WORD_ID = m.WORD_ID AND s.MULT_NO = m.MULT_NO '
+        'ORDER BY CAST(m.WORD_ID AS INTEGER), CAST(m.MULT_NO AS INTEGER), s.SENSE_NO').fetchall()
+    # An entry's idioms and compounds (MULT_NO > 0) with their first meaning, for a main meaning that
+    # only points to them ("Kişi adı olarak aşağıdaki deyimlerde geçer", Ali): the later editions name
+    # them in the meaning itself, and without them the 2007 text says nothing.
+    subs = {}
+    for wid, mult, w, meaning in rows:
+        if mult != '0' and w and meaning and meaning.strip():
+            m = re.fullmatch(r'"(.+)" anlamında kullanılır', meaning.strip())
+            subs.setdefault(wid, {}).setdefault(w.strip(), m.group(1) if m else meaning.strip())
     out = {}
-    for w, meaning in db.execute(
-            'SELECT m.HEAD_MULT, s.MEANING FROM WORDMULT m LEFT JOIN SENSES s '
-            'ON s.WORD_ID = m.WORD_ID AND s.MULT_NO = m.MULT_NO '
-            'ORDER BY CAST(m.WORD_ID AS INTEGER), CAST(m.MULT_NO AS INTEGER), s.SENSE_NO'):
+    for wid, mult, w, meaning in rows:
         w = (w or '').strip()
         if w:
             out.setdefault(w, [])
             if meaning and meaning.strip():
-                out[w].append(meaning.strip())
+                meaning = meaning.strip()
+                if mult == '0' and 'aşağıdaki' in meaning and meaning.endswith('geçer') and subs.get(wid):
+                    meaning = meaning.replace('aşağıdaki', 'şu') + ': ' + '; '.join(
+                        f'{k} ("{v}")' for k, v in subs[wid].items())
+                out[w].append(meaning)
     return out
 
 # ---- the Wayback Machine -----------------------------------------------------------------------------------

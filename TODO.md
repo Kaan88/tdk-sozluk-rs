@@ -76,6 +76,11 @@ runner. Unverified:
   padding right of the text selects a character (seen in a unit-level probe, not by hand), and
   it would add Shift+F10 for the edit menu.
 
+## Kaydırma çubuğu / Scrollbar
+
+- The scrollbar can't be clicked or dragged; only the wheel and the keys scroll. The owner
+  asked for it to be clickable (2026-11-30); not started.
+
 ## Paketler / Packages
 
 - The `.dmg` is not notarised or signed with a Developer ID (that needs a paid Apple developer

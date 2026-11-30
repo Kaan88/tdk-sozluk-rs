@@ -31,6 +31,8 @@ pub struct Prefs {
     pub watch_clipboard: bool,
     /// Check for a newer offline dictionary once a day, and download it.
     pub auto_dict: bool,
+    pub ozel: bool,
+    pub ozel_mask: u16,
     /// Show how an entry used to read (needs `history.sqlite`).
     pub history_notes: bool,
     /// Look for a newer Sözlük at launch (only the macOS application updates itself).
@@ -65,6 +67,8 @@ impl Default for Prefs {
             live: true,
             watch_clipboard: false,
             auto_dict: true,
+            ozel: false,
+            ozel_mask: crate::ozel::Dict::DEFAULT,
             history_notes: true,
             update_check: true,
             dict_checked: 0,
@@ -130,6 +134,8 @@ impl Prefs {
                 "live" => p.live = v != "0",
                 "watch_clipboard" => p.watch_clipboard = v == "1",
                 "auto_dict" => p.auto_dict = v != "0",
+                "ozel" => p.ozel = v == "1",
+                "ozel_mask" => p.ozel_mask = v.parse().unwrap_or(crate::ozel::Dict::DEFAULT),
                 "history_notes" => p.history_notes = v != "0",
                 "update_check" => p.update_check = v != "0",
                 "dict_checked" => p.dict_checked = v.parse().unwrap_or(0),
@@ -171,6 +177,8 @@ impl Prefs {
         w.line("live", b(self.live));
         w.line("watch_clipboard", b(self.watch_clipboard));
         w.line("auto_dict", b(self.auto_dict));
+        w.line("ozel", b(self.ozel));
+        w.line("ozel_mask", &self.ozel_mask.to_string());
         w.line("history_notes", b(self.history_notes));
         w.line("update_check", b(self.update_check));
         w.line("dict_checked", &self.dict_checked.to_string());
@@ -254,8 +262,13 @@ impl Prefs {
 
     /// Puts `w` at the front of the history (kept to 50).
     pub fn visited(&mut self, w: &str) {
-        self.history.retain(|h| h != w);
-        self.history.insert(0, w.to_string());
+        self.visited_in(w, crate::ozel::Scope::All);
+    }
+
+    pub fn visited_in(&mut self, w: &str, scope: crate::ozel::Scope) {
+        let key = crate::ozel::recent_key(w, scope);
+        self.history.retain(|h| h != &key);
+        self.history.insert(0, key);
         self.history.truncate(50);
         self.last = Some(w.to_string());
     }
@@ -286,6 +299,26 @@ mod tests {
         // A settings file from before them leaves both off.
         let p = Prefs::parse(&Prefs::default().render().replace("tray_close=0", ""));
         assert!(!p.tray_close && !p.tray_min);
+    }
+
+    #[test]
+    fn the_special_dictionaries_are_opt_in_and_recent_scope_is_not_the_start_scope() {
+        use crate::ozel::{Dict, Scope, recent};
+        let mut p = Prefs::parse("theme=dark\n");
+        assert!(!p.ozel);
+        assert_eq!(p.ozel_mask, Dict::DEFAULT);
+        assert!(p.ozel_mask & Dict::Osmanlica.bit() == 0);
+        p.ozel = true;
+        p.ozel_mask ^= Dict::Osmanlica.bit();
+        p.visited("kalem");
+        p.visited_in("kalem", Scope::One(Dict::Ads));
+        let loaded = Prefs::parse(&p.render());
+        assert!(loaded.ozel);
+        assert!(loaded.ozel_mask & Dict::Osmanlica.bit() != 0);
+        assert_eq!(recent(&loaded.history[0]), ("kalem", Scope::One(Dict::Ads)));
+        assert_eq!(recent(&loaded.history[1]), ("kalem", Scope::All));
+        assert_eq!(loaded.last.as_deref(), Some("kalem"));
+        assert_eq!(Scope::default(), Scope::All);
     }
 
     #[test]

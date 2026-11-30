@@ -26,11 +26,15 @@ use crate::download;
 use crate::history::{self, History, Note, OldSpelling, Removed, Replaced};
 use crate::instance::Instance as SingleInstance;
 use crate::launch::Launch;
+use crate::ozel::{self, Dict, Scope};
 use crate::prefs::{NameError, Prefs};
 use crate::theme::{Colors, Mode};
 use crate::update::{self, Updater};
 use mdshared_app::backdrop::Backdrop;
 use mdshared_app::updater;
+use std::sync::atomic::Ordering;
+
+pub mod other;
 
 pub const COMPACT: (f32, f32) = (420.0, 660.0);
 pub const FULL: (f32, f32) = (1120.0, 740.0);
@@ -74,10 +78,14 @@ pub enum Hit {
     Forward,
     Search,
     ClearSearch,
+    ScopeMenu,
+    ScopeClear,
+    Suggestions,
     Tab(Tab),
     Result(usize),
     /// A headword to open (a compound, a variant, a pinned word, a synonym).
     Open(String),
+    Recent(String, Scope),
     CopyHead,
     PinHead,
     Unpin(String),
@@ -104,6 +112,14 @@ pub enum Hit {
     DictAuto,
     /// Check for a newer offline dictionary now.
     DictCheck,
+    OzelToggle,
+    OzelCheck,
+    OzelDelete,
+    OzelShow(Dict),
+    OzelRow(Dict),
+    OzelMore(Dict),
+    OzelSite,
+    OzelAudio(String),
     /// The notes on how an entry used to read, on or off.
     DbHistory,
     /// A reworded line of the Changes box (its index): its older wording opens or closes.
@@ -126,6 +142,10 @@ pub enum Msg {
     Live(String, Result<Option<String>, String>),
     /// From the offline dictionary's worker.
     Dict(download::Event),
+    OzelDownload(download::OzelEvent),
+    OzelIndex(u64, ozel::Index),
+    OzelLive(u64, String, Dict, Result<Vec<serde_json::Value>, String>),
+    OzelAudioFailed,
     /// From the updater's threads (macOS).
     Update(updater::Event),
     /// The tray icon has something to say: take it with `Tray::events`.
@@ -162,6 +182,7 @@ pub struct Sozluk {
     pub sel: usize,
     /// The query the results are for; the list shows while it differs from the open word.
     pub results_for: String,
+    pub other: other::Other,
 
     pub current: Option<String>,
     pub lookup: Lookup,
@@ -176,8 +197,8 @@ pub struct Sozluk {
     /// TDK no longer has, its last entry.
     pub replaced: Option<Replaced>,
     pub removed: Option<Removed>,
-    pub back: Vec<String>,
-    pub forward: Vec<String>,
+    pub back: Vec<(String, Scope)>,
+    pub forward: Vec<(String, Scope)>,
     pub live_tx: Option<Sender<String>>,
     pub live_pending: HashSet<String>,
     pub live_error: Option<String>,
@@ -215,6 +236,9 @@ pub struct Sozluk {
     pub kept: HashSet<String>,
     /// `--demo-switch`: flip the theme once, 1.5 s after start (to watch the transition).
     pub demo_switch: bool,
+    demo_shot: Option<PathBuf>,
+    demo_action: Option<String>,
+    take_demo_shot: bool,
     pub blink: Option<Duration>,
     pub counts: Option<(u64, u64, u64)>,
     pub cache_n: u64,
@@ -335,6 +359,10 @@ impl Sozluk {
             download::install_pending(d);
             download::install_extra_pending(d, &download::REPLACED);
             download::install_extra_pending(d, &download::HISTORY);
+            download::clean_ozel_startup(d);
+            if prefs.ozel {
+                download::install_extra_pending(d, &download::OZEL);
+            }
         }
         let store = Store::open(data_dir.as_deref());
         let history = History::open(data_dir.as_deref());
@@ -353,6 +381,7 @@ impl Sozluk {
             results: Vec::new(),
             sel: 0,
             results_for: String::new(),
+            other: other::Other::default(),
             current: None,
             lookup: Lookup::Missing,
             history,
@@ -389,6 +418,9 @@ impl Sozluk {
             popup: None,
             kept: HashSet::new(),
             demo_switch: false,
+            demo_shot: None,
+            demo_action: None,
+            take_demo_shot: false,
             blink: None,
             counts: None,
             cache_n: 0,
@@ -402,6 +434,12 @@ impl Sozluk {
             updater: Updater::detect(),
             restart: Rc::default(),
         };
+        if s.prefs.ozel {
+            s.other.enabled.store(true, Ordering::Relaxed);
+            s.other.load(s.data_dir.as_deref());
+        } else {
+            s.other.read_snapshot_files(s.data_dir.as_deref());
+        }
         if let Some(w) = s.prefs.last.clone() {
             s.open_word(&w, false);
         }
@@ -414,6 +452,10 @@ impl Sozluk {
 
     pub fn full(&self) -> bool {
         self.prefs.full
+    }
+
+    pub fn demo_capture(&self) -> bool {
+        self.demo_shot.is_some()
     }
 
     // ---- navigation ---------------------------------------------------------------------------
@@ -466,8 +508,16 @@ impl Sozluk {
         }
         self.dict_busy = true;
         self.dict = Some(download::Event::Checking);
+        let ozel = self.prefs.ozel.then(|| self.other.begin_check()).flatten();
         let proxy = cx.proxy();
-        std::thread::spawn(move || download::run(&dir, &|e| proxy.send(Msg::Dict(e))));
+        std::thread::spawn(move || {
+            let status = download::run(&dir, &|e| proxy.send(Msg::Dict(e)));
+            if let Some(enabled) = ozel {
+                download::run_ozel(&dir, &enabled, Some(status), &|e| {
+                    proxy.send(Msg::OzelDownload(e))
+                });
+            }
+        });
     }
 
     /// [`Self::start_dict`] for a check nobody asked for: the time is kept, so that a failed one
@@ -509,6 +559,7 @@ impl Sozluk {
                         );
                     }
                 }
+                self.maybe_ozel_check(cx);
                 cx.request_redraw_all();
                 return;
             }
@@ -531,6 +582,7 @@ impl Sozluk {
             _ => {}
         }
         self.dict = Some(e);
+        self.maybe_ozel_check(cx);
         cx.request_redraw_all();
     }
 
@@ -602,20 +654,50 @@ impl Sozluk {
 
     /// Opens a headword. `push` keeps the one open now for Back.
     pub fn open_word(&mut self, w: &str, push: bool) {
-        if self.current.as_deref() == Some(w) {
+        self.open_scoped(w, self.scope(), push, push);
+    }
+
+    fn open_scoped(&mut self, w: &str, scope: Scope, push: bool, explicit: bool) {
+        let scope = scope.effective(self.prefs.ozel, self.prefs.ozel_mask);
+        if self.prefs.ozel {
+            self.other.scope = scope;
+        }
+        if self.current.as_deref() == Some(w) && self.other.shown_in == scope {
             self.results_for = self.search.text().to_string();
             self.search.select_all();
+            if explicit
+                && self.prefs.ozel
+                && !self
+                    .other
+                    .rows
+                    .iter()
+                    .any(|r| matches!(r.state, other::State::Pending))
+                && self
+                    .other
+                    .rows
+                    .iter()
+                    .any(|r| matches!(r.state, other::State::Missing | other::State::Failed))
+            {
+                self.other.reload(Some(w), self.prefs.ozel_mask, true);
+            }
             return;
         }
         if push && let Some(c) = self.current.take() {
-            self.back.push(c);
+            self.back.push((c, self.other.shown_in));
             self.forward.clear();
         }
+        self.other.shown_in = scope;
         self.current = Some(w.to_string());
+        // The existing subtitle tools can still use a local GTS entry. The entry column,
+        // suggestions and network queries, however, follow the requested scope.
         self.lookup = self.store.lookup(w);
         self.refresh_notes();
         self.live_error = None;
-        self.prefs.visited(w);
+        if scope == Scope::All {
+            self.prefs.visited(w);
+        } else {
+            self.prefs.visited_in(w, scope);
+        }
         self.search.set_text(w);
         // Selected, so the next word typed replaces it; End or an arrow edits it instead.
         self.search.select_all();
@@ -623,6 +705,9 @@ impl Sozluk {
         self.scroll[0] = 0.0;
         self.page_dir = 0.0;
         self.page_epoch += 1;
+        if self.prefs.ozel {
+            self.other.reload(Some(w), self.prefs.ozel_mask, explicit);
+        }
         self.ask_live_if_missing();
     }
 
@@ -662,6 +747,9 @@ impl Sozluk {
         self.notes_open.clear();
         self.old_spelling = None;
         self.removed = None;
+        if !self.other.shown_in.gts() {
+            return;
+        }
         let Some(w) = self.current.clone() else {
             return;
         };
@@ -692,7 +780,8 @@ impl Sozluk {
         let Some(w) = self.current.clone() else {
             return;
         };
-        if !matches!(self.lookup, Lookup::Missing) || !self.prefs.live {
+        if !self.other.shown_in.gts() || !matches!(self.lookup, Lookup::Missing) || !self.prefs.live
+        {
             return;
         }
         if self.live_blocked_until.is_some_and(|t| t > Instant::now()) {
@@ -707,35 +796,46 @@ impl Sozluk {
     }
 
     pub fn go_back(&mut self) {
-        if let Some(w) = self.back.pop() {
+        if let Some((w, scope)) = self.back.pop() {
             if let Some(c) = self.current.take() {
-                self.forward.push(c);
+                self.forward.push((c, self.other.shown_in));
             }
-            self.open_word(&w, false);
+            self.open_scoped(&w, scope, false, true);
         }
     }
 
     pub fn go_forward(&mut self) {
-        if let Some(w) = self.forward.pop() {
+        if let Some((w, scope)) = self.forward.pop() {
             if let Some(c) = self.current.take() {
-                self.back.push(c);
+                self.back.push((c, self.other.shown_in));
             }
-            self.open_word(&w, false);
+            self.open_scoped(&w, scope, false, true);
         }
     }
 
     pub fn update_results(&mut self) {
-        let q = self.search.text().to_string();
-        self.results = self
-            .ix
-            .search(&q, 60)
-            .into_iter()
-            .map(str::to_string)
-            .collect();
-        self.sel = 0;
-        self.results_for = String::new();
+        self.rebuild_results();
         if self.tab != Tab::Lookup {
             self.set_tab(Tab::Lookup);
+        }
+    }
+
+    fn rebuild_results(&mut self) {
+        let q = self.search.text().to_string();
+        self.results = if self.prefs.ozel {
+            self.other.scope = self.scope();
+            self.other.suggestions(&self.ix, &q, self.prefs.ozel_mask)
+        } else {
+            self.ix
+                .search(&q, 60)
+                .into_iter()
+                .map(str::to_string)
+                .collect()
+        };
+        self.sel = 0;
+        self.results_for = String::new();
+        if self.prefs.ozel {
+            self.other.preview_visible(&self.results);
         }
     }
 
@@ -770,6 +870,23 @@ impl Sozluk {
     /// Does what a command line asks, at start or when a second launch hands one over. `--demo`
     /// and `--demo-switch` are the start's own and are not read here.
     pub fn apply_launch(&mut self, l: &Launch) {
+        if l.demo {
+            self.demo_shot.clone_from(&l.demo_shot);
+            self.demo_action.clone_from(&l.demo_action);
+            if l.demo_shot.is_some() {
+                self.prefs.full_size = Some((1120.0, 900.0));
+            }
+        }
+        if l.demo && l.demo_ozel {
+            self.prefs.ozel = true;
+            self.prefs.live = false;
+            self.other.enabled.store(true, Ordering::Relaxed);
+            self.other.demo_pending = l.demo_ozel_pending;
+            if l.demo_ozel_progress {
+                self.other.update = Some(download::OzelEvent::Progress(69 << 20, Some(100 << 20)));
+            }
+            self.other.load(self.data_dir.as_deref());
+        }
         if let Some(lang) = l.lang {
             self.prefs.lang = lang;
             crate::lang::set(lang);
@@ -1198,6 +1315,22 @@ impl Sozluk {
                 self.set_tab(Tab::Lookup);
                 self.open_word(&w, true);
             }
+            Hit::Recent(w, scope) => {
+                self.set_tab(Tab::Lookup);
+                self.open_scoped(&w, scope, true, true);
+            }
+            Hit::ScopeMenu
+            | Hit::ScopeClear
+            | Hit::OzelToggle
+            | Hit::OzelCheck
+            | Hit::OzelDelete
+            | Hit::OzelShow(_)
+            | Hit::OzelRow(_)
+            | Hit::OzelMore(_)
+            | Hit::OzelSite
+            | Hit::OzelAudio(_) => {
+                self.activate_ozel(cx, h);
+            }
             Hit::CopyHead => {
                 if let Some(w) = self.current.clone() {
                     self.copy(cx, &w);
@@ -1348,7 +1481,7 @@ impl Sozluk {
             Hit::Search => self.focus_search(),
             Hit::CheckField => self.set_focus(Some(Field::Check)),
             Hit::NameField => self.set_focus(Some(Field::Name)),
-            Hit::Title | Hit::Content => {}
+            Hit::Title | Hit::Content | Hit::Suggestions => {}
         }
         cx.request_redraw_all();
     }
@@ -1399,6 +1532,7 @@ impl Sozluk {
     /// page caches back. The host does the same with what it draws with
     /// (`Config::release_when_hidden`).
     fn release_memory(&self) {
+        self.other.release_memory();
         self.store.release_memory();
         if let Some(h) = &self.history {
             h.release_memory();
@@ -1561,6 +1695,12 @@ impl Sozluk {
         let m = k.mods;
         // Shortcuts first.
         match (&name, m.ctrl, m.shift, m.alt) {
+            (KeyName::Down, false, false, true)
+                if self.prefs.ozel && self.focus == Some(Field::Search) =>
+            {
+                self.open_scope_menu();
+                return;
+            }
             (KeyName::Char('k' | 'l'), true, false, false)
             | (KeyName::F(3), false, false, false) => {
                 self.set_tab(Tab::Lookup);
@@ -1640,11 +1780,32 @@ impl Sozluk {
             }
             match name {
                 KeyName::Down if self.showing_results() => {
-                    self.sel = (self.sel + 1).min(self.results.len().saturating_sub(1));
+                    if !self.prefs.ozel || self.other.suggestion_picked {
+                        self.sel = (self.sel + 1).min(self.results.len().saturating_sub(1));
+                    }
+                    self.reveal_suggestion();
                 }
-                KeyName::Up if self.showing_results() => self.sel = self.sel.saturating_sub(1),
+                KeyName::Up if self.showing_results() => {
+                    self.sel = self.sel.saturating_sub(1);
+                    self.reveal_suggestion();
+                }
                 KeyName::Enter => {
-                    if self.showing_results() {
+                    if self.prefs.ozel {
+                        let selected = self
+                            .showing_results()
+                            .then(|| self.results.get(self.sel))
+                            .flatten()
+                            .map(String::as_str);
+                        if let Some(w) = self.other.submitted(
+                            &self.ix,
+                            self.search.text(),
+                            selected,
+                            self.prefs.ozel_mask,
+                        ) {
+                            self.set_tab(Tab::Lookup);
+                            self.open_word(&w, true);
+                        }
+                    } else if self.showing_results() {
                         if let Some(w) = self.results.get(self.sel).cloned() {
                             self.open_word(&w, true);
                         }
@@ -1708,6 +1869,18 @@ impl Sozluk {
         let max = (self.content_h - self.view_h).max(0.0);
         self.scroll[i] = (self.scroll[i] + dy).clamp(0.0, max);
     }
+
+    fn reveal_suggestion(&mut self) {
+        if self.prefs.ozel {
+            self.other.suggestion_picked = true;
+            self.other.suggestion_start = self
+                .other
+                .suggestion_start
+                .min(self.sel)
+                .max(self.sel.saturating_sub(4));
+            self.other.preview_visible(&self.results);
+        }
+    }
 }
 
 /// The window's and the taskbar's icon, from the pixels `tools/make_icon.py` writes.
@@ -1763,6 +1936,11 @@ impl App for Sozluk {
 
     fn start(&mut self, cx: &mut Cx<'_, Msg>) {
         self.live_tx = Some(spawn_live(cx.proxy()));
+        self.other.attach(cx.proxy());
+        if self.prefs.ozel {
+            self.reload_ozel();
+            self.other.resume_at_start(self.current.as_deref());
+        }
         let proxy = cx.proxy();
         self.instance.attach(cx.window(), move || {
             proxy.send(Msg::Handover);
@@ -1797,6 +1975,10 @@ impl App for Sozluk {
         self.sync_tray(cx);
         if self.demo_switch {
             cx.timer_at("demo-switch", cx.now() + Duration::from_millis(1500));
+        }
+        if self.demo_shot.is_some() {
+            cx.timer_at("demo-action", cx.now() + Duration::from_millis(450));
+            cx.timer_at("demo-shot", cx.now() + Duration::from_millis(1050));
         }
     }
 
@@ -1852,12 +2034,79 @@ impl App for Sozluk {
             self.set_mode(cx, next);
             cx.request_redraw_all();
         }
+        if name == "demo-action" && self.prefs.ozel {
+            match self.demo_action.as_deref() {
+                Some("open-ads") => {
+                    self.activate(cx, Hit::OzelRow(Dict::Ads));
+                    self.scroll[Tab::Lookup.index()] = 245.0;
+                }
+                Some("other-only") => {
+                    if let Some(dict) = self
+                        .other
+                        .rows
+                        .iter()
+                        .find(|r| r.count() > 0)
+                        .map(|r| r.dict)
+                    {
+                        self.activate(cx, Hit::OzelRow(dict));
+                    }
+                }
+                Some("scope-menu") => self.activate(cx, Hit::ScopeMenu),
+                Some("scope-ads") => self.choose_scope(Scope::One(Dict::Ads)),
+                Some("scope-typing") => {
+                    self.search.set_text("kaleme");
+                    self.search
+                        .key(mdshared_ui::textfield::EditKey::End, false, false);
+                    self.choose_scope(Scope::One(Dict::Ads));
+                }
+                Some("scope-public-typing") => {
+                    self.search.set_text("kalem bal");
+                    self.search
+                        .key(mdshared_ui::textfield::EditKey::End, false, false);
+                    self.choose_scope(Scope::Other);
+                }
+                Some("scope-other") => self.choose_scope(Scope::Other),
+                Some("scope-gts") => self.choose_scope(Scope::Gts),
+                Some(action) => {
+                    if let Some(d) = action.strip_prefix("scope:").and_then(Dict::from_id) {
+                        self.choose_scope(Scope::One(d));
+                    }
+                }
+                _ => {}
+            }
+            cx.request_redraw_all();
+        }
+        if name == "demo-shot" && self.demo_shot.is_some() {
+            self.take_demo_shot = true;
+            cx.request_redraw_all();
+        }
     }
 
     fn message(&mut self, cx: &mut Cx<'_, Msg>, m: Msg) {
         let (w, r) = match m {
             Msg::Live(w, r) => (w, r),
             Msg::Dict(e) => return self.dict_event(cx, e),
+            Msg::OzelDownload(e) => return self.ozel_event(cx, e),
+            Msg::OzelIndex(id, index) => {
+                if self.other.accept_index(id, index) && self.showing_results() {
+                    self.rebuild_results();
+                    cx.request_redraw_all();
+                }
+                if self.finish_ozel_delete() {
+                    cx.request_redraw_all();
+                }
+                return;
+            }
+            Msg::OzelLive(id, w, d, answer) => {
+                self.other.answer(id, &w, d, answer);
+                cx.request_redraw_all();
+                return;
+            }
+            Msg::OzelAudioFailed => {
+                self.toast(cx, tl("Ses çalınamadı", "Could not play audio"));
+                cx.request_redraw_all();
+                return;
+            }
             Msg::Update(e) => return self.update_event(cx, e),
             Msg::Tray => return self.tray_events(cx),
             Msg::Handover => {
@@ -1873,7 +2122,7 @@ impl App for Sozluk {
         match r {
             Ok(json) => {
                 self.store.remember(&w, json.as_deref());
-                if self.current.as_deref() == Some(w.as_str()) {
+                if self.other.shown_in.gts() && self.current.as_deref() == Some(w.as_str()) {
                     self.lookup = self.store.lookup(&w);
                     self.refresh_notes();
                     self.page_epoch += 1;
@@ -1895,6 +2144,13 @@ impl App for Sozluk {
         match event {
             Event::PointerMove { x, y } => {
                 self.pointer = (x, y);
+                if let Some(menu) = &mut self.other.menu {
+                    if menu.route_pointer(x, y).changed {
+                        cx.request_redraw_all();
+                    }
+                    cx.set_cursor(mdshared_ui::cursor::Cursor::Default);
+                    return;
+                }
                 if let Some((menu, _)) = &mut self.popup {
                     if menu.pointer(x, y, cx.now()) {
                         cx.request_redraw_all();
@@ -1921,6 +2177,31 @@ impl App for Sozluk {
             }
             Event::PointerLeave => {
                 self.hover = None;
+                if let Some(menu) = &mut self.other.menu {
+                    let _ = menu.route_pointer(-1.0, -1.0);
+                }
+                cx.request_redraw_all();
+            }
+            Event::Press {
+                x,
+                y,
+                button: Button::Left,
+                ..
+            } if self.other.menu.is_some() => {
+                if let Some(menu) = &mut self.other.menu {
+                    match menu.click(x, y) {
+                        Outcome::Chosen(scope) => self.choose_scope(scope),
+                        Outcome::Close | Outcome::Outside => self.other.menu = None,
+                        _ => {}
+                    }
+                }
+                cx.request_redraw_all();
+            }
+            Event::Press {
+                button: Button::Right,
+                ..
+            } if self.other.menu.is_some() => {
+                self.other.menu = None;
                 cx.request_redraw_all();
             }
             Event::Press {
@@ -2029,6 +2310,29 @@ impl App for Sozluk {
                 }
             }
             Event::Wheel { dy, .. } => {
+                if let Some(menu) = &mut self.other.menu {
+                    let (x, y) = self.pointer;
+                    if menu.route_wheel(x, y, -dy).changed {
+                        cx.request_redraw_all();
+                    }
+                    return;
+                }
+                if self.prefs.ozel
+                    && self.showing_results()
+                    && self
+                        .hit_at(self.pointer.0, self.pointer.1)
+                        .is_some_and(|h| matches!(h, Hit::Result(_) | Hit::Suggestions))
+                {
+                    let start = &mut self.other.suggestion_start;
+                    *start = if dy < 0.0 {
+                        (*start + 1).min(self.results.len().saturating_sub(5))
+                    } else {
+                        start.saturating_sub(1)
+                    };
+                    self.other.preview_visible(&self.results);
+                    cx.request_redraw_all();
+                    return;
+                }
                 if let Some((menu, _)) = &mut self.popup {
                     let (x, y) = self.pointer;
                     if menu.wheel(x, y, -dy) {
@@ -2040,6 +2344,21 @@ impl App for Sozluk {
                 cx.request_redraw_all();
             }
             Event::Key(k) => {
+                if let Some(menu) = &mut self.other.menu {
+                    match k.name {
+                        Some(KeyName::Down) if !k.mods.alt => menu.step(true),
+                        Some(KeyName::Up) => menu.step(false),
+                        Some(KeyName::Enter) => {
+                            if let Some(scope) = menu.chosen() {
+                                self.choose_scope(scope);
+                            }
+                        }
+                        Some(KeyName::Escape | KeyName::Down) => self.other.menu = None,
+                        _ => {}
+                    }
+                    cx.request_redraw_all();
+                    return;
+                }
                 if let Some((menu, _)) = &mut self.popup {
                     if let Some(name) = &k.name {
                         let outcome = menu.key(name);
@@ -2053,7 +2372,8 @@ impl App for Sozluk {
                 cx.request_redraw_all();
             }
             Event::Text(t) => {
-                if let Some(f) = self.focus
+                if self.other.menu.is_none()
+                    && let Some(f) = self.focus
                     && self.field_mut(f).insert(&t)
                 {
                     self.field_changed(f);
@@ -2061,7 +2381,8 @@ impl App for Sozluk {
                 cx.request_redraw_all();
             }
             Event::Preedit(preedit) => {
-                if let Some(f) = self.focus
+                if self.other.menu.is_none()
+                    && let Some(f) = self.focus
                     && self.field_mut(f).set_preedit(preedit)
                 {
                     cx.request_redraw_all();
@@ -2085,6 +2406,7 @@ impl App for Sozluk {
                 }
                 self.cancel_pointers(cx);
                 self.popup = None;
+                self.other.menu = None;
                 // A button held when the window lost the mouse does not act on a later release.
                 self.pressed = None;
                 if !on && let Some(f) = self.focus {
@@ -2095,6 +2417,10 @@ impl App for Sozluk {
                     self.search.select_all();
                 }
                 cx.request_redraw_all();
+            }
+            Event::PressLost { .. } => {
+                self.cancel_pointers(cx);
+                self.pressed = None;
             }
             Event::Scale(scale) => {
                 self.field_pointers = std::array::from_fn(|_| Pointer::system(scale));
@@ -2177,6 +2503,14 @@ impl App for Sozluk {
 
     fn draw(&mut self, cx: &mut Cx<'_, Msg>, p: &mut mdshared_ui::gfx::Painter, _damage: Rect) {
         crate::draw::frame(self, cx, p);
+        if std::mem::take(&mut self.take_demo_shot)
+            && let Some(path) = &self.demo_shot
+        {
+            if let Err(error) = p.bmp.write_png(path) {
+                eprintln!("sozluk: could not capture demo frame: {error}");
+            }
+            self.quit(cx);
+        }
     }
 }
 

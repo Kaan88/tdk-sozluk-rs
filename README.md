@@ -71,6 +71,42 @@ yazılır. Göndermeler (`► nişanlı`) tıklanınca hedefini açar. Yazım fa
 yan bölmede "TDK'deki öteki yazımlar" ile gösterilir. Başlıkta sabitleme yıldızı ve kopyalama
 düğmesi bulunur; Geri ve İleri düğmeleri açılan maddeler arasında gezdirir.
 
+### TDK'nin öbür sözlükleri
+
+**Ayarlar → TDK'nin öbür sözlükleri → İndir ve maddelerin altında göster** öntanımlı olarak
+kapalıdır. Açınca Sözlük `ozel.sqlite` dosyasını denetler. **Ara** sayfasında Birleşik sözcükler
+ve Değişiklikler'in ardından, sonuç gelen sözlükler sayılarıyla görünür. Satırlar başta kapalıdır;
+oklarına tıklayınca açılır. Eski derlemeler **Eski TDK verisi** diye işaretlenir.
+
+Arama kutusunun sağındaki **Tümü** düğmesiyle (ya da kutudayken **Alt+↓**) yalnızca Güncel Türkçe
+Sözlük'ü, yalnızca öbür sözlükleri veya tek bir sözlüğü seçin. Oklarla gezinip Enter'a basın;
+Esc menüyü kapatır. **Öbür sözlükler** görünümünde sözlükler açık ve ayrı bölümlerdir. Tek sözlük
+görünümünde, örneğin, atasözleri ve deyimler ayrı başlıklar altında toplanır. Daraltılmış arama,
+**Son bakılanlar**'a `kalem · ADS` biçiminde eklenir. **✕** veya **Tümünde ara** kapsamı kaldırır;
+uygulama yeniden açıldığında kapsam yine **Tümü**'dür.
+
+**Tümü** ve **Öbür sözlükler** önerilerinde `ozel_words`, yani dosyadaki TDK ortak sözcük listesi
+de kullanılır. Arap harfli sözcükler önerilmez. Bu listede hangi sözcüğün hangi sözlüğe ait olduğu
+yazmadığı için tek sözlük kapsamında yalnızca o sözlükte bulunduğu bilinen başlıklar önerilir.
+Öneriyi tıklamak veya oklarla seçip Enter'a basmak onu açar. Tek sözlükte veya **Öbür sözlükler**
+kapsamında öneri seçmeden Enter'a basmak yazılan sözü arar. Ayarlar'da hangi sözlüklerin
+gösterileceğini seçebilirsiniz; Osmanlıca başta gizlidir. Aynı kartta **Önbellekteki söz** satırı,
+sunucunun bildirdiği önbellekteki ve toplam söz sayılarını gösterir. İndirme sırasında ilerleme
+çubuğu indirilen baytları gösterir. **Şimdi denetle** yalnızca bu dosyayı denetler. **Dosyayı sil**,
+özellik kapalıyken de `ozel.sqlite` ve ona ait indirme dosyalarını temizler; başka bir sözlüğü
+ya da saklanan canlı yanıtları silmez.
+
+İstenen söz önce indirilen dosyada, başlıkta göründüğü yazımla aranır. Dosyada “bulunamadı” kaydı
+varsa o sözlük için hiçbir şey gösterilmez ve TDK'ye tekrar sorulmaz. Kayıt yoksa Atasözleri ve
+Deyimler ya da Kişi Adları'nın eski derlemesine bakılır: Türkçe küçük harfe indirgenen ve düzeltme
+işaretleri katlanan sorgu, `search_text` alanındaki tam sözcüklerle karşılaştırılır; anlamlar
+aranmaz. Bu tam sözcük kuralı yalnızca eski derleme için geçerlidir; indirilen ve canlı TDK
+yanıtlarındaki kayıtlar ayıklanmaz. Sonra saklanan canlı yanıtlara bakılır. Canlı sorgu Türkçe
+küçük harfle gider, yanıt başlıktaki yazımla saklanır. Boş canlı yanıtlar bir gün, öteki canlı
+yanıtlar yenileriyle değiştirilene kadar saklanır. TDK yanıt vermezse **ozel.sozluk.gov.tr'de aç**
+bağlantısı çıkar.
+Anahtar kapalıyken bu özelliğin hiçbir isteği yapılmaz.
+
 ### Dar ve geniş görünüm
 
 **Dar** görünüm, altyazı düzenleyicisinin yanında durmak için 420 × 660'lık bir penceredir
@@ -247,28 +283,30 @@ seçilir; sağ tık **Kes, Kopyala, Yapıştır, Tümünü seç** menüsünü a�
 
 ### Sunucudan neler inip ne zaman
 
-Üç dosya vardır; hepsi isteğe bağlıdır ve uygulama onları **yalnızca okur**:
+Dört dosya vardır; hepsi isteğe bağlıdır ve uygulama onları **yalnızca okur**:
 
 | Dosya | İçeriği |
 |---|---|
 | `gts.sqlite` | TDK'nin güncel sözlüğü, başka bir şey değil. |
 | `replaced.sqlite` | TDK'nin 2026-11-28'den beri değiştirdiği ya da kaldırdığı maddeler ("TDK'de artık yok" uyarısı ve Değişiklikler notları). |
 | `history.sqlite` | Eski sürümlerin arşivi: 2007, 2019, 2023 ve 2024 kopyaları ve Wayback Machine'deki eski TDK sayfaları. Sunucuda `tools/build-history.py` ile üretilir. |
+| `ozel.sqlite` | TDK'nin on özel sözlüğü ve iki tarihî derleme. Yalnızca anahtar açıkken, öteki dosyalardan sonra indirilir. |
 
 Sözlük açılırken ve açık kaldığı sürece günde en çok bir kez (Ayarlar'daki "Günde bir kez
 denetle" anahtarı açıkken) sunucunun `status.json` dosyasına bakar. Bir dosya, ancak sunucudaki
 kopyanın SHA-256 sağlaması değişmişse indirilir; indirilen dosya açılıp denetlenir ve ancak
 sağlam çıkarsa yerine konur (eski `gts.sqlite`, `gts.sqlite.prev` olarak kalır). Otomatik bir
 denetim başarısız olursa bir sonrakisi altı saat bekler; "Şimdi denetle" düğmesi hemen çalışır.
-Geçmiş dosyalarının bir hatası sözlüğün kendisini hiçbir zaman etkilemez. `--demo` ile hiçbir
-şey indirilmez.
+Geçmiş dosyalarının veya `ozel.sqlite` dosyasının bir hatası öteki sözlük dosyalarını etkilemez.
+`ozel.sqlite.gz` bellek yerine dosyaya açılır ve açılmış dosyanın 1 GiB'ı aşmasına izin verilmez.
+`--demo` ile kendiliğinden hiçbir şey indirilmez.
 
 ### Uygulamanın yazdıkları
 
-Sözlük yukarıdaki üç dosyanın içine yazmaz; yalnızca açıp okur, yenileri indiğinde dosyanın
+Sözlük yukarıdaki dört dosyanın içine yazmaz; yalnızca açıp okur, yenileri indiğinde dosyanın
 tamamı değişir. Veri klasöründe kendi yazdığı iki dosya vardır: `settings.ini` (ayarlar,
 sabitlenenler, son bakılanlar) ve `live-cache.sqlite` (eksik bir madde istenince sozluk.gov.tr'den
-alınan yanıtlar).
+ve öbür sözlüklerin özel API'sinden alınan yanıtlar ayrı tablolarda).
 
 ### Veri klasörü
 
@@ -305,6 +343,7 @@ sırayla `$SOZLUK_HISTORY`'de, veri klasöründe ve programın yanında aranır.
 | Tuş | İşlev |
 |---|---|
 | Ctrl+K, Ctrl+L, F3 | Ara |
+| Alt+↓ (arama kutusunda) | Arama kapsamı (öbür sözlükler açıksa) |
 | Yukarı, Aşağı, Enter, Esc | Eşleşme seç, aç, listeyi kapat ya da temizle |
 | Herhangi bir yerde yazmak | Aramayı başlatır |
 | Ctrl+1 … Ctrl+4 | Ara, Denetle, Sabitlenen, Ayarlar |
@@ -346,6 +385,14 @@ cargo test
 açılıştan 1,5 sn sonra değiştirir. Aynı seçenekler `--demo` olmadan da geçerlidir; Sözlük açıksa
 [açık pencereye uygulanır](#tek-pencere), açık bir demo penceresi varsa yeni `--demo` açılışı da
 ona devredilir.
+
+Öbür sözlüklerin çevrimdışı demosu için `python tools/ozel-fixture.py <geçici-klasör>` ile örnek
+dosyaları üretin. `--sample <ozel.sqlite>` verirseniz gerçek örnek dosya geçici klasöre kopyalanır;
+asıl dosya değişmez. Windows'ta `LOCALAPPDATA`'yı bu klasöre, `SOZLUK_DB`'yi altındaki
+`sozluk/gts.sqlite` dosyasına yöneltin ve `sozluk --demo --demo-ozel --full --word kalem` çalıştırın.
+`--demo-ozel-pending` eksik bir söz için beklemeyi, `--demo-ozel-progress` Ayarlar'daki örnek
+indirme ilerlemesini ağsız gösterir. Yalnızca demoda, `--demo-shot <yol.png>` açılan pencerenin
+görüntüsünü dosyaya yazar ve pencereyi kapatır.
 
 macOS'ta `--install-update` pencere açmadan yeni sürümü kurar. `SOZLUK_UPDATE_MANIFEST` başka bir
 bildirim dosyasının (yalnızca `https`) adresini verir; sürüm derlemesi onu yalnızca

@@ -1,0 +1,634 @@
+{
+  "answers": [
+    {
+      "word": "Deniz",
+      "dictionary": "kisi-ad",
+      "status": "ok",
+      "fetched": "2026-11-30 14:20:00",
+      "data": [
+        {
+          "ad_id": 2444,
+          "ad": "Deniz",
+          "cins": 3,
+          "soyleyis": null,
+          "anlamlar": [
+            {
+              "koken": "T.",
+              "anlam": "1. Yer kabuğunun çukur bölümlerini kaplayan, birbiriyle bağlantılı, tuzlu, büyük su kütlesi. 2. Çok bol.",
+              "cins": 1
+            },
+            {
+              "koken": "T.",
+              "anlam": "1. Yer kabuğunun çukur bölümlerini kaplayan, birbiriyle bağlantılı, tuzlu, büyük su kütlesi. 2. Çok, bol.",
+              "cins": 2
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "word": "aba",
+      "dictionary": "ts",
+      "status": "ok",
+      "fetched": "2026-11-30 14:20:00",
+      "data": [
+        {
+          "kilavuz_id": 1,
+          "kelime": "aba",
+          "kelime_no": "1",
+          "tarama": [
+            {
+              "kelime_id": 1,
+              "kelime": "aba",
+              "anlam": "1. Ana. 2. Nine, anneanne.",
+              "cilt": "1",
+              "resim": "1_1"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "word": "elma",
+      "dictionary": "etms",
+      "status": "ok",
+      "fetched": "2026-11-30 14:20:00",
+      "data": [
+        {
+          "madde": "elma",
+          "maddeGoster": "elma ",
+          "anlam1": "‘pembe veya ak çiçekli bir ağaç (Pirus malus)’",
+          "anlam2": "‘bu ağacın türlü renkte, kokusu hoş, tadı ekşi veya tatlı yemişi’",
+          "anlam3": "",
+          "anlam4": "",
+          "anlam5": "",
+          "anlam6": "",
+          "anlam7": "",
+          "anlam8": "",
+          "aciklama": "Yerel ağızlarda <i>alma </i>olarak kullanılır. Eski kaynaklarda da <i>alma </i>biçimi geçer. Türkçede <i>alma </i>biçiminin <i>elma</i>’ya çevrildiği göze çarpıyor. Türkçe <i>ala </i>> <i>ela </i>örneğinde olduğu gibi.<br> Çağdaş diyalektlerde yaygın olarak geçer: Az <i>alma. </i>-Tkm <i>alma. </i>-TatK <i>alma. </i>-Bşk <i>alma. </i>-Nog <i>alma. </i>-Kzk <i>alma. </i>-Kklp <i>alma. </i>-Krg <i>alma. </i>-Hal <i>alımla</i>. -Tar <i>alma. </i>-Çuv <i>ulma</i>:<i> yıvăś ulmi </i>‘elma’; <i>śӗr ulmi </i>‘patates’.<br> Orta Türkçede <i>almıla </i>olarak geçer. Kâşgarlı Mahmud’a göre Türkler <i>almıla </i>biçimini kullanırlar. Oğuzlar ise <i>almıla </i>yerine <i>alma </i>biçimini kullanırlar. Eski Kıpçakçada da <i>alma </i>olarak geçer.<br> Brockelmann’a göre (OGM 12. §), <i>alımla </i>biçimi haploloji (<i>haplologie</i>) sonunda <i>alma</i>’ya çevrilmiştir.<br> Moğolca<i> alima </i>biçimi Türkçeden alınmıştır (Şçerbak: JaS 97/15, 172). Doerfer’e göre (UAJb l, 1981, 137) Moğolca <i>alima</i>’da orta hece saklanmıştır.<br> Kökenini bilmiyoruz. Brockelmann (OGM 18. § O) <i>almıla</i>’nın köken bakımından açık olmadığını dile getirmiştir. Munkácsi (KSz 6: 376) Hint-Avrupa dillerinden kalma bir alıntı olduğunu ortaya koymuştur. Onun verdiği biçimin ‘saftig, unreif’ anlamına geldiği anlaşılıyor (Charpentier: ZDMG 73: 142). Ramstedt (SKE 135) Orta Türkçe <i>alımla </i>biçiminden yola çıkarak <i>*li̮m </i>biçimiyle birleştirmiştir.<br> Daha sonra Tomaschek (Ksz VI, 1905, 376) İran biçimlerini de katmıştır.<br> Räsänen (V 18a) ve Clauson ( ED 146) birbirine benzer rekonstrüksiyonlar yapmışlardır. Sevortyan (ÊSTJa 1974, 138) Türkçe <i>alma</i>’nın kökeniyle uğraşırken <i>alma</i> ve <i>almıla</i> (Kâşgarlı Mahmud) gibi izole biçimler üzerinde durmuştur.<br> Moğol dillerinde Türkçe biçimlere yakın biçimler göze çarpar: Monguorca <i>alim</i> ‘elma’, Ordosça <i>alima,</i> Kalmıkça <i>almʼn</i>. Leksika’ya göre (145) <i>alma</i>’ya nispetle <i>alima</i> biçimi ikincildir: <i>Almıla</i> biçimi <i>alma + la </i>(krş. <i>tün</i> ~ <i>tünlä</i>) olarak açıklanabilir. <i>Almala</i> biçiminde vurgusuz <i>a</i> gücünü yitirerek <i>ı</i>’ya dönüşmüştür (<i>almala</i> > <i>almıla</i>).<br> Macarca <i>alma </i>biçimi eski Türk dillerinden kalma bir alıntıdır. bk. Gombocz: BTLw 4; Ligeti: TörK; Doerfer: KhalMat 290. ",
+          "kaynak": "Egorov: ÊS 273; Räsänen: V 18a; Clauson: ED 146; Sevortyan: ÊSTJa 1974, 138; Rédei Róna-Tas: NyK 77: 36; Musaev: LTJa 206-208; Joki: StO 28, 12; Golden: Introduction 30; Şirvaşidze: ST l, 1989, 81; Şçerbak: JaS 97/15, 169, 172.",
+          "tur": "",
+          "bk1": "",
+          "bk2": "",
+          "bk3": "",
+          "bk4": ""
+        }
+      ]
+    },
+    {
+      "word": "kalem",
+      "dictionary": "ads",
+      "status": "ok",
+      "fetched": "2026-11-30 14:20:00",
+      "data": [
+        {
+          "soz_id": 680,
+          "sozum": "âlim unutmuş, kalem unutmamış",
+          "atara": " âlim unutmuş kalem unutmamış unutmak",
+          "anlami": "insan ne kadar bilgili olursa olsun her şeyi aklında tutamayacağı için unutulmaması istenilen şey mutlaka yazılmalıdır.",
+          "anahtar": "unutmak",
+          "turu2": "Atasözü",
+          "gosterim_tarihi": null
+        },
+        {
+          "soz_id": 2068,
+          "sozum": "bir kalem geçmek",
+          "atara": " bir kalem geçmek bir kalem",
+          "anlami": "boş vermek, bir an için göz ardı etmek:<i> 'Üniversiteyi filan bir kalem geçin, liseyi bile okuyamamıştı.' -</i>H. Taner.",
+          "anahtar": "bir kalem",
+          "turu2": "Deyim",
+          "gosterim_tarihi": null
+        },
+        {
+          "soz_id": 3283,
+          "sozum": "bukalemun gibi renkten renge girmek",
+          "atara": " bukalemun gibi renkten renge girmek bukalemun",
+          "anlami": "sürekli düşünce değiştirmek.",
+          "anahtar": "bukalemun",
+          "turu2": "Deyim",
+          "gosterim_tarihi": null
+        },
+        {
+          "soz_id": 4921,
+          "sozum": "eli kalem tutmak",
+          "atara": " eli kalem tutmak elI",
+          "anlami": "1) yazı yazmayı bilmek; 2) düşündüğünü güzel bir anlatımla yazmak:<i> 'Saz sanatkârı bütün kedileri sever. Aynı zamanda eli kalem tuttuğundan sevdiği kedilerin bir bir hikâyesini yazar.' -</i>H. Taner.",
+          "anahtar": "el(I)",
+          "turu2": "Deyim",
+          "gosterim_tarihi": null
+        },
+        {
+          "soz_id": 6633,
+          "sozum": "(herhangi bir nitelikte) kalemi olmak",
+          "atara": " herhangi bir nitelikte kalemi olmak kalem",
+          "anlami": "herhangi bir nitelikte yazı yazabilmek:<i> Güçlü bir kalemi var.</i>",
+          "anahtar": "kalem",
+          "turu2": "Deyim",
+          "gosterim_tarihi": null
+        },
+        {
+          "soz_id": 7713,
+          "sozum": "kâğıt kaleme sarılmak",
+          "atara": " kâğıt kaleme sarılmak kâğıt",
+          "anlami": "hemen yazmaya başlamak:<i> 'Partinin kurulacağını duyunca kâğıda kaleme sarılmış, korkunç bir telgraf yazmıştı.' -</i>Y. Z. Ortaç.",
+          "anahtar": "kâğıt",
+          "turu2": "Deyim",
+          "gosterim_tarihi": null
+        },
+        {
+          "soz_id": 7770,
+          "sozum": "kalem açmak",
+          "atara": " kalem açmak kalem",
+          "anlami": "kalemin ucunu yontup kullanılabilecek bir duruma getirmek.",
+          "anahtar": "kalem",
+          "turu2": "Deyim",
+          "gosterim_tarihi": null
+        },
+        {
+          "soz_id": 7771,
+          "sozum": "kalem kırmak",
+          "atara": " kalem kırmak kalem",
+          "anlami": "<i> huk.</i> idam kararı verildiğinde bir daha idam kararı imzalamamak için hâkim kalemini kırmak.",
+          "anahtar": "kalem",
+          "turu2": "Deyim",
+          "gosterim_tarihi": null
+        },
+        {
+          "soz_id": 7772,
+          "sozum": "kalem oynatmak",
+          "atara": " kalem oynatmak kalem",
+          "anlami": "1) yazı yazmak:<i> 'Namık Kemal'in tek başına kalem oynattığı alanlarda başyazarlar, fıkra yazarları, sanat eleştiricileri yetişir.' -</i>N. Cumalı. 2) bir yazıyı düzeltmek; 3) bir yazıda değişiklik yapmak.",
+          "anahtar": "kalem",
+          "turu2": "Deyim",
+          "gosterim_tarihi": null
+        },
+        {
+          "soz_id": 7773,
+          "sozum": "kaleme almak",
+          "atara": " kaleme almak kalem",
+          "anlami": "bir konuyu yazı durumuna getirmek, yazıyla anlatmak.",
+          "anahtar": "kalem",
+          "turu2": "Deyim",
+          "gosterim_tarihi": null
+        },
+        {
+          "soz_id": 7774,
+          "sozum": "kaleme gelmek",
+          "atara": " kaleme gelmek kalem",
+          "anlami": "yazılabilmek veya anlatılabilmek:<i> 'Köyün harman yerinde anlatımı kaleme gelmez bir çalışma var.' -</i>F. Otyam.",
+          "anahtar": "kalem",
+          "turu2": "Deyim",
+          "gosterim_tarihi": null
+        },
+        {
+          "soz_id": 7775,
+          "sozum": "kaleme (kaleme kâğıda) sarılmak",
+          "atara": " kaleme kaleme kâğıda sarılmak kalem",
+          "anlami": "hemen yazmaya başlamak:<i> 'Hemen kaleme sarıldı. Bir hafta her gece çalışmak suretiyle hikâyesini bitirdi.' -</i>H. E. Adıvar.",
+          "anahtar": "kalem",
+          "turu2": "Deyim",
+          "gosterim_tarihi": null
+        },
+        {
+          "soz_id": 7776,
+          "sozum": "kaleminden çıkmak",
+          "atara": " kaleminden çıkmak kalem",
+          "anlami": "herhangi biri tarafından yazılmak:<i> 'Kurtuluş Savaşı boyunca ciltler tutacak ölçüde telgraf yazışmaları hep kendi kaleminden çıkmıştır.' -</i>N. Cumalı.",
+          "anahtar": "kalem",
+          "turu2": "Deyim",
+          "gosterim_tarihi": null
+        },
+        {
+          "soz_id": 7777,
+          "sozum": "kaleminden kan damlamak",
+          "atara": " kaleminden kan damlamak kalem",
+          "anlami": "1) yazıları acı ve dokunaklı olmak; 2) etkili yazmak:<i> 'Kaleminden kan damlayan kavgacı yazarları sevmiyordu.' -</i>T. Buğra.",
+          "anahtar": "kalem",
+          "turu2": "Deyim",
+          "gosterim_tarihi": null
+        },
+        {
+          "soz_id": 7778,
+          "sozum": "kalemine dolamak",
+          "atara": " kalemine dolamak kalem",
+          "anlami": "1) herhangi bir konuyu sürekli olarak yazmak; 2) bir kimseyi sürekli olarak yazılarıyla kötülemek.",
+          "anahtar": "kalem",
+          "turu2": "Deyim",
+          "gosterim_tarihi": null
+        },
+        {
+          "soz_id": 7779,
+          "sozum": "kalemiyle yaşamak (geçinmek)",
+          "atara": " kalemiyle yaşamak geçinmek kalem",
+          "anlami": "geçimini yazılarıyla sağlamak.",
+          "anahtar": "kalem",
+          "turu2": "Deyim",
+          "gosterim_tarihi": null
+        },
+        {
+          "soz_id": 12454,
+          "sozum": "(üstüne) kalem çekmek",
+          "atara": " üstüne kalem çekmek kalem",
+          "anlami": "gereksiz olduğunu belirtmek için üstünü çizmek.",
+          "anahtar": "kalem",
+          "turu2": "Deyim",
+          "gosterim_tarihi": null
+        }
+      ]
+    },
+    {
+      "word": "kalem",
+      "dictionary": "bilim-sanat",
+      "status": "ok",
+      "fetched": "2026-11-30 14:20:00",
+      "data": [
+        {
+          "terim_id": 53643,
+          "eskterim": "",
+          "sozcuk": "kalem",
+          "fransiz": "",
+          "alman": "",
+          "diger": "",
+          "latin": "",
+          "anlam": "(I) 1. Bilezik, yüzük, gerdanlık gibi altın ve gümüş süs eşyası üzerine motif yapmakta kullanılan araç. (-Bursa; *Aksaray -Niğde)        2.galem (II)",
+          "sozluk_ad": "Zanaat Terimleri Sözlüğü",
+          "kist": "ZAN",
+          "dilkarma": "",
+          "bkz": "galem",
+          "yaz": "",
+          "ingiliz": "",
+          "yaytar": "1976"
+        },
+        {
+          "terim_id": 53644,
+          "eskterim": "",
+          "sozcuk": "kalem",
+          "fransiz": "",
+          "alman": "",
+          "diger": "",
+          "latin": "",
+          "anlam": "(II) Torna aracının yiv açma aracı. (*Aksaray -Niğde)",
+          "sozluk_ad": "Zanaat Terimleri Sözlüğü",
+          "kist": "ZAN",
+          "dilkarma": "",
+          "bkz": "",
+          "yaz": "",
+          "ingiliz": "",
+          "yaytar": "1976"
+        }
+      ]
+    },
+    {
+      "word": "kalem",
+      "dictionary": "ds",
+      "status": "ok",
+      "fetched": "2026-11-30 14:20:00",
+      "data": [
+        {
+          "madde_id": 120788,
+          "kunye_id": 8,
+          "madde": "kalem",
+          "madde_ekli": "kalem",
+          "asilk": "",
+          "asilkelim": "",
+          "bakin": "",
+          "anlam": "Alınyazısı, baht.",
+          "sehir": "-<b>Malatya</b>",
+          "kisaltma": "DER_08",
+          "eser_ad": "Türkiye'de Halk Ağzından Derleme Sözlüğü",
+          "yazar_ad": "",
+          "yayinlayan": "Türk Dil Kurumu",
+          "yayin_yeri": "Ankara",
+          "yayin_tarihi": "1975",
+          "fiziksel": "cilt: 8 <br>K ( ka - küzüm eti )"
+        },
+        {
+          "madde_id": 120789,
+          "kunye_id": 15,
+          "madde": "kalem",
+          "madde_ekli": "kalem",
+          "asilk": "",
+          "asilkelim": "",
+          "bakin": "",
+          "anlam": "Kalem",
+          "sehir": "<b>Diyarbakır</b>",
+          "kisaltma": "AGZ_05",
+          "eser_ad": "Diyarbakır Ağzı, İnceleme-Metinler-Sözlük",
+          "yazar_ad": "Münir Erten",
+          "yayinlayan": "Türk Dil Kurumu",
+          "yayin_yeri": "Ankara",
+          "yayin_tarihi": "1994",
+          "fiziksel": "24+175 s."
+        },
+        {
+          "madde_id": 120790,
+          "kunye_id": 34,
+          "madde": "kalem",
+          "madde_ekli": "kalem",
+          "asilk": "",
+          "asilkelim": "",
+          "bakin": "",
+          "anlam": "Kalem",
+          "sehir": "<b>Artvin</b> Yusufeli Uşhum köyü",
+          "kisaltma": "AGZ_30",
+          "eser_ad": "Artvin İli Yusufeli İlçesi Uşhum Köyü Ağzı",
+          "yazar_ad": "Zikri Turan",
+          "yayinlayan": "Türk Dil Kurumu",
+          "yayin_yeri": "Ankara",
+          "yayin_tarihi": "2006",
+          "fiziksel": "324+20 s."
+        }
+      ]
+    },
+    {
+      "word": "kalem",
+      "dictionary": "etms",
+      "status": "notfound",
+      "fetched": "2026-11-30 14:20:00",
+      "data": []
+    },
+    {
+      "word": "kalem",
+      "dictionary": "koken-bilgisi",
+      "status": "notfound",
+      "fetched": "2026-11-30 14:20:00",
+      "data": []
+    },
+    {
+      "word": "kalem",
+      "dictionary": "lehceler",
+      "status": "ok",
+      "fetched": "2026-11-30 14:20:00",
+      "data": [
+        {
+          "lehce_id": 2982,
+          "asil": "kalem",
+          "turkce": "kalem",
+          "azerice1": "ģäläm",
+          "azerice2": null,
+          "azerice3": null,
+          "azerice4": null,
+          "baskurtca1": "ḳäläm",
+          "baskurtca2": "karandaş",
+          "baskurtca3": null,
+          "baskurtca4": null,
+          "kazakca1": "kalam",
+          "kazakca2": "karandaş",
+          "kazakca3": null,
+          "kazakca4": null,
+          "kirgizca1": "kalem",
+          "kirgizca2": "karandaş",
+          "kirgizca3": null,
+          "kirgizca4": null,
+          "ozbekce1": "kaläm",
+          "ozbekce2": "ruçkä",
+          "ozbekce3": null,
+          "ozbekce4": null,
+          "tatarca1": "kaläm",
+          "tatarca2": "karandaş",
+          "tatarca3": "ruçka",
+          "tatarca4": null,
+          "turkmence1": "galam",
+          "turkmence2": "ruçka",
+          "turkmence3": null,
+          "turkmence4": null,
+          "uygurca1": "ḳäläm",
+          "uygurca2": "kerindaş",
+          "uygurca3": null,
+          "uygurca4": null,
+          "rusca1": "ruçka",
+          "rusca2": "karandaş",
+          "rusca3": null,
+          "rusca4": null
+        }
+      ]
+    },
+    {
+      "word": "kalem",
+      "dictionary": "osmanlica",
+      "status": "notfound",
+      "fetched": "2026-11-30 14:20:00",
+      "data": []
+    },
+    {
+      "word": "kalem",
+      "dictionary": "ts",
+      "status": "notfound",
+      "fetched": "2026-11-30 14:20:00",
+      "data": []
+    },
+    {
+      "word": "kalem",
+      "dictionary": "yeni-derleme",
+      "status": "ok",
+      "fetched": "2026-11-30 14:20:00",
+      "data": [
+        {
+          "id": 59286,
+          "madde_basi": "ḳalem",
+          "iceren_ifadeler": "",
+          "anlam": "Meyve aşısında kullanılan dal parçası:",
+          "ornek": "ince ağaç getiriller, şu ḳalemin yoğunluğundan yapıḳlar, ḫazırlayıḳlar bir iki ḳarıḳ.",
+          "derleme_yeri": "Suriye/Laskiye/Bödürsü",
+          "kaynak": "Arslan-Erol, Hülya (2020), Suriye Türkmen Türkçesi Ağızlarının Tespiti, (117K048 Kodlu TÜBİTAK 1001 Projesi), Erişim adresi: (https://app.trdizin.gov.tr/proje/TWpFMU1qazU/suriye-turkmen-turkcesi-agizlarinin-tespiti), s. 525",
+          "fisleyen": "Fatma Kurt Yıldız",
+          "inceleyen": "Serdar Yavuz",
+          "son_okuma": "Özgür Ay",
+          "madde_editoru": "Leylâ Karahan"
+        },
+        {
+          "id": 59287,
+          "madde_basi": "ḳalem",
+          "iceren_ifadeler": "",
+          "anlam": "Meyve aşısında kullanılan dal parçası:",
+          "ornek": "aşı çoḳ türler v̇ar, bizde öŋceden yarma v̇ardı. ḳalemi yarıyon, ötekinnen getiriyon, ėyisinen taḳıyon,",
+          "derleme_yeri": "Suriye/Laskiye/Gebelli",
+          "kaynak": "Arslan-Erol, Hülya (2020), Suriye Türkmen Türkçesi Ağızlarının Tespiti, (117K048 Kodlu TÜBİTAK 1001 Projesi), Erişim adresi: (https://app.trdizin.gov.tr/proje/TWpFMU1qazU/suriye-turkmen-turkcesi-agizlarinin-tespiti), s. 573",
+          "fisleyen": "Fatma Kurt Yıldız",
+          "inceleyen": "Serdar Yavuz",
+          "son_okuma": "Özgür Ay",
+          "madde_editoru": "Leylâ Karahan"
+        }
+      ]
+    }
+  ],
+  "seeds": [
+    {
+      "dictionary": "ads",
+      "headword": "(bir yere) parmak basmak",
+      "search_text": "bir yere parmak basmak",
+      "data": [
+        {
+          "soz_id": 2409,
+          "sozum": "(bir yere) parmak basmak",
+          "atara": "",
+          "anlami": "1) imza yerine parmağını mürekkebe batırarak bir yere bastırmak: 'Ben bu dileğin altına bilmem kaç kuruşluk pul yapıştırtıp, binlerce yurttaşa parmak bastırtıp yirmi metre uzunluğunda bir dilek kâğıdı olarak size sunabilirdim.' -N. Hikmet. 2) mec. bir konu üzerine dikkati, ilgiyi çekmek: 'Bu arada benim öteden beri gözüme çarpan bir noktaya şimdi parmak basacağım.' -B. Felek.",
+          "anahtar": "",
+          "turu2": "Deyim",
+          "gosterim_tarihi": null,
+          "kaynak": "seed 2026-11-30"
+        }
+      ]
+    },
+    {
+      "dictionary": "ads",
+      "headword": "bukalemun gibi renkten renge girmek",
+      "search_text": "bukalemun gibi renkten renge girmek",
+      "data": [
+        {
+          "soz_id": 3283,
+          "sozum": "bukalemun gibi renkten renge girmek",
+          "atara": "",
+          "anlami": "sürekli düşünce değiştirmek.",
+          "anahtar": "",
+          "turu2": "Deyim",
+          "gosterim_tarihi": null,
+          "kaynak": "seed 2026-11-30"
+        }
+      ]
+    },
+    {
+      "dictionary": "ads",
+      "headword": "kalem oynatmak",
+      "search_text": "kalem oynatmak",
+      "data": [
+        {
+          "soz_id": 7772,
+          "sozum": "kalem oynatmak",
+          "atara": "",
+          "anlami": "1) yazı yazmak: 'Namık Kemal'in tek başına kalem oynattığı alanlarda başyazarlar, fıkra yazarları, sanat eleştiricileri yetişir.' -N. Cumalı. 2) bir yazıyı düzeltmek; 3) bir yazıda değişiklik yapmak.",
+          "anahtar": "",
+          "turu2": "Deyim",
+          "gosterim_tarihi": null,
+          "kaynak": "seed 2026-11-30"
+        }
+      ]
+    },
+    {
+      "dictionary": "ads",
+      "headword": "kâğıt kaleme sarılmak",
+      "search_text": "kağıt kaleme sarılmak",
+      "data": [
+        {
+          "soz_id": 7713,
+          "sozum": "kâğıt kaleme sarılmak",
+          "atara": "",
+          "anlami": "hemen yazmaya başlamak: 'Partinin kurulacağını duyunca kâğıda kaleme sarılmış, korkunç bir telgraf yazmıştı.' -Y. Z. Ortaç.",
+          "anahtar": "",
+          "turu2": "Deyim",
+          "gosterim_tarihi": null,
+          "kaynak": "seed 2026-11-30"
+        }
+      ]
+    },
+    {
+      "dictionary": "ads",
+      "headword": "âlim unutmuş, kalem unutmamış",
+      "search_text": "alim unutmuş kalem unutmamış",
+      "data": [
+        {
+          "soz_id": 680,
+          "sozum": "âlim unutmuş, kalem unutmamış",
+          "atara": "",
+          "anlami": "insan ne kadar bilgili olursa olsun her şeyi aklında tutamayacağı için unutulmaması istenilen şey mutlaka yazılmalıdır.",
+          "anahtar": "",
+          "turu2": "Atasözü",
+          "gosterim_tarihi": null,
+          "kaynak": "seed 2026-11-30"
+        }
+      ]
+    },
+    {
+      "dictionary": "kisi-ad",
+      "headword": "Deniz",
+      "search_text": "deniz",
+      "data": [
+        {
+          "ad_id": null,
+          "ad": "Deniz",
+          "cins": 1,
+          "soyleyis": null,
+          "anlamlar": [
+            {
+              "koken": "T.",
+              "anlam": "#1. Yer kabuğunun çukur bölümlerini kaplayan, birbiriyle bağlantılı, tuzlu, büyük su kütlesi. #2. Çok, bol.",
+              "cins": 1
+            }
+          ],
+          "kaynak": "seed 2026-11-30"
+        }
+      ]
+    },
+    {
+      "dictionary": "kisi-ad",
+      "headword": "Deniz",
+      "search_text": "deniz",
+      "data": [
+        {
+          "ad_id": null,
+          "ad": "Deniz",
+          "cins": 2,
+          "soyleyis": null,
+          "anlamlar": [
+            {
+              "koken": "T.",
+              "anlam": "#1. Yer kabuğunun çukur bölümlerini kaplayan, birbiriyle bağlantılı, tuzlu, büyük su kütlesi. #2. Çok bol.",
+              "cins": 2
+            }
+          ],
+          "kaynak": "seed 2026-11-30"
+        }
+      ]
+    },
+    {
+      "dictionary": "kisi-ad",
+      "headword": "Işıl",
+      "search_text": "ışıl",
+      "data": [
+        {
+          "ad_id": null,
+          "ad": "Işıl",
+          "cins": 2,
+          "soyleyis": null,
+          "anlamlar": [
+            {
+              "koken": "T.",
+              "anlam": "Işıldayan, parlayan.",
+              "cins": 2
+            }
+          ],
+          "kaynak": "seed 2026-11-30"
+        }
+      ]
+    },
+    {
+      "dictionary": "kisi-ad",
+      "headword": "İpek",
+      "search_text": "ipek",
+      "data": [
+        {
+          "ad_id": null,
+          "ad": "İpek",
+          "cins": 2,
+          "soyleyis": null,
+          "anlamlar": [
+            {
+              "koken": "T.",
+              "anlam": "#1. Bir tür böceğin ördüğü kozadan elde edilen ve kumaş yapımında kullanılan ince parlak tel ve bundan yapılan kumaş. #2. Zarif, kibar, ince.",
+              "cins": 2
+            }
+          ],
+          "kaynak": "seed 2026-11-30"
+        }
+      ]
+    }
+  ],
+  "words": [
+    "Deniz",
+    "aḳṣā اَقْصٰى",
+    "elma",
+    "kalem",
+    "kalem balığı",
+    "قلم"
+  ]
+}

@@ -22,6 +22,14 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
   the StatusNotifierWatcher restarts (both in the toolkit, roadmap W10).
 - The AppImage has only run on the CI runner (Ubuntu 22.04 under Xvfb), not on a desktop.
 
+## Kendini güncelleme / Self-update
+
+- Yalnızca macOS uygulaması kendini günceller. Windows'ta yeni sürümü Hub sunar, Linux'ta
+  AppImage elle indirilir. Sahibi Windows ve Linux için de kendini güncellemeyi istedi
+  (2026-11-30); başlanmadı. / Only the macOS app updates itself; Windows relies on Hub and the
+  AppImage is downloaded by hand. The owner asked for a self-update there too (2026-11-30);
+  not started.
+
 ## Paketler / Packages
 
 - The `.dmg` is not notarised or signed with a Developer ID (that needs a paid Apple developer

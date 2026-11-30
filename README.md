@@ -2,7 +2,7 @@
 
 # Sözlük (tdk-sozluk-rs)
 
-> [!IMPORTANT]
+> [!ÖNEMLİ]
 > **Bu program neden var?**
 >
 > Türk Dil Kurumunun Güncel Türkçe Sözlük'ü, Türkçenin başvuru kaynağıdır; ama sitesi bu işi

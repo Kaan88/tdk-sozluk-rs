@@ -110,8 +110,12 @@ runner. Unverified:
 
 ## Geçmiş / History
 
-- Notes that rest on Wayback Machine pages are unverified until the full archive build (running
-  on the crawl server) is published.
+- Wayback page bodies and headword lists were unavailable for the offline lineage build.
+  Positive sightings and contradictory/partial captures are tested with fixtures, not the real
+  archive. Before publishing, run `tools/history-gate.py` on the full evidence build and
+  have a person review the fixed-seed sample. Lexical alignment is not proof of sense identity.
+- Installed older apps can still read the new archive, but still use their old inference and
+  wording. The archive alone cannot fix their note logic.
 
 ## Öbür sözlükler / Other dictionaries
 

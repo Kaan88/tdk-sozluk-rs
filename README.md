@@ -210,10 +210,13 @@ durdurur. Anahtar kapalıyken sayfa, maddenin indirilmediğini ve sorulmadığı
 
 ### Geçmiş notları: "Değişiklikler" kutusu
 
-Bir maddenin altındaki **Değişiklikler** kutusu, maddenin eski sürümlerine (2007, 2019, 2023 ve
-2024 kopyaları ve Wayback Machine'deki eski TDK sayfaları) bakarak ne değiştiğini kısa
-satırlarla söyler: "3. ve 4. anlamlar 2019'dan sonra eklendi", "2019'a kadar ayrı yazılıyordu:
-«hava alanı»", "2007'den sonra bir anlam çıkarıldı: …". Kutuda en çok dört satır görünür;
+Bir maddenin altındaki **Değişiklikler** kutusu, 2007, 2019, 2023 ve 2024 sözlük kopyalarını
+karşılaştırır. Bir anlamın eski ve yeni karşılıkları sıraya göre değil, metinleri karşılaştırılarak
+eşleştirilir. Örneğin: "1. anlam 2007–2019 arasında yeniden yazıldı." Eşleştirme kesin değilse
+"3. anlam 2007–2019 arasında eklendi ya da baştan yazıldı" der; tahminî bir eski metin göstermez.
+Artık bulunmayan bir anlam için "2007 baskısındaki bir anlam bugün yok: …" der, ne zaman
+çıkarıldığını varsaymaz. Wayback sayfaları yalnızca görülen bir metinle tarih aralığını daraltabilir;
+sayfada bulunmayan bir anlam, yok sayılmaz. Kutuda en çok dört satır görünür;
 sığmayanlar "…ve N değişiklik daha" diye sayılır. Notlar Ayarlar'daki **"Geçmiş notları"**
 anahtarıyla kapatılır; geçmiş dosyası yoksa hiç not gösterilmez.
 
@@ -228,8 +231,9 @@ başka bir sözcüğe geçince kapanır.
 
 ### Eski yazım çubuğu
 
-TDK'nin artık yazmadığı bir biçimi (`yeşilbiber`) arayınca Sözlük, bugünkü yazımı ve ne zamana
-kadar öyle yazıldığını söyler; **Aç** ile yenisine geçilir.
+TDK'nin artık yazmadığı bir biçimi (`yeşilbiber`) arayınca Sözlük, eski yazımın görüldüğü baskıyı,
+bugünkü yazımı ve değişikliğin bilinen son sınırını söyler: "2019 baskısında “yeşilbiber” diye
+yazılıyordu; en geç 2023'te değişti." **Aç** ile yenisine geçilir.
 
 ![«yeşilbiber» için eski yazım çubuğu](docs/screenshots/eski-yazim.png)
 
@@ -323,7 +327,7 @@ Beş dosya vardır; hepsi isteğe bağlıdır ve uygulama onları **yalnızca ok
 | `gtsy.sqlite` | TDK'nin güncel sözlüğü, yeni arayüzün (`/gts-yeni`) biçiminde; herkese, öbür anahtardan bağımsız indirilir. Sunucudaki tarama yenilenirken `status.json`'daki `gtsy.complete` yanlıştır. |
 | `gts.sqlite` | TDK'nin güncel sözlüğü, eski (`/gts`) biçimde. `gtsy.sqlite` tamamlanana kadar sözcük başına yedek olarak okunur; sonra silinir. |
 | `replaced.sqlite` | TDK'nin 2026-11-28'den beri değiştirdiği ya da kaldırdığı maddeler ("TDK'de artık yok" uyarısı ve Değişiklikler notları). |
-| `history.sqlite` | Eski sürümlerin arşivi: 2007, 2019, 2023 ve 2024 kopyaları ve Wayback Machine'deki eski TDK sayfaları. Sunucuda `tools/build-history.py` ile üretilir. |
+| `history.sqlite` | Tam kopyalardan alınan eski sürümler, yazım değişiklikleri ve ayrı bir tabloda Wayback gözlemleri. Sunucuda `tools/build-history.py` ile üretilir. Yeni dosya eski Sözlük sürümlerinde de okunur; yeni Sözlük, sayfa ve kopyaları karıştıran eski arşivden not üretmez. |
 | `ozel.sqlite` | TDK'nin on özel sözlüğü ve iki tarihî derleme. Yalnızca anahtar açıkken, öteki dosyalardan sonra indirilir. |
 
 Sözlük açılırken ve açık kaldığı sürece günde en çok bir kez (Ayarlar'daki "Günde bir kez
@@ -367,6 +371,27 @@ sırayla `$SOZLUK_HISTORY`'de, veri klasöründe ve programın yanında aranır.
 - Tam maddeler: `tools/tdk-crawl.py` taramasının `gts.sqlite` dosyası, salt okunur açılır;
   bu yüzden tarama sürerken de okunabilir. Tarama birkaç makineye bölünebilir (`--shard i/n`);
   parçalar `--merge` ile birleşir.
+
+### Geçmiş arşivini çevrimdışı denetleme
+
+Dört kaynak kopyasını ayrı bir önbelleğe alın. Betik `--offline` ile hiçbir dosya indirmez ve
+önbellekteki kopyaların SHA-256 sağlamaları uyuşmazsa durur. Canlı sözlük dosyasıyla çalışırken
+uygulamanın veri klasöründeki dosyayı değiştirmeyin; aşağıdaki örnek ayrı bir kopya kullanır.
+
+```sh
+python -I -X utf8 tools/build-history.py --no-wayback --offline --cache KOPYALAR --out history.sqlite
+python -X utf8 -m unittest discover -s tests
+python -X utf8 tools/history-gate.py --gts gts-kopya.sqlite --history history.sqlite \
+  --published eski-yayin.sqlite --quick eski-yayinin-kopya-yapimi.sqlite --cache KOPYALAR --out denetim
+```
+
+Yayın denetimi Rust 1.100.0 ile uygulamanın kendi not kodunu çalıştırır. `gate-report.md`
+sonuçları, `old-app-diff.jsonl` eski uygulamanın not farklarını, `sample-50-per-kind.md` ise
+her türden sabit tohumla seçilen 50 görünür notu, güncel ve eski metinleriyle verir. Gerçek
+sayfa/liste gözlemleri olmadan tarih daraltma yalnızca test verisiyle doğrulanır. Yayın için
+ayrıca örneğin bir insan tarafından gözden geçirilmesi gerekir: `--review` ile örnek dosyasının
+`sample_sha256` değerini, `reviewer` adını ve onaylanan 250 örnek kimliğini `accepted` dizisinde
+içeren bir JSON dosyası verilir. Bu denetim, tüm anlam eşleştirmelerinin doğru olduğunu kanıtlamaz.
 
 ## Görünüm
 

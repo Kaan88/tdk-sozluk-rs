@@ -135,3 +135,19 @@ runner. Unverified:
 - Köken Bilgisi and Osmanlıca have no positive sample rows, so their generic rendering remains.
   Tarama `resim` is a reference (`1_1` in the sample), not an image URL; its resolution and
   which dictionaries actually return `seskod` remain unverified.
+
+## gts-yeni geçişi / gts-yeni migration
+
+- Göç kodu bir sürüm daha kalır: eski `/gts` ayrıştırıcısı (`dict::entry_old`), `gts.sqlite`'a sözcük
+  başına yedek okuma, `retire_old` ile eski dosyaların silinmesi ve indirmede eski dosyanın
+  atlanması. `status.json`'daki `gtsy.complete` bir süre yayında kaldıktan sonra sonraki bir
+  sürümde yedek, eski ayrıştırıcı ve bu temizlik kaldırılmalı (`replaced.sqlite` eski biçimde
+  kalır, `replacedy` gelene kadar ayrıştırıcı ona da gerekir). / Remove the fallback, the old
+  `/gts` parser and the cleanup in a later release, once `complete` has been published for a while;
+  `replaced.sqlite` is still in the old shape, so its reader keeps the old parser until `replacedy`.
+- Hoparlör simgesi (`draw::SPEAKER`) Sözlük'te çizilir; ileride bir araç takımı PR'ında
+  `mdshared-ui`'nin `glyph.rs` dosyasına taşınmalı. / Move the speaker glyph into the toolkit
+  (`mdshared-ui` `glyph.rs`) in a toolkit PR later.
+- Doğrulanmadı: gerçek bir `gtsy.sqlite.gz` indirmesi, `anlamKarsitAnlam`'ın gerçek biçimi (yalnızca
+  `anlamEsAnlam`'ın `{sira, deger, hedef_madde_id}` biçimi görüldü), `heceleme` ve `fonemik`'in
+  gerçek değerleri ve sesin duyularak çalınması.

@@ -161,16 +161,47 @@ Yıldıza ya da Ctrl+D'ye basarak bir sözcüğü sabitleyin. Sabitlenenler ve s
 
 ### Çevrim dışı sözlük ve günlük denetim
 
-Tam maddeler (`gts.sqlite`) sunucudan Sözlük'ün kendisi tarafından indirilir. Ayarlar
+Tam maddeler sunucudan Sözlük'ün kendisi tarafından indirilir: TDK'nin yeni arayüzünün yanıtları
+(`gtsy.sqlite`, `/gts-yeni`) ve, yenisi tamamlanana kadar, eski olanlar (`gts.sqlite`, `/gts`).
+Bir sözcük yenisinde varsa oradan, yoksa eskisinden okunur; iki dosya tek bir madde modeline
+çevrilir, bu yüzden yalnızca eskisinde olan bir sözcük de aynı görünür. Ayarlar
 sekmesinde indirilen madde sayısı, bulunanlar ve bulunamayanlar görünür; **"Günde bir kez denetle,
 yenisi varsa indir"** anahtarı ve **"Şimdi denetle"** düğmesi vardır. Ayrıntılar
 [Nasıl çalışır](#nasıl-çalışır) bölümünde.
 
 ![Ayarlar sekmesi: görünüm, tam maddeler ve çevrim dışı sözlük](docs/screenshots/ayarlar.png)
 
+### `/gts-yeni` ile gelenler
+
+- **Anlamlar söz türüne göre gruplanır** (isim, sıfat…): tür bir başlık olur, anlam satırlarında
+  yinelenmez. Numaralar maddede baştan sona sürer. Yalnızca eski dosyada olan bir sözcükte
+  gruplar yoktur; madde eskisi gibi görünür.
+- **TDK'nin kendi eş ve karşıt anlamlıları** anlamın altında "Eş anlamlı: …" ve "Karşıt anlamlı: …"
+  satırlarıdır. Eş anlamlılar yan bölmedeki **"Altyazı için"** kutusuna, anlam metinlerinden
+  çıkarılanlarla birlikte girer. Karşıt anlamlılar kutuya girmez (yerine konamaz).
+- Yalnızca bir başka sözcüğe gönderen anlam (`anlamReferans`) eskisi gibi `→ sözcük` olarak
+  görünür ve tıklanır; birden çok hedef yan yana sıralanır.
+- **Birleşik sözcükler** ve **atasözleri ve deyimler** (`birlesikKelimeler`, `atasozleri`) eskisi
+  gibi tıklanır. Köken, `lisan` ve `lisanKoken`'in birleşimidir (`Arapça ḳalem`).
+- **Heceleme** ve **fonemik** yazılış, TDK verdiyse, başlığın altındaki satırda ("isim · 9 anlam ·
+  ka-lem · 5 harf") görünür. `ozelMi` olan bir maddenin türü "özel isim" yazılır.
+
+### Söyleniş
+
+GTS maddelerinde başlığın yanında (birden çok madde varsa her maddenin adının yanında) küçük bir
+**hoparlör** düğmesi vardır; kopyala düğmesinin boyunda ve renginde, üzerine gelince aynı vurguyla.
+Tıklayınca TDK'nin sesi (`https://api.sozluk.gov.tr/ses/<seskod>.wav`) indirilir ve çalınır; dosya
+`.wav` adını taşısa da MP3'tür, bu yüzden türü baytlarına bakılarak anlaşılır. `seskod` `gtsy.sqlite`'ten ya
+da canlı bir `/gts-yeni` yanıtından gelir; TDK vermemişse düğme gösterilmez. Yalnızca eski dosyada
+olan bir maddenin `seskod`'u yoktur: düğme görünür ve ilk tıklamada o sözcük için tek bir
+`/gts-yeni` isteği yapılır (yalnızca tıklamayla; yanıt saklanır, TDK'de ses yoksa düğme kalkar).
+Öbür sözlükler maddelerindeki eski üçgen de aynı hoparlörle değişti.
+
 ### Eksik maddeyi sozluk.gov.tr'ye sorma
 
-İndirilmemiş bir madde istenirse Sözlük sozluk.gov.tr'ye teker teker sorar ve yanıtı saklar
+İndirilmemiş bir madde (iki dosyada da olmayan) istenirse Sözlük `api.sozluk.gov.tr/gts-yeni`'ye
+teker teker sorar ve yanıtı yeni biçimde saklar (boş liste `[]` "TDK'de yok" demektir; eski `/gts`
+yanıtları `live-cache.sqlite`'ta çalışmaya devam eder; istek sitenin kendi başlıklarını taşır)
 (Ayarlar'daki **"Eksik madde için sozluk.gov.tr'ye sor"** anahtarıyla kapatılır). Sorgu Türkçe
 küçük harfle gider (`Buzul Çağı` → `buzul çağı`). 429 (hız sınırı) yanıtı canlı aramaları 90 sn
 durdurur. Anahtar kapalıyken sayfa, maddenin indirilmediğini ve sorulmadığını söyler.
@@ -283,11 +314,12 @@ seçilir; sağ tık **Kes, Kopyala, Yapıştır, Tümünü seç** menüsünü a�
 
 ### Sunucudan neler inip ne zaman
 
-Dört dosya vardır; hepsi isteğe bağlıdır ve uygulama onları **yalnızca okur**:
+Beş dosya vardır; hepsi isteğe bağlıdır ve uygulama onları **yalnızca okur**:
 
 | Dosya | İçeriği |
 |---|---|
-| `gts.sqlite` | TDK'nin güncel sözlüğü, başka bir şey değil. |
+| `gtsy.sqlite` | TDK'nin güncel sözlüğü, yeni arayüzün (`/gts-yeni`) biçiminde; herkese, öbür anahtardan bağımsız indirilir. Sunucudaki tarama yenilenirken `status.json`'daki `gtsy.complete` yanlıştır. |
+| `gts.sqlite` | TDK'nin güncel sözlüğü, eski (`/gts`) biçimde. `gtsy.sqlite` tamamlanana kadar sözcük başına yedek olarak okunur; sonra silinir. |
 | `replaced.sqlite` | TDK'nin 2026-11-28'den beri değiştirdiği ya da kaldırdığı maddeler ("TDK'de artık yok" uyarısı ve Değişiklikler notları). |
 | `history.sqlite` | Eski sürümlerin arşivi: 2007, 2019, 2023 ve 2024 kopyaları ve Wayback Machine'deki eski TDK sayfaları. Sunucuda `tools/build-history.py` ile üretilir. |
 | `ozel.sqlite` | TDK'nin on özel sözlüğü ve iki tarihî derleme. Yalnızca anahtar açıkken, öteki dosyalardan sonra indirilir. |
@@ -295,15 +327,21 @@ Dört dosya vardır; hepsi isteğe bağlıdır ve uygulama onları **yalnızca o
 Sözlük açılırken ve açık kaldığı sürece günde en çok bir kez (Ayarlar'daki "Günde bir kez
 denetle" anahtarı açıkken) sunucunun `status.json` dosyasına bakar. Bir dosya, ancak sunucudaki
 kopyanın SHA-256 sağlaması değişmişse indirilir; indirilen dosya açılıp denetlenir ve ancak
-sağlam çıkarsa yerine konur (eski `gts.sqlite`, `gts.sqlite.prev` olarak kalır). Otomatik bir
+sağlam çıkarsa yerine konur (eski `gts.sqlite`, `gts.sqlite.prev` olarak kalır; `gtsy.sqlite` bellek
+yerine dosyaya açılır, kendi dosyalarından başkasına dokunulmaz). Otomatik bir
 denetim başarısız olursa bir sonrakisi altı saat bekler; "Şimdi denetle" düğmesi hemen çalışır.
 Geçmiş dosyalarının veya `ozel.sqlite` dosyasının bir hatası öteki sözlük dosyalarını etkilemez.
 `ozel.sqlite.gz` bellek yerine dosyaya açılır ve açılmış dosyanın 1 GiB'ı aşmasına izin verilmez.
 `--demo` ile kendiliğinden hiçbir şey indirilmez.
 
+**Göç.** `status.json`'daki `gtsy.complete` doğru olduğunda ve `gtsy.sqlite` kurulup açıldığında
+(ilk bir kaydı okunur), Sözlük yerel `gts.sqlite` dosyasını ve `.prev`, `.new`, `.download` ile
+kayıt dosyalarını siler; `replaced.sqlite` kalır. `gtsy.sqlite` kurulmadan
+önce hiçbir şey silinmez, tamamlandıktan sonra eski dosya bir daha indirilmez.
+
 ### Uygulamanın yazdıkları
 
-Sözlük yukarıdaki dört dosyanın içine yazmaz; yalnızca açıp okur, yenileri indiğinde dosyanın
+Sözlük yukarıdaki dosyaların içine yazmaz; yalnızca açıp okur, yenileri indiğinde dosyanın
 tamamı değişir. Veri klasöründe kendi yazdığı iki dosya vardır: `settings.ini` (ayarlar,
 sabitlenenler, son bakılanlar) ve `live-cache.sqlite` (eksik bir madde istenince sozluk.gov.tr'den
 ve öbür sözlüklerin özel API'sinden alınan yanıtlar ayrı tablolarda).
@@ -316,7 +354,8 @@ ve öbür sözlüklerin özel API'sinden alınan yanıtlar ayrı tablolarda).
 | macOS | `~/Library/Application Support/sozluk` |
 | Linux | `~/.local/share/sozluk` (`$XDG_DATA_HOME/sozluk`) |
 
-`gts.sqlite` sırayla `$SOZLUK_DB`'de, programın yanında ve veri klasöründe; `history.sqlite`
+`gts.sqlite` sırayla `$SOZLUK_DB`'de, programın yanında ve veri klasöründe; `gtsy.sqlite` aynı
+sırayla `$SOZLUK_GTSY_DB`'de; `history.sqlite`
 sırayla `$SOZLUK_HISTORY`'de, veri klasöründe ve programın yanında aranır.
 
 ### Madde listesi ve tarama

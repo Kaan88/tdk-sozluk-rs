@@ -12,6 +12,7 @@ mod history;
 mod instance;
 mod lang;
 mod launch;
+mod ozel;
 mod prefs;
 mod theme;
 mod turkish;
@@ -57,6 +58,7 @@ fn main() {
         .size(w, h)
         .min_size(380.0, 520.0)
         .app_id("sozluk")
+        .background(launch.demo && launch.demo_shot.is_some())
         // Minimised or in the tray, the window gives its drawing buffers and caches back.
         .release_when_hidden(true)
         .dark(app.dark());

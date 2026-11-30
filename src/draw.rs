@@ -26,6 +26,8 @@ use crate::turkish::{letters, lower};
 use crate::update::Updater;
 use crate::widgets::{self as w, RADIUS};
 
+mod other;
+
 const TITLE_H: f32 = chrome::TITLE_H;
 const BAR_H: f32 = 50.0;
 const TABS_H: f32 = 36.0;
@@ -236,6 +238,7 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
     let focused = cx.focused();
     let now = cx.now();
     let full = s.full();
+    let full_reading = full && (!s.prefs.ozel || ww >= 760.0);
     let target = Colors::of(s.dark());
     let frosted = cx.frosted();
     // Only the system's frame changes with full screen (its buttons are hidden there); the
@@ -300,7 +303,11 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
             13.0,
             x,
             title.cy(),
-            &format!("· {cur}"),
+            &if s.other.shown_in == crate::ozel::Scope::Other {
+                tf!("· {cur} · öbür sözlükler", "· {cur} · other dictionaries")
+            } else {
+                format!("· {}", s.other.shown_in.label_word(cur))
+            },
             pal.muted,
             room,
         );
@@ -394,7 +401,7 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
         ww - 86.0
     };
     let field = Rect::new(76.0, bar.y + 8.0, field_w, 34.0);
-    let search_focus = s.focus == Some(Field::Search) && focused;
+    let search_focus = s.focus == Some(Field::Search) && (focused || s.demo_capture());
     let ft = w::hover_t(g.anim, "search-focus", search_focus);
     p.frame(field, RADIUS, pal.field, pal.line);
     let under = Rect::new(field.x + 1.0, field.bottom() - 2.0, field.w - 2.0, 2.0);
@@ -405,10 +412,15 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
         pal.accent,
     );
     p.icon(glyph::SEARCH, 14.0, field.x + 16.0, field.cy(), pal.muted);
+    let scope_w = if s.prefs.ozel {
+        other::scope_field(s, &mut g, p, field)
+    } else {
+        0.0
+    };
     let inner = Rect::new(
         field.x + 32.0,
         field.y + 4.0,
-        field.w - 32.0 - 34.0,
+        field.w - 32.0 - 34.0 - scope_w,
         field.h - 8.0,
     );
     s.search_area = g.screen_rect(inner);
@@ -431,11 +443,11 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
         search_focus,
     );
     g.hit(
-        Rect::new(field.x, field.y, field.w - 32.0, field.h),
+        Rect::new(field.x, field.y, field.w - 32.0 - scope_w, field.h),
         Hit::Search,
     );
     if !s.search.is_empty() {
-        let x = Rect::new(field.right() - 32.0, field.y + 3.0, 28.0, 28.0);
+        let x = Rect::new(field.right() - 32.0 - scope_w, field.y + 3.0, 28.0, 28.0);
         g.icon_btn(p, x, glyph::CLOSE, Hit::ClearSearch, false);
     }
 
@@ -495,7 +507,7 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
     g.dy = rise - scroll;
     g.clip = page;
     let content_h = match s.tab {
-        Tab::Lookup => draw_lookup(s, &mut g, p, page, full),
+        Tab::Lookup => draw_lookup(s, &mut g, p, page, full_reading),
         Tab::Check => draw_check(s, &mut g, p, page),
         Tab::Pinned => draw_pinned(s, &mut g, p, page),
         Tab::Database => draw_database(s, &mut g, p, page, focused),
@@ -506,7 +518,7 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
     }
     // The side panes of the full window are chrome too; marked after the page's fade, which
     // would write over the marks.
-    if full && s.tab == Tab::Lookup {
+    if full_reading && s.tab == Tab::Lookup {
         frost(p, Rect::new(0.0, page.y, 250.0, page.h));
         frost(p, Rect::new(page.right() - 290.0, page.y, 290.0, page.h));
     }
@@ -534,7 +546,16 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
     let st = Rect::new(0.0, wh - STATUS_H, ww, STATUS_H);
     p.fill(st, pal.pane);
     p.fill(Rect::new(0.0, st.y, ww, 1.0), pal.line);
-    let (dot, text) = status_text(s);
+    let (dot, mut text) = status_text(s);
+    if s.prefs.ozel
+        && let Some(n) = s.other.installed.as_ref().and_then(|m| m.entries)
+    {
+        text.push_str(&tf!(
+            " · öbür sözlükler: {} madde",
+            " · other dictionaries: {} entries",
+            fmt_n(n)
+        ));
+    }
     p.rbox(
         Rect::new(12.0, st.cy() - 3.5, 7.0, 7.0),
         3.5,
@@ -542,6 +563,7 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
     );
     p.text(Face::Ui, 12.0, 26.0, st.cy(), &text, pal.muted, ww * 0.6);
     let hint = match s.tab {
+        Tab::Lookup if s.prefs.ozel => tl("Alt+↓ kapsam", "Alt+↓ scope").into(),
         Tab::Lookup => tf!(
             "{} sabitle · {} kopyala",
             "{} pin · {} copy",
@@ -585,6 +607,15 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
         if !shown && tt <= 0.0 {
             s.toast = None;
         }
+    }
+    if let Some(menu) = &mut s.other.menu {
+        menu.draw_in(p, &pal, win);
+    } else if s.prefs.ozel
+        && s.tab == Tab::Lookup
+        && s.showing_results()
+        && s.focus == Some(Field::Search)
+    {
+        other::suggestions(s, &mut g, p, field);
     }
     // ---- a field's right-click menu, over everything ----
     if let Some((menu, _)) = &mut s.popup {
@@ -703,14 +734,23 @@ fn draw_lookup(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect, full
             right.x - left.right() - 72.0,
             page.h,
         );
+        if s.prefs.ozel && !s.other.shown_in.gts() {
+            return other::scoped(s, g, p, mid) + 48.0;
+        }
         let mut h = draw_entry(s, g, p, mid, true);
         h += draw_notes(s, g, p, mid.x, mid.y + h, mid.w);
+        if s.prefs.ozel {
+            h += other::card(s, g, p, Rect::new(mid.x, mid.y + h, mid.w, 0.0));
+        }
         return h + 48.0;
     }
-    if s.showing_results() {
+    if s.showing_results() && !s.prefs.ozel {
         return draw_results(s, g, p, page.inset(8.0)) + 16.0;
     }
     let area = Rect::new(page.x + 16.0, page.y + 16.0, page.w - 32.0, page.h);
+    if s.prefs.ozel && !s.other.shown_in.gts() {
+        return other::scoped(s, g, p, area) + 24.0;
+    }
     let mut h = draw_entry(s, g, p, area, false);
     if let Some(cur) = s.current.clone()
         && let Lookup::Found(es) = s.shown()
@@ -732,6 +772,9 @@ fn draw_lookup(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect, full
     }
     // The foot of the page, after the synonyms.
     h += draw_notes(s, g, p, area.x, area.y + h, area.w);
+    if s.prefs.ozel {
+        h += other::card(s, g, p, Rect::new(area.x, area.y + h, area.w, 0.0));
+    }
     h + 24.0
 }
 
@@ -842,7 +885,11 @@ fn draw_side_list(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect) {
         *y += 8.0;
     };
     let cur = s.current.clone();
-    if !s.search.text().trim().is_empty() && !s.results.is_empty() && s.showing_results() {
+    if !s.prefs.ozel
+        && !s.search.text().trim().is_empty()
+        && !s.results.is_empty()
+        && s.showing_results()
+    {
         let items: Vec<String> = s.results.clone();
         let title = tf!("Eşleşmeler ({})", "Matches ({})", items.len());
         // Results open by index so the keyboard selection lines up.
@@ -890,16 +937,61 @@ fn draw_side_list(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect) {
             cur.as_deref(),
         );
     }
-    let hist: Vec<String> = s.prefs.history.iter().take(30).cloned().collect();
+    let hist: Vec<String> = if s.prefs.ozel {
+        s.prefs.history.iter().take(30).cloned().collect()
+    } else {
+        let mut seen = std::collections::HashSet::new();
+        s.prefs
+            .history
+            .iter()
+            .map(|key| crate::ozel::recent(key).0)
+            .filter(|word| seen.insert(*word))
+            .take(30)
+            .map(str::to_string)
+            .collect()
+    };
     if !hist.is_empty() {
-        section(
-            p,
-            g,
-            &mut y,
-            tl("Son bakılanlar", "Recent"),
-            &hist,
-            cur.as_deref(),
-        );
+        if s.prefs.ozel {
+            w::label(
+                p,
+                &g.c,
+                area.x + 8.0,
+                y + 4.0,
+                tl("Son bakılanlar", "Recent"),
+            );
+            y += 26.0;
+            for key in &hist {
+                if y + row_h > area.bottom() {
+                    break;
+                }
+                let (word, scope) = crate::ozel::recent(key);
+                let active = Some(word) == cur.as_deref() && scope == s.other.shown_in;
+                let r = Rect::new(area.x, y, area.w, row_h - 2.0);
+                if active {
+                    p.rbox(r, RADIUS, pal.on);
+                }
+                g.row(p, r, Hit::Recent(word.to_string(), scope));
+                p.text(
+                    if active { Face::Semibold } else { Face::Ui },
+                    13.0,
+                    r.x + 10.0,
+                    r.cy(),
+                    &scope.label_word(word),
+                    pal.text,
+                    r.w - 20.0,
+                );
+                y += row_h;
+            }
+        } else {
+            section(
+                p,
+                g,
+                &mut y,
+                tl("Son bakılanlar", "Recent"),
+                &hist,
+                cur.as_deref(),
+            );
+        }
     }
     if pinned.is_empty() && hist.is_empty() {
         p.paragraph(
@@ -1115,7 +1207,21 @@ fn draw_entry(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect, big: 
             format!("{n} meanings")
         });
     }
-    meta.push(tf!("{} harf", "{} letters", letters(&cur)));
+    let only_other = s.prefs.ozel
+        && s.other.shown_in == crate::ozel::Scope::All
+        && matches!(s.shown(), Lookup::NotFound)
+        && s.other.rows.iter().any(|r| r.count() > 0);
+    if only_other {
+        meta.push(
+            tl(
+                "Güncel Türkçe Sözlük'te yok",
+                "Not in the Contemporary Turkish Dictionary",
+            )
+            .into(),
+        );
+    } else {
+        meta.push(tf!("{} harf", "{} letters", letters(&cur)));
+    }
     p.text(
         Face::Ui,
         12.0,
@@ -1126,6 +1232,25 @@ fn draw_entry(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect, big: 
         wid,
     );
     y += 26.0;
+
+    if only_other {
+        y += w::infobar(
+            p,
+            &g.c,
+            x,
+            y,
+            wid,
+            glyph::INFO,
+            pal.warn,
+            g.c.warn_card,
+            g.c.warn_line,
+            tl(
+                "Bu söz Güncel Türkçe Sözlük'te yok. Aşağıdakiler TDK'nin öbür sözlüklerinden.",
+                "This word is not in the Contemporary Turkish Dictionary. The entries below are from TDK's other dictionaries.",
+            ),
+        );
+        return y - area.y;
+    }
 
     // An entry TDK no longer has is shown as it was, under this notice.
     if let Some(r) = &s.removed {
@@ -2405,6 +2530,7 @@ fn draw_database(
     y += card.h + 12.0;
 
     // The application's own update (macOS).
+    y += other::settings(s, g, p, Rect::new(x, y, wid, 0.0)) + 12.0;
     if let Some(u) = &s.updater {
         y += draw_update(u, s.prefs.update_check, g, p, x, y, wid) + 12.0;
     }

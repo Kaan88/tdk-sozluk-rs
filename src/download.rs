@@ -14,9 +14,11 @@
 //! worker: [`REPLACED`], the entries TDK replaced or removed since the crawl began, and [`HISTORY`],
 //! the archive of how entries read in earlier years (built by `tools/build-history.py`). Whatever
 //! goes wrong with either never fails or holds up the main dictionary.
+//! The opt-in [`OZEL`] snapshot is staged separately, after those three, with streaming unpacking.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -234,25 +236,37 @@ pub fn keep(dir: &Path, bytes: &[u8], snap: &Snapshot) -> Result<(), String> {
 
 /// The worker: asks for the newest snapshot and, unless it is the one installed (or already
 /// waiting), downloads, checks and keeps it. Reports through `send`; stops early if `send` says
-/// the window is gone (returns false).
-pub fn run(dir: &Path, send: &dyn Fn(Event) -> bool) {
+/// the window is gone (returns false). Returns the status body for a subsequent opt-in check.
+pub fn run(dir: &Path, send: &dyn Fn(Event) -> bool) -> Result<String, String> {
     if !send(Event::Checking) {
-        return;
+        return Err("window closed".into());
     }
-    let done = match fetch(dir, send) {
-        Ok(e) => e,
-        Err(e) => Event::Failed(e),
+    let (snap, status) = match remote() {
+        Ok(result) => result,
+        Err(why) => {
+            send(Event::Failed(why.clone()));
+            return Err(why);
+        }
     };
-    send(done);
+    let done = fetch(dir, send, snap, &status).unwrap_or_else(Event::Failed);
+    if send(done) {
+        Ok(status)
+    } else {
+        Err("window closed".into())
+    }
 }
 
-fn fetch(dir: &Path, send: &dyn Fn(Event) -> bool) -> Result<Event, String> {
-    let (snap, status) = remote()?;
+fn fetch(
+    dir: &Path,
+    send: &dyn Fn(Event) -> bool,
+    snap: Snapshot,
+    status: &str,
+) -> Result<Event, String> {
     // The main result is kept while the extras are tried: a failed dictionary download does not
     // stop the small databases (and theirs never touches it).
     let event = fetch_main(dir, send, snap);
     for x in [&REPLACED, &HISTORY] {
-        if let Some(sha256) = parse_extra_status(&status, x) {
+        if let Some(sha256) = parse_extra_status(status, x) {
             // Whatever goes wrong here, the dictionary is as good as it was.
             let _ = fetch_extra(dir, x, &sha256);
         }
@@ -324,6 +338,19 @@ pub const HISTORY: Extra = Extra {
     ],
 };
 
+pub const OZEL: Extra = Extra {
+    file: "ozel.sqlite",
+    stem: "ozel",
+    status_key: "ozel",
+    tables: &[
+        ("ozel", "word, dictionary, status, data, fetched"),
+        (
+            "ozel_seed",
+            "dictionary, headword, search_text, data, fetched",
+        ),
+    ],
+};
+
 impl Extra {
     fn path(&self, dir: &Path, suffix: &str) -> PathBuf {
         dir.join(format!("{}{suffix}", self.file))
@@ -391,6 +418,7 @@ pub fn keep_extra(dir: &Path, x: &Extra, bytes: &[u8], sha256: &str) -> Result<(
 /// Puts the waiting `<file>.new` in place. Nothing may hold the file open.
 pub fn install_extra(dir: &Path, x: &Extra) -> Result<String, String> {
     let sha256 = extra_pending(dir, x).ok_or("no downloaded file is waiting")?;
+    let record = std::fs::read(x.path(dir, ".new.json")).map_err(|e| e.to_string())?;
     let (db, new, prev) = (x.path(dir, ""), x.path(dir, ".new"), x.path(dir, ".prev"));
     if db.exists() {
         std::fs::rename(&db, &prev).map_err(|e| e.to_string())?;
@@ -402,10 +430,7 @@ pub fn install_extra(dir: &Path, x: &Extra) -> Result<String, String> {
         return Err(e.to_string());
     }
     let _ = std::fs::remove_file(&prev);
-    let _ = std::fs::write(
-        dir.join(format!("{}-snapshot.json", x.stem)),
-        extra_record(&sha256),
-    );
+    let _ = std::fs::write(dir.join(format!("{}-snapshot.json", x.stem)), record);
     let _ = std::fs::remove_file(x.path(dir, ".new.json"));
     Ok(sha256)
 }
@@ -430,6 +455,216 @@ fn fetch_extra(dir: &Path, x: &Extra, sha256: &str) -> Result<(), String> {
     keep_extra(dir, x, &bytes, sha256)
 }
 
+// ---- the opt-in specialised snapshot ---------------------------------------------------------
+
+// Unlike the small history files, this snapshot uses disk, not a Vec the size of the file.
+const MAX_OZEL: u64 = MAX_UNPACKED;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OzelSnapshot {
+    pub sha256: String,
+    pub entries: Option<u64>,
+    pub written: String,
+}
+
+#[derive(Debug)]
+pub enum OzelEvent {
+    Checking,
+    Progress(u64, Option<u64>),
+    Ready,
+    Current,
+    Unpublished,
+    Failed(String),
+    Cancelled,
+}
+
+impl OzelSnapshot {
+    fn parse(json: &str) -> Option<Self> {
+        let sha256 = parse_extra_status(json, &OZEL)?;
+        let v: Value = serde_json::from_str(json).ok()?;
+        Some(Self {
+            sha256,
+            entries: v["ozel"]["entries"].as_u64(),
+            written: v["written"].as_str().unwrap_or("").to_string(),
+        })
+    }
+
+    fn record(&self) -> String {
+        serde_json::json!({
+            "sha256": self.sha256,
+            "entries": self.entries,
+            "written": self.written,
+        })
+        .to_string()
+    }
+}
+
+pub fn ozel_installed(dir: &Path) -> Option<OzelSnapshot> {
+    if !OZEL.path(dir, "").is_file() {
+        return None;
+    }
+    let v: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("ozel-snapshot.json")).ok()?)
+            .ok()?;
+    Some(OzelSnapshot {
+        sha256: v["sha256"].as_str()?.into(),
+        entries: v["entries"].as_u64(),
+        written: v["written"].as_str().unwrap_or("").into(),
+    })
+}
+
+pub fn delete_ozel(dir: &Path) -> Result<(), String> {
+    for path in ["", ".new", ".new.json", ".download", ".prev"]
+        .map(|suffix| OZEL.path(dir, suffix))
+        .into_iter()
+        .chain([dir.join("ozel-snapshot.json")])
+    {
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(())
+}
+
+/// Run last, with the status from the main worker, or by itself for the specialised card.
+pub fn run_ozel(
+    dir: &Path,
+    enabled: &AtomicBool,
+    status: Option<Result<String, String>>,
+    send: &dyn Fn(OzelEvent) -> bool,
+) {
+    let allowed = || enabled.load(Ordering::Relaxed);
+    if !allowed() || !send(OzelEvent::Checking) {
+        send(OzelEvent::Cancelled);
+        return;
+    }
+    let result = status
+        .unwrap_or_else(|| remote().map(|(_, status)| status))
+        .and_then(|status| {
+            fetch_ozel(
+                dir,
+                &status,
+                &allowed,
+                |progress| {
+                    send(progress);
+                },
+                || {
+                    let response = agent()
+                        .get(&format!("{BASE}/{}.gz", OZEL.file))
+                        .call()
+                        .map_err(status_of)?;
+                    let len = response
+                        .header("Content-Length")
+                        .and_then(|v| v.parse().ok());
+                    Ok((response.into_reader(), len))
+                },
+            )
+        });
+    let event = if allowed() {
+        result.unwrap_or_else(OzelEvent::Failed)
+    } else {
+        OzelEvent::Cancelled
+    };
+    send(event);
+}
+
+fn fetch_ozel<R: Read>(
+    dir: &Path,
+    status: &str,
+    allowed: &dyn Fn() -> bool,
+    tell: impl Fn(OzelEvent),
+    get: impl FnOnce() -> Result<(R, Option<u64>), String>,
+) -> Result<OzelEvent, String> {
+    if !allowed() {
+        return Ok(OzelEvent::Cancelled);
+    }
+    let Some(snap) = OzelSnapshot::parse(status) else {
+        return Ok(OzelEvent::Unpublished);
+    };
+    if extra_installed(dir, &OZEL).as_deref() == Some(&snap.sha256) {
+        return Ok(OzelEvent::Current);
+    }
+    if extra_pending(dir, &OZEL).as_deref() == Some(&snap.sha256) {
+        return Ok(OzelEvent::Ready);
+    }
+    let (gz, total) = get()?;
+    let mut told = 0;
+    tell(OzelEvent::Progress(0, total));
+    let gz = Counting {
+        inner: gz,
+        read: 0,
+        tell: |n| {
+            if n >= told + (1 << 19) {
+                told = n;
+                tell(OzelEvent::Progress(n, total));
+            }
+        },
+    };
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let part = OZEL.path(dir, ".download");
+    let result = stream_ozel(gz, &part, &snap.sha256, MAX_OZEL, allowed).and_then(|()| {
+        check_extra(&part, &OZEL)?;
+        if !allowed() {
+            return Ok(OzelEvent::Cancelled);
+        }
+        let new = OZEL.path(dir, ".new");
+        let note = OZEL.path(dir, ".new.json");
+        // Don't leave a previous record beside different bytes on an interrupted replacement.
+        if note.is_file() {
+            std::fs::remove_file(&note).map_err(|e| e.to_string())?;
+        }
+        std::fs::rename(&part, new).map_err(|e| e.to_string())?;
+        mdshared_app::settings::write_atomic(&note, &snap.record()).map_err(|e| e.to_string())?;
+        Ok(OzelEvent::Ready)
+    });
+    let _ = std::fs::remove_file(part);
+    result
+}
+
+fn stream_ozel(
+    gz: impl Read,
+    path: &Path,
+    hex: &str,
+    max: u64,
+    allowed: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    use std::io::{BufWriter, Write};
+    let mut out = BufWriter::new(std::fs::File::create(path).map_err(|e| e.to_string())?);
+    let mut gz = flate2::read::MultiGzDecoder::new(gz);
+    let mut hash = mdshared_app::update::Sha256::new();
+    let mut buf = [0; 64 * 1024];
+    let mut size = 0;
+    while allowed() {
+        let n = gz
+            .read(&mut buf)
+            .map_err(|e| format!("not a gzip'd file: {e}"))?;
+        if n == 0 {
+            let computed = hash
+                .finish()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>();
+            if computed != hex {
+                return Err("the file's checksum is not the one published".into());
+            }
+            return out
+                .into_inner()
+                .map_err(|e| e.to_string())?
+                .sync_all()
+                .map_err(|e| e.to_string());
+        }
+        size += n as u64;
+        if size > max {
+            return Err("the file is larger than a dictionary can be".into());
+        }
+        hash.update(&buf[..n]);
+        out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+    }
+    Err("download cancelled".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -446,6 +681,79 @@ mod tests {
         let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         e.write_all(data).unwrap();
         e.finish().unwrap()
+    }
+
+    #[test]
+    fn ozel_skips_off_unpublished_and_unchanged_and_failed_download_is_isolated() {
+        let d = temp("ozel");
+        let status_for = |digest: &str| {
+            serde_json::json!({
+                "written": "2026-11-30 12:30:00",
+                "ozel": {"sha256": digest, "entries": 2}
+            })
+            .to_string()
+        };
+        let poll = |enabled, status: &str, content: Option<&[u8]>| {
+            fetch_ozel(
+                &d,
+                status,
+                &|| enabled,
+                |_| {},
+                || Ok((content.expect("must not fetch"), None)),
+            )
+        };
+        let empty = status_for(&sha(b"bad"));
+        assert!(matches!(
+            poll(false, &empty, None),
+            Ok(OzelEvent::Cancelled)
+        ));
+        assert!(matches!(poll(true, "{}", None), Ok(OzelEvent::Unpublished)));
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
+        for x in ["gts.sqlite", "replaced.sqlite", "history.sqlite"] {
+            std::fs::write(d.join(x), x).unwrap();
+            std::fs::write(d.join(format!("{x}.new")), format!("{x} pending")).unwrap();
+        }
+        let c = rusqlite::Connection::open(d.join("fixture.sqlite")).unwrap();
+        c.execute_batch(
+            "CREATE TABLE ozel(word TEXT, dictionary TEXT, status TEXT, data BLOB, fetched TEXT, PRIMARY KEY(word,dictionary));
+             CREATE TABLE ozel_seed(dictionary, headword, search_text, data, fetched);",
+        ).unwrap();
+        drop(c);
+        let bytes = std::fs::read(d.join("fixture.sqlite")).unwrap();
+        let good = status_for(&sha(&bytes));
+        let compressed = gz(&bytes);
+        assert!(matches!(
+            poll(true, &good, Some(&compressed)),
+            Ok(OzelEvent::Ready)
+        ));
+        assert!(matches!(poll(true, &good, None), Ok(OzelEvent::Ready)));
+        assert_eq!(install_extra(&d, &OZEL), Ok(sha(&bytes)));
+        assert_eq!(ozel_installed(&d).unwrap().entries, Some(2));
+        assert!(matches!(poll(true, &good, None), Ok(OzelEvent::Current)));
+        for wrong in [gz(b"bad"), compressed] {
+            assert!(poll(true, &empty, Some(&wrong)).is_err());
+        }
+        assert_eq!(std::fs::read(d.join("ozel.sqlite")).unwrap(), bytes);
+        assert!(!d.join("ozel.sqlite.download").exists());
+        assert!(
+            stream_ozel(
+                &gz(b"abc")[..],
+                &d.join("bounded"),
+                &sha(b"abc"),
+                2,
+                &|| true
+            )
+            .is_err()
+        );
+        delete_ozel(&d).unwrap();
+        for x in ["gts.sqlite", "replaced.sqlite", "history.sqlite"] {
+            assert_eq!(std::fs::read_to_string(d.join(x)).unwrap(), x);
+            assert_eq!(
+                std::fs::read_to_string(d.join(format!("{x}.new"))).unwrap(),
+                format!("{x} pending")
+            );
+        }
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     fn sha(data: &[u8]) -> String {

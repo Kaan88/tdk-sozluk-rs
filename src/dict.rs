@@ -518,7 +518,7 @@ fn live_url(w: &str) -> String {
     format!("https://sozluk.gov.tr/gts?ara={}", encode(&lower(w)))
 }
 
-fn encode(s: &str) -> String {
+pub(crate) fn encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         match b {

@@ -13,6 +13,11 @@ use crate::theme::Mode;
 pub struct Launch {
     pub demo: bool,
     pub demo_switch: bool,
+    pub demo_ozel: bool,
+    pub demo_ozel_pending: bool,
+    pub demo_ozel_progress: bool,
+    pub demo_shot: Option<std::path::PathBuf>,
+    pub demo_action: Option<String>,
     pub lang: Option<Lang>,
     pub theme: Option<Mode>,
     /// `--full` or `--compact`; with both, compact.
@@ -40,6 +45,11 @@ impl Launch {
         Launch {
             demo: has("--demo"),
             demo_switch: has("--demo-switch"),
+            demo_ozel: has("--demo-ozel"),
+            demo_ozel_pending: has("--demo-ozel-pending"),
+            demo_ozel_progress: has("--demo-ozel-progress"),
+            demo_shot: arg("--demo-shot").map(Into::into),
+            demo_action: arg("--demo-action"),
             lang: arg("--lang").map(|l| Lang::from_key(&l)),
             theme: arg("--theme").map(|t| Mode::from_key(&t)),
             full: if has("--compact") {

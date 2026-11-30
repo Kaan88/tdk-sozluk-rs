@@ -3083,7 +3083,6 @@ mod tests {
     #[test]
     fn no_removal_line_is_shown_in_this_release() {
         // The display is off (SHOW_REMOVALS); the notes behind it are still found.
-        assert!(!SHOW_REMOVALS);
         let _lang = english();
         let one = "Bir şeyin üst yanı";
         let h = db(

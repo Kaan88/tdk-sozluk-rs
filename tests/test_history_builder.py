@@ -58,6 +58,27 @@ class HistoryBuilder(unittest.TestCase):
         for text in ('⁴√81', '²√a', '³√a'):
             self.assertIn(text, result)
 
+    def test_2007_idiom_of_another_word_is_not_a_headwords_own_gloss(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / '2007.sqlite'
+            with closing(sqlite3.connect(path)) as db:
+                with db:
+                    db.executescript('CREATE TABLE WORDMULT(WORD_ID, MULT_NO, HEAD_MULT);'
+                                     'CREATE TABLE SENSES(WORD_ID, MULT_NO, SENSE_NO, MEANING);')
+                    rows = [('43534', '12', 'sağlı sollu', 'her iki yandan'),
+                            ('43625', '0', 'sağlı sollu', 'Sağda ve solda olan'),
+                            ('57800', '9', 'yüz kere', 'pek çok kez, tekar tekrar, defalarca'),
+                            ('75840', '0', 'yüz kere', 'Pek çok, tekrar tekrar, çok kez, defalarca'),
+                            ('99', '3', 'yalnız deyim', 'yalnızca bir deyim')]
+                    for n, (wid, mult, w, meaning) in enumerate(rows):
+                        db.execute('INSERT INTO WORDMULT VALUES (?,?,?)', (wid, mult, w))
+                        db.execute('INSERT INTO SENSES VALUES (?,?,?,?)', (wid, mult, '1', meaning))
+            read = B.read_2007(path)
+        self.assertEqual(read['sağlı sollu'], ['Sağda ve solda olan'])
+        self.assertEqual(read['yüz kere'], ['Pek çok, tekrar tekrar, çok kez, defalarca'])
+        # A word that only exists as another word's idiom keeps that gloss.
+        self.assertEqual(read['yalnız deyim'], ['yalnızca bir deyim'])
+
     def test_page_validation_and_copy_versions(self):
         old = 'Omurları birbirine birleştiren ana madde'
         new = 'Omurlar arasındaki kıkırdak doku'

@@ -234,11 +234,16 @@ def read_2007(path):
         if mult != '0' and w and meaning and meaning.strip():
             m = re.fullmatch(r'"(.+)" anlamında kullanılır', meaning.strip())
             subs.setdefault(wid, {}).setdefault(w.strip(), m.group(1) if m else meaning.strip())
+    # A headword with its own entry (MULT_NO 0) is not also the idiom sub-entry of another word:
+    # "sağlı sollu" is word 43625 and sub-entry 12 of word 43534, whose gloss is that word's own.
+    own = {(w or '').strip() for _, mult, w, _ in rows if mult == '0'}
     out = {}
     for wid, mult, w, meaning in rows:
         w = (w or '').strip()
         if w:
             out.setdefault(w, [])
+            if mult != '0' and w in own:
+                continue
             if meaning and meaning.strip():
                 meaning = meaning.strip()
                 if w == 'kök işareti' and meaning == ROOT_2007:

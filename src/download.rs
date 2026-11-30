@@ -15,6 +15,10 @@
 //! the archive of how entries read in earlier years (built by `tools/build-history.py`). Whatever
 //! goes wrong with either never fails or holds up the main dictionary.
 //! The opt-in [`OZEL`] snapshot is staged separately, after those three, with streaming unpacking.
+//!
+//! [`GTSY`] (TDK's `/gts-yeni`, replacing the old `gts.sqlite`) is fetched first, for every user,
+//! streamed to disk and checked before it is kept. The old dictionary is still fetched until the
+//! server says `gtsy.complete`; [`retire_old`] then deletes it. TODO.md says when that goes too.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -264,7 +268,30 @@ fn fetch(
 ) -> Result<Event, String> {
     // The main result is kept while the extras are tried: a failed dictionary download does not
     // stop the small databases (and theirs never touches it).
-    let event = fetch_main(dir, send, snap);
+    // The new dictionary first. A failure here never touches the old file or the small ones.
+    let _ = fetch_gtsy(
+        dir,
+        status,
+        |n, total| {
+            send(Event::Progress(n, total));
+        },
+        || {
+            let resp = agent()
+                .get(&format!("{BASE}/{}.gz", GTSY.file))
+                .call()
+                .map_err(status_of)?;
+            let total = resp
+                .header("Content-Length")
+                .and_then(|v| v.parse::<u64>().ok());
+            Ok((resp.into_reader(), total))
+        },
+    );
+    // Once every word is in it, the old file is not fetched again.
+    let event = if old_is_retired_by(dir, status) {
+        Ok(Event::UpToDate(snap))
+    } else {
+        fetch_main(dir, send, snap)
+    };
     for x in [&REPLACED, &HISTORY] {
         if let Some(sha256) = parse_extra_status(status, x) {
             // Whatever goes wrong here, the dictionary is as good as it was.
@@ -350,6 +377,14 @@ pub const OZEL: Extra = Extra {
         ),
         ("ozel_words", "word"),
     ],
+};
+
+/// TDK's `/gts-yeni` entries (see [`GtsySnapshot`]).
+pub const GTSY: Extra = Extra {
+    file: "gtsy.sqlite",
+    stem: "gtsy",
+    status_key: "gtsy",
+    tables: &[("gtsy", "word, status, data, fetched")],
 };
 
 impl Extra {
@@ -689,7 +724,7 @@ fn fetch_ozel<R: Read>(
     };
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let part = OZEL.path(dir, ".download");
-    let result = stream_ozel(gz, &part, &snap.sha256, MAX_OZEL, allowed).and_then(|complete| {
+    let result = stream_unpack(gz, &part, &snap.sha256, MAX_OZEL, allowed).and_then(|complete| {
         if !complete {
             return Ok(OzelEvent::Cancelled);
         }
@@ -711,7 +746,7 @@ fn fetch_ozel<R: Read>(
 }
 
 /// Returns false for cancellation, separately from I/O or validation failures.
-fn stream_ozel(
+fn stream_unpack(
     gz: impl Read,
     path: &Path,
     hex: &str,
@@ -752,6 +787,237 @@ fn stream_ozel(
         out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
     }
     Ok(false)
+}
+
+// ---- gtsy.sqlite: TDK's `/gts-yeni`, replacing the old dictionary ---------------------------------
+
+// A real one is larger than the old dictionary (its items are two to four times bigger).
+const MAX_GTSY: u64 = MAX_UNPACKED;
+
+/// What `status.json`'s `gtsy` block says, and what is kept of it beside the installed file
+/// (`gtsy-snapshot.json`): the file's checksum, how many entries it has, when the newest one was
+/// fetched, and whether every word is in it (`complete`, which never goes back to false on the
+/// server). Once it is, the old `gts.sqlite` is not needed any more ([`retire_old`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GtsySnapshot {
+    pub sha256: String,
+    pub entries: Option<u64>,
+    /// How many words the server's crawl covers (`words`).
+    pub words: Option<u64>,
+    pub newest_fetch: Option<String>,
+    pub complete: bool,
+}
+
+impl GtsySnapshot {
+    /// The `gtsy` block of a `status.json`; `None` when there is none or it has no checksum.
+    pub fn parse(status: &str) -> Option<Self> {
+        let sha256 = parse_extra_status(status, &GTSY)?;
+        let v: Value = serde_json::from_str(status).ok()?;
+        Some(Self::from_fields(sha256, &v["gtsy"]))
+    }
+
+    fn from_fields(sha256: String, f: &Value) -> Self {
+        Self {
+            sha256,
+            entries: f["entries"].as_u64(),
+            words: f["words"].as_u64(),
+            newest_fetch: f["newest_fetch"].as_str().map(str::to_string),
+            complete: f["complete"].as_bool().unwrap_or(false),
+        }
+    }
+
+    fn record(&self) -> String {
+        serde_json::json!({
+            "sha256": self.sha256,
+            "entries": self.entries,
+            "words": self.words,
+            "newest_fetch": self.newest_fetch,
+            "complete": self.complete,
+        })
+        .to_string()
+    }
+}
+
+fn read_gtsy_record(path: &Path) -> Option<GtsySnapshot> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    Some(GtsySnapshot::from_fields(v["sha256"].as_str()?.into(), &v))
+}
+
+/// The snapshot of the `gtsy.sqlite` in place, as recorded when it was installed.
+pub fn gtsy_installed(dir: &Path) -> Option<GtsySnapshot> {
+    GTSY.path(dir, "")
+        .is_file()
+        .then(|| read_gtsy_record(&dir.join("gtsy-snapshot.json")))?
+}
+
+/// The snapshot of a checked `gtsy.sqlite.new` waiting to be put in place.
+pub fn gtsy_pending(dir: &Path) -> Option<GtsySnapshot> {
+    GTSY.path(dir, ".new")
+        .is_file()
+        .then(|| read_gtsy_record(&GTSY.path(dir, ".new.json")))?
+}
+
+/// Rewrites a record whose file stays when the status says more of it now (`complete` turns true
+/// without the checksum changing only if the server publishes it so; the counters change often).
+fn refresh_gtsy_record(
+    path: &Path,
+    previous: &GtsySnapshot,
+    next: &GtsySnapshot,
+) -> Result<(), String> {
+    let merged = GtsySnapshot {
+        sha256: previous.sha256.clone(),
+        entries: next.entries.or(previous.entries),
+        words: next.words.or(previous.words),
+        newest_fetch: next.newest_fetch.clone().or(previous.newest_fetch.clone()),
+        // `complete` never goes back.
+        complete: previous.complete || next.complete,
+    };
+    if &merged != previous {
+        mdshared_app::settings::write_atomic(path, &merged.record()).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// What the worker did about `gtsy.sqlite`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum GtsyOutcome {
+    /// The status has no `gtsy` block.
+    Unpublished,
+    /// The file in place is the published one.
+    Current,
+    /// A checked `gtsy.sqlite.new` waits for [`install_extra`].
+    Ready,
+}
+
+/// Asks nothing of the network itself: `get` opens the download (and says how long it is). The
+/// file is unpacked straight to disk (`gtsy.sqlite.download`), compared with the published
+/// checksum, checked, and kept as `gtsy.sqlite.new` beside its record. Whatever goes wrong, only
+/// `gtsy.sqlite.download` and the waiting `.new` are touched: never the file in place, and no
+/// other database.
+fn fetch_gtsy<R: Read>(
+    dir: &Path,
+    status: &str,
+    tell: impl Fn(u64, Option<u64>),
+    get: impl FnOnce() -> Result<(R, Option<u64>), String>,
+) -> Result<GtsyOutcome, String> {
+    let Some(snap) = GtsySnapshot::parse(status) else {
+        return Ok(GtsyOutcome::Unpublished);
+    };
+    if let Some(previous) = gtsy_installed(dir)
+        && previous.sha256 == snap.sha256
+    {
+        refresh_gtsy_record(&dir.join("gtsy-snapshot.json"), &previous, &snap)?;
+        return Ok(GtsyOutcome::Current);
+    }
+    let note = GTSY.path(dir, ".new.json");
+    if let Some(previous) = gtsy_pending(dir)
+        && previous.sha256 == snap.sha256
+    {
+        refresh_gtsy_record(&note, &previous, &snap)?;
+        return Ok(GtsyOutcome::Ready);
+    }
+    let (gz, total) = get()?;
+    let mut told = 0;
+    let gz = Counting {
+        inner: gz,
+        read: 0,
+        tell: |n| {
+            // A report every half megabyte is plenty for a progress bar.
+            if n >= told + (1 << 19) {
+                told = n;
+                tell(n, total);
+            }
+        },
+    };
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let part = GTSY.path(dir, ".download");
+    let result = stream_unpack(gz, &part, &snap.sha256, MAX_GTSY, &|| true).and_then(|_| {
+        check_extra(&part, &GTSY)?;
+        // Not a previous record beside different bytes if this is interrupted.
+        if note.is_file() {
+            std::fs::remove_file(&note).map_err(|e| e.to_string())?;
+        }
+        std::fs::rename(&part, GTSY.path(dir, ".new")).map_err(|e| e.to_string())?;
+        mdshared_app::settings::write_atomic(&note, &snap.record()).map_err(|e| e.to_string())?;
+        Ok(GtsyOutcome::Ready)
+    });
+    let _ = std::fs::remove_file(part);
+    result
+}
+
+/// Whether the old dictionary is not wanted from this run on: the status says every word is in
+/// `gtsy.sqlite` and that file (the published one) is in place or waiting for the app to put it
+/// there.
+fn old_is_retired_by(dir: &Path, status: &str) -> bool {
+    let Some(snap) = GtsySnapshot::parse(status).filter(|s| s.complete) else {
+        return false;
+    };
+    [gtsy_installed(dir), gtsy_pending(dir)]
+        .into_iter()
+        .flatten()
+        .any(|have| have.sha256 == snap.sha256)
+}
+
+/// A cheap look at an installed `gtsy.sqlite` before the old dictionary is given up for it: it
+/// opens, and the first answer it holds as found reads as entries. (The download was compared with
+/// its checksum and `quick_check`ed before it was kept; a full check of a file this size at every
+/// start would take seconds.)
+pub fn check_gtsy_light(path: &Path) -> Result<(), String> {
+    use rusqlite::{Connection, OpenFlags};
+    let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| e.to_string())?;
+    let data: Vec<u8> = c
+        .query_row(
+            "SELECT data FROM gtsy WHERE status = 'ok' LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let json = crate::dict::inflate(&data).ok_or("an entry does not unpack")?;
+    match crate::dict::parse(&json) {
+        Some(es) if !es.is_empty() => Ok(()),
+        _ => Err("an entry does not read".into()),
+    }
+}
+
+/// The files the old dictionary leaves in the data folder.
+const OLD_FILES: [&str; 6] = [
+    "gts.sqlite",
+    "gts.sqlite.prev",
+    "gts.sqlite.new",
+    "gts.sqlite.download",
+    "gts.sqlite.new.json",
+    "gts-snapshot.json",
+];
+
+/// The migration's end: when `gtsy.sqlite` is installed, was published as complete (every word is
+/// in it) and checks out, the old `gts.sqlite` and what belongs to it (`.prev`, `.new`,
+/// `.download` and the records) are deleted and not used again. Never before: with the new file
+/// absent, waiting, damaged or not complete, nothing is touched. `replaced.sqlite` is not part
+/// of this. Nothing may hold `gts.sqlite` open. Whether the old dictionary is gone.
+pub fn retire_old(dir: &Path) -> bool {
+    let Some(have) = gtsy_installed(dir).filter(|g| g.complete) else {
+        return false;
+    };
+    if have.sha256.is_empty() || check_gtsy_light(&GTSY.path(dir, "")).is_err() {
+        return false;
+    }
+    let db = dir.join(OLD_FILES[0]);
+    let existed = db.exists();
+    // The database first: if it cannot go (still open), the rest stays with it.
+    if remove_if_present(&db).is_err() {
+        return false;
+    }
+    for f in &OLD_FILES[1..] {
+        let _ = remove_if_present(&dir.join(f));
+    }
+    existed
+}
+
+/// Whether the old dictionary is given up in `dir`: `gtsy.sqlite` is installed and complete. The
+/// store does not open `gts.sqlite` then, wherever one is.
+pub fn old_is_retired(dir: &Path) -> bool {
+    gtsy_installed(dir).is_some_and(|g| g.complete)
 }
 
 #[cfg(test)]
@@ -886,7 +1152,7 @@ mod tests {
         assert_eq!(std::fs::read(d.join("ozel.sqlite")).unwrap(), bytes);
         assert!(!d.join("ozel.sqlite.download").exists());
         assert!(
-            stream_ozel(
+            stream_unpack(
                 &gz(b"abc")[..],
                 &d.join("bounded"),
                 &sha(b"abc"),
@@ -931,7 +1197,7 @@ mod tests {
         #[cfg(windows)]
         let before = working_set();
         assert!(
-            stream_ozel(
+            stream_unpack(
                 std::fs::File::open(&gz_path).unwrap(),
                 &out,
                 &hex,
@@ -1226,5 +1492,269 @@ mod tests {
             user_agent(),
             format!("Sozluk/{}", env!("CARGO_PKG_VERSION"))
         );
+    }
+
+    // ---- gtsy.sqlite ----------------------------------------------------------------------
+
+    fn gtsy_bytes() -> Vec<u8> {
+        std::fs::read(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("tests")
+                .join("fixtures")
+                .join("gtsy-sample.sqlite"),
+        )
+        .unwrap()
+    }
+
+    fn gtsy_status(digest: &str, complete: bool) -> String {
+        serde_json::json!({
+            "written": "2026-12-01 10:00:00",
+            "gtsy": {"sha256": digest, "entries": 2, "words": 3,
+                     "newest_fetch": "2026-11-30 15:30:00", "complete": complete,
+                     "something_new": [1, 2]}
+        })
+        .to_string()
+    }
+
+    /// The data folder of a user with the old dictionary and its leftovers, and `replaced.sqlite`.
+    fn old_folder(name: &str) -> PathBuf {
+        let d = temp(name);
+        for f in OLD_FILES {
+            std::fs::write(d.join(f), f).unwrap();
+        }
+        std::fs::write(d.join("replaced.sqlite"), "replaced").unwrap();
+        d
+    }
+
+    fn old_files_left(d: &Path) -> usize {
+        OLD_FILES.iter().filter(|f| d.join(f).exists()).count()
+    }
+
+    /// Downloads (from memory) and installs the sample as `gtsy.sqlite`.
+    fn install_gtsy(d: &Path, complete: bool) {
+        let bytes = gtsy_bytes();
+        let packed = gz(&bytes);
+        let status = gtsy_status(&sha(&bytes), complete);
+        let got = fetch_gtsy(d, &status, |_, _| {}, || Ok((&packed[..], None)));
+        assert_eq!(got, Ok(GtsyOutcome::Ready));
+        assert_eq!(install_extra(d, &GTSY), Ok(sha(&bytes)));
+    }
+
+    #[test]
+    fn the_status_has_a_gtsy_block_and_unknown_fields_in_it_do_not_matter() {
+        let digest = "ab".repeat(32);
+        let snap = GtsySnapshot::parse(&gtsy_status(&digest, true)).unwrap();
+        assert_eq!(snap.sha256, digest);
+        assert_eq!(snap.entries, Some(2));
+        assert_eq!(snap.words, Some(3));
+        assert_eq!(snap.newest_fetch.as_deref(), Some("2026-11-30 15:30:00"));
+        assert!(snap.complete);
+        assert!(
+            !GtsySnapshot::parse(&gtsy_status(&digest, false))
+                .unwrap()
+                .complete
+        );
+        // No block, no checksum, a short checksum: not published.
+        for none in [
+            r#"{"written":"x"}"#,
+            r#"{"gtsy":{"entries":1}}"#,
+            r#"{"gtsy":{"sha256":"abc"}}"#,
+            "",
+        ] {
+            assert_eq!(GtsySnapshot::parse(none), None, "{none}");
+        }
+        // `complete` missing is not complete.
+        let bare = format!(r#"{{"gtsy":{{"sha256":"{digest}"}}}}"#);
+        assert!(!GtsySnapshot::parse(&bare).unwrap().complete);
+    }
+
+    #[test]
+    fn gtsy_is_downloaded_checked_and_swapped_in_without_touching_the_other_files() {
+        let d = old_folder("gtsy-swap");
+        let bytes = gtsy_bytes();
+        let packed = gz(&bytes);
+        let status = gtsy_status(&sha(&bytes), false);
+        let fetches = std::cell::Cell::new(0);
+        let get = || {
+            fetches.set(fetches.get() + 1);
+            Ok((&packed[..], Some(packed.len() as u64)))
+        };
+        // No block: nothing is asked.
+        assert_eq!(
+            fetch_gtsy(
+                &d,
+                "{}",
+                |_, _| {},
+                || -> Result<(&[u8], _), String> { panic!("must not fetch") }
+            ),
+            Ok(GtsyOutcome::Unpublished)
+        );
+        assert_eq!(
+            fetch_gtsy(&d, &status, |_, _| {}, get),
+            Ok(GtsyOutcome::Ready)
+        );
+        assert_eq!(fetches.get(), 1);
+        assert!(!d.join("gtsy.sqlite.download").exists());
+        assert_eq!(gtsy_pending(&d).unwrap().sha256, sha(&bytes));
+        // Waiting: not fetched again.
+        assert_eq!(
+            fetch_gtsy(
+                &d,
+                &status,
+                |_, _| {},
+                || -> Result<(&[u8], _), String> { panic!("must not fetch") }
+            ),
+            Ok(GtsyOutcome::Ready)
+        );
+        assert_eq!(install_extra(&d, &GTSY), Ok(sha(&bytes)));
+        assert_eq!(std::fs::read(d.join("gtsy.sqlite")).unwrap(), bytes);
+        let snap = gtsy_installed(&d).unwrap();
+        assert!(!snap.complete);
+        assert_eq!(snap.words, Some(3));
+        // Installed: current, and a status that says more only rewrites its record.
+        let more = gtsy_status(&sha(&bytes), true);
+        assert_eq!(
+            fetch_gtsy(
+                &d,
+                &more,
+                |_, _| {},
+                || -> Result<(&[u8], _), String> { panic!("must not fetch") }
+            ),
+            Ok(GtsyOutcome::Current)
+        );
+        assert!(gtsy_installed(&d).unwrap().complete);
+        // The old dictionary and the others were never touched.
+        assert_eq!(old_files_left(&d), OLD_FILES.len());
+        assert_eq!(
+            std::fs::read_to_string(d.join("replaced.sqlite")).unwrap(),
+            "replaced"
+        );
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_bad_gtsy_download_fails_alone() {
+        let d = old_folder("gtsy-bad");
+        install_gtsy(&d, false);
+        let before = std::fs::read(d.join("gtsy.sqlite")).unwrap();
+        let other = b"SQLite format 3 but not ours".to_vec();
+        // The published checksum is another file's; the file is not a database; not gzip.
+        let junk = gtsy_status(&sha(&other), false);
+        for body in [gz(&gtsy_bytes()), gz(&other), other.clone()] {
+            assert!(fetch_gtsy(&d, &junk, |_, _| {}, || Ok((&body[..], None))).is_err());
+        }
+        let broken = gtsy_status(&sha(&gtsy_bytes()[..100]), false);
+        let short = gz(&gtsy_bytes()[..100]);
+        assert!(fetch_gtsy(&d, &broken, |_, _| {}, || Ok((&short[..], None))).is_err());
+        // A failed request is a failure too.
+        assert!(
+            fetch_gtsy(
+                &d,
+                &junk,
+                |_, _| {},
+                || -> Result<(&[u8], _), String> { Err("HTTP 429".into()) }
+            )
+            .is_err()
+        );
+        assert!(!d.join("gtsy.sqlite.download").exists() && !d.join("gtsy.sqlite.new").exists());
+        assert_eq!(std::fs::read(d.join("gtsy.sqlite")).unwrap(), before);
+        assert_eq!(old_files_left(&d), OLD_FILES.len());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn the_old_dictionary_goes_only_when_gtsy_is_installed_complete_and_readable() {
+        // Nothing installed: nothing goes.
+        let d = old_folder("retire");
+        assert!(!retire_old(&d));
+        assert!(!old_is_retired(&d));
+        assert_eq!(old_files_left(&d), OLD_FILES.len());
+        // Waiting as `.new`, complete, but not installed: nothing goes.
+        let bytes = gtsy_bytes();
+        let packed = gz(&bytes);
+        let status = gtsy_status(&sha(&bytes), true);
+        fetch_gtsy(&d, &status, |_, _| {}, || Ok((&packed[..], None))).unwrap();
+        assert!(
+            old_is_retired_by(&d, &status),
+            "the worker may skip the old file"
+        );
+        assert!(!retire_old(&d));
+        assert_eq!(old_files_left(&d), OLD_FILES.len());
+        // Installed but not complete: nothing goes.
+        std::fs::remove_file(d.join("gtsy.sqlite.new")).unwrap();
+        std::fs::remove_file(d.join("gtsy.sqlite.new.json")).unwrap();
+        install_gtsy(&d, false);
+        assert!(!retire_old(&d));
+        assert!(!old_is_retired(&d));
+        assert_eq!(old_files_left(&d), OLD_FILES.len());
+        // Complete in the record but the file does not read: nothing goes.
+        let good = std::fs::read(d.join("gtsy.sqlite")).unwrap();
+        std::fs::write(
+            d.join("gtsy-snapshot.json"),
+            GtsySnapshot::parse(&status).unwrap().record(),
+        )
+        .unwrap();
+        std::fs::write(d.join("gtsy.sqlite"), b"damaged").unwrap();
+        assert!(!retire_old(&d));
+        assert_eq!(old_files_left(&d), OLD_FILES.len());
+        // Installed, complete and readable: the old file and its leftovers go, `replaced.sqlite`
+        // stays.
+        std::fs::write(d.join("gtsy.sqlite"), &good).unwrap();
+        assert!(old_is_retired(&d));
+        assert!(retire_old(&d));
+        assert_eq!(old_files_left(&d), 0);
+        assert_eq!(
+            std::fs::read_to_string(d.join("replaced.sqlite")).unwrap(),
+            "replaced"
+        );
+        assert_eq!(std::fs::read(d.join("gtsy.sqlite")).unwrap(), good);
+        // Again: nothing left to do.
+        assert!(!retire_old(&d));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn the_worker_skips_the_old_file_only_for_a_complete_gtsy_it_has() {
+        let d = temp("skip-old");
+        let bytes = gtsy_bytes();
+        // Not complete, or complete but not the file in place: the old one is still fetched.
+        assert!(!old_is_retired_by(&d, &gtsy_status(&sha(&bytes), true)));
+        install_gtsy(&d, false);
+        assert!(!old_is_retired_by(&d, &gtsy_status(&sha(&bytes), false)));
+        assert!(!old_is_retired_by(&d, &gtsy_status(&sha(b"other"), true)));
+        assert!(old_is_retired_by(&d, &gtsy_status(&sha(&bytes), true)));
+        assert!(!old_is_retired_by(&d, "{}"));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_store_does_not_open_the_old_file_once_gtsy_is_complete() {
+        use crate::dict::{Lookup, Store};
+        let d = old_folder("retired-store");
+        std::fs::copy(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("tests")
+                .join("fixtures")
+                .join("gts-sample.sqlite"),
+            d.join("gts.sqlite"),
+        )
+        .unwrap();
+        install_gtsy(&d, false);
+        let store = Store::open(Some(&d));
+        assert!(matches!(store.lookup("ev"), Lookup::Found(_)));
+        drop(store);
+        let bytes = gtsy_bytes();
+        std::fs::write(
+            d.join("gtsy-snapshot.json"),
+            GtsySnapshot::parse(&gtsy_status(&sha(&bytes), true))
+                .unwrap()
+                .record(),
+        )
+        .unwrap();
+        let store = Store::open(Some(&d));
+        assert!(matches!(store.lookup("ev"), Lookup::Missing));
+        assert!(matches!(store.lookup("kalem"), Lookup::Found(_)));
+        drop(store);
+        std::fs::remove_dir_all(d).unwrap();
     }
 }

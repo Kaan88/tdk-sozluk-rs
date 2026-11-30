@@ -202,9 +202,23 @@ pub fn year_ablative(y: &str) -> String {
     format!("{y}'{}", year_suffix(y, true))
 }
 
-/// A year with the suffix of "to": `2019` → `2019'a`, `2007` → `2007'ye`.
-pub fn year_dative(y: &str) -> String {
-    format!("{y}'{}", year_suffix(y, false))
+/// A year with the suffix of "in": `2016` → `2016'da`, `2024` → `2024'te`.
+pub fn year_locative(y: &str) -> String {
+    year_ablative(y).trim_end_matches('n').to_owned()
+}
+
+/// Case and circumflex siblings, without folding space or hyphen boundaries.
+pub fn sibling_key(s: &str) -> String {
+    lower(s)
+        .chars()
+        .map(|c| match c {
+            'â' => 'a',
+            'î' => 'i',
+            'û' => 'u',
+            'ô' => 'o',
+            c => c,
+        })
+        .collect()
 }
 
 /// Letters in a word or phrase (spaces and punctuation not counted), for a CPS cut.
@@ -312,7 +326,8 @@ mod tests {
             ("2100", "2100'den", "2100'e"),
         ] {
             assert_eq!(year_ablative(y), from, "{y}");
-            assert_eq!(year_dative(y), to, "{y}");
+            assert_eq!(format!("{y}'{}", year_suffix(y, false)), to, "{y}");
+            assert_eq!(year_locative(y), from.trim_end_matches('n'), "{y}");
         }
     }
 }

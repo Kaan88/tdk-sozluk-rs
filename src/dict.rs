@@ -98,6 +98,10 @@ impl Index {
         self.by_lower.contains_key(&lower(w))
     }
 
+    pub fn contains_spelling(&self, w: &str) -> bool {
+        self.exact(w).contains(&w)
+    }
+
     pub fn is_stem(&self, w: &str) -> bool {
         self.stems.contains(&lower(w))
     }
@@ -742,6 +746,27 @@ impl Store {
             Lookup::NotFound
         } else {
             Lookup::Missing
+        }
+    }
+
+    /// Date of the complete answer used for history notes. Prefer no upper bound to a date from
+    /// a different source (e.g. a live answer with a stale or invalid crawl row).
+    pub fn observed_at(&self, word: &str) -> String {
+        let fetched = |db: &Connection| {
+            db.query_row(
+                "SELECT fetched FROM gts WHERE word = ?1 AND status = 'ok'",
+                [word],
+                |r| r.get::<_, String>(0),
+            )
+            .ok()
+        };
+        match (
+            self.crawl.as_ref().and_then(fetched),
+            self.cache.as_ref().and_then(fetched),
+        ) {
+            (Some(_), Some(_)) => String::new(),
+            (Some(d), None) | (None, Some(d)) => d,
+            _ => String::new(),
         }
     }
 

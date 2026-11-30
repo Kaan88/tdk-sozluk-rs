@@ -791,18 +791,39 @@ impl Sozluk {
         if !self.prefs.history_notes {
             return;
         }
+        let lookup = |n: &str| match self.store.lookup(n) {
+            Lookup::Found(es) => es,
+            _ => Vec::new(),
+        };
+        let is_headword =
+            |n: &str| self.ix.contains_spelling(n) || lookup(n).iter().any(|e| e.headword == n);
         match &self.lookup {
             Lookup::Found(es) => {
-                self.notes =
-                    history::notes(self.history.as_ref(), self.replaced.as_ref(), &w, es, |n| {
-                        self.ix.contains(n)
-                    });
+                self.notes = history::notes(
+                    self.history.as_ref(),
+                    self.replaced.as_ref(),
+                    &w,
+                    es,
+                    history::Current {
+                        fetched: &self.store.observed_at(&w),
+                        is_headword: &is_headword,
+                        sibling_names: &|n| {
+                            self.ix
+                                .exact(n)
+                                .into_iter()
+                                .chain(self.ix.variants(n))
+                                .map(str::to_owned)
+                                .collect()
+                        },
+                        lookup: &lookup,
+                    },
+                );
             }
-            Lookup::NotFound | Lookup::Missing if !self.ix.contains(&w) => {
+            Lookup::NotFound | Lookup::Missing if !self.ix.contains_spelling(&w) => {
                 self.old_spelling = self
                     .history
                     .as_ref()
-                    .and_then(|h| h.old_spelling(&w, |n| self.ix.contains(n)));
+                    .and_then(|h| h.old_spelling(&w, is_headword));
             }
             _ => {}
         }

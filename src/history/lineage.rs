@@ -202,14 +202,17 @@ fn align(a: &Version, b: &Version) -> Step {
             };
             let (by_new, by_old) = (best(|c| c.3), best(|c| c.2));
             let tied = |c: &(f32, usize, usize, usize)| {
-                by_new[&c.3].1 > 1 && by_new[&c.3].0 == c.0 || by_old[&c.2].1 > 1 && by_old[&c.2].0 == c.0
+                by_new[&c.3].1 > 1 && by_new[&c.3].0 == c.0
+                    || by_old[&c.2].1 > 1 && by_old[&c.2].0 == c.0
             };
             let ambiguous: HashSet<_> = candidates
                 .iter()
                 .filter(|c| tied(c))
                 .flat_map(|c| [(true, c.3), (false, c.2)])
                 .collect();
-            candidates.retain(|c| !ambiguous.contains(&(true, c.3)) && !ambiguous.contains(&(false, c.2)));
+            candidates.retain(|c| {
+                !ambiguous.contains(&(true, c.3)) && !ambiguous.contains(&(false, c.2))
+            });
         }
         candidates.sort_unstable_by(|a, b| {
             b.0.total_cmp(&a.0)
@@ -248,8 +251,8 @@ fn align(a: &Version, b: &Version) -> Step {
             // Or its first clause is how a longer old gloss begins (“Kasap olma durumu; …”).
             let first = plain(b.texts[j].split([',', ';']).next().unwrap_or_default());
             if first.split(' ').count() >= 2 {
-                for i in 0..used.len() {
-                    if a.plain[i]
+                for (i, old) in a.plain.iter().enumerate() {
+                    if old
                         .strip_prefix(&first)
                         .is_some_and(|rest| rest.starts_with(' '))
                     {
@@ -262,7 +265,9 @@ fn align(a: &Version, b: &Version) -> Step {
         if let Some(&(top, i)) = best.first()
             && best.get(1).is_none_or(|(next, _)| *next < top)
         {
-            let kept = from.iter().any(|f| matches!(f, Some((k, Match::Exact)) if *k == i));
+            let kept = from
+                .iter()
+                .any(|f| matches!(f, Some((k, Match::Exact)) if *k == i));
             from[j] = Some((i, if kept { Match::Covered } else { Match::Split }));
             used[i] = true;
         }

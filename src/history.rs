@@ -1621,8 +1621,14 @@ mod tests {
             &[entry("havaalanı", &[now])],
             |_| false,
         );
-        assert_eq!(got[1].text(), "Meaning 1 was reworded between 2007 and 2019.");
-        assert_eq!(got[1].old_rows(), [format!("2007 \u{b7} \u{201c}{then}\u{201d}")]);
+        assert_eq!(
+            got[1].text(),
+            "Meaning 1 was reworded between 2007 and 2019."
+        );
+        assert_eq!(
+            got[1].old_rows(),
+            [format!("2007 \u{b7} \u{201c}{then}\u{201d}")]
+        );
         // Other lines have nothing to show.
         assert!(got[0].old_rows().is_empty());
     }
@@ -1632,9 +1638,27 @@ mod tests {
         let _lang = english();
         let h = db(
             &[
-                ("işkilli", "2007", "2007", "copy 2007", &["İşkil içinde bulunan, kuşkulu"]),
-                ("işkilli", "2019-06-06", "2019-06-06", "copy 2019", &["Kuruntucu"]),
-                ("işkilli", "2023-07-23", "2024-03-29", "copy 2023", &["► kuşkucu"]),
+                (
+                    "işkilli",
+                    "2007",
+                    "2007",
+                    "copy 2007",
+                    &["İşkil içinde bulunan, kuşkulu"],
+                ),
+                (
+                    "işkilli",
+                    "2019-06-06",
+                    "2019-06-06",
+                    "copy 2019",
+                    &["Kuruntucu"],
+                ),
+                (
+                    "işkilli",
+                    "2023-07-23",
+                    "2024-03-29",
+                    "copy 2023",
+                    &["► kuşkucu"],
+                ),
             ],
             &[],
         );
@@ -1642,7 +1666,10 @@ mod tests {
         let got = notes(Some(&h), None, "işkilli", &es, |_| false);
         // The latest change is the one told: it names no sense number, and quotes what stood there.
         assert_eq!(got.len(), 1);
-        assert_eq!(got[0].text(), "The definition changed between 2019 and 2023.");
+        assert_eq!(
+            got[0].text(),
+            "The definition changed between 2019 and 2023."
+        );
         assert_eq!(got[0].old_rows(), ["2019 \u{b7} \u{201c}Kuruntucu\u{201d}"]);
         lang::set(Lang::Tr);
         assert_eq!(got[0].text(), "Tanım 2019–2023 arasında değişti.");
@@ -2005,14 +2032,20 @@ mod tests {
         let got = real(
             "kakımak",
             [
-                Some(&["Bir kimsenin yaptığı işin beğenilmediğini kendisine sert sözlerle söylemek; öfkelenmek, kızmak, darılmak, paylamak"]),
+                Some(&[
+                    "Bir kimsenin yaptığı işin beğenilmediğini kendisine sert sözlerle söylemek; öfkelenmek, kızmak, darılmak, paylamak",
+                ]),
                 Some(&[kak[0], kak[1], kak[2], "Paylamak"]),
                 Some(&[kak[0], kak[1], "► darılmak"]),
             ],
             &[kak[0], kak[1], "► darılmak"],
         );
         assert_eq!(kind_of(&got, 2), Some(Change::Reworded));
-        assert_eq!(of(&got, 3), None, "a pointer to a synonym that was its own gloss");
+        assert_eq!(
+            of(&got, 3),
+            None,
+            "a pointer to a synonym that was its own gloss"
+        );
         let tur = [
             "Oluşmak, ortaya çıkmak, meydana çıkmak; gelmek",
             "Parçalanıp çoğalmak, üremek",
@@ -2021,13 +2054,25 @@ mod tests {
         let got = real(
             "türemek",
             [
-                Some(&["Oluşmak, ortaya çıkmak, meydana çıkmak, parçalanıp çoğalmak", "(bir kökten) Çıkmak"]),
-                Some(&["Oluşmak, ortaya çıkmak, meydana çıkmak", "Parçalanıp çoğalmak, üremek", "Çoğalmak", "Bir kökten çıkmak"]),
+                Some(&[
+                    "Oluşmak, ortaya çıkmak, meydana çıkmak, parçalanıp çoğalmak",
+                    "(bir kökten) Çıkmak",
+                ]),
+                Some(&[
+                    "Oluşmak, ortaya çıkmak, meydana çıkmak",
+                    "Parçalanıp çoğalmak, üremek",
+                    "Çoğalmak",
+                    "Bir kökten çıkmak",
+                ]),
                 Some(&tur),
             ],
             &tur,
         );
-        assert_eq!(kind_of(&got, 2), Some(Change::Reworded), "türemek 2 came from a split gloss");
+        assert_eq!(
+            kind_of(&got, 2),
+            Some(Change::Reworded),
+            "türemek 2 came from a split gloss"
+        );
         let dim = [
             "Çok dik; mum direk",
             "Sıkıntıları karşılayacak durumda olan, baş eğmeyen",
@@ -2061,7 +2106,11 @@ mod tests {
             ],
             &dim,
         );
-        assert_ne!(kind_of(&got, 1), Some(Change::Added), "dimdik 1 grew out of an old gloss");
+        assert_ne!(
+            kind_of(&got, 1),
+            Some(Change::Added),
+            "dimdik 1 grew out of an old gloss"
+        );
     }
 
     #[test]
@@ -2074,7 +2123,9 @@ mod tests {
         let got = real(
             "verdi",
             [
-                Some(&["Bir borudan bir saniyede geçen suyun veya bir iletken telden bir saniyede geçen elektriğin miktarı"]),
+                Some(&[
+                    "Bir borudan bir saniyede geçen suyun veya bir iletken telden bir saniyede geçen elektriğin miktarı",
+                ]),
                 Some(&verdi),
                 None,
             ],
@@ -2090,7 +2141,9 @@ mod tests {
         let got = real(
             "seksener",
             [
-                Some(&["Seksen sayısının üleştirme sıfatı, her birine seksen, her defasında sekseni bir arada olan"]),
+                Some(&[
+                    "Seksen sayısının üleştirme sıfatı, her birine seksen, her defasında sekseni bir arada olan",
+                ]),
                 Some(&seksener),
                 None,
             ],
@@ -2148,12 +2201,19 @@ mod tests {
         // 3. neden: sense 3 “► niçin” points to a synonym that ends the old definition of sense 1.
         let long = "Bir olayı doğuran başka bir olayı sormak için kullanılan bir söz";
         let last = "Bir varlığı veya olayı etkileyen, oluşturan, doğuran şey; sebep, illet";
-        let now = [format!("{long}; ne"), "► niçin".to_string(), last.to_string()];
+        let now = [
+            format!("{long}; ne"),
+            "► niçin".to_string(),
+            last.to_string(),
+        ];
         let got = real(
             "neden",
             [
                 None,
-                Some(&[&format!("{long}; niçin"), "Bir varlığı veya olayı etkileyen, oluşturan, doğuran şey, sebep, illet"]),
+                Some(&[
+                    &format!("{long}; niçin"),
+                    "Bir varlığı veya olayı etkileyen, oluşturan, doğuran şey, sebep, illet",
+                ]),
                 Some(&[&now[0], &now[1], &now[2]]),
             ],
             &[&now[0], &now[1], &now[2]],
@@ -2163,10 +2223,17 @@ mod tests {
         // A gloss that is only synonyms is still what a pointer to one of them replaces.
         let got = real(
             "taam",
-            [Some(&["Yemek, yiyecek"]), None, Some(&["► yemek (I)", "Yemek yeme"])],
+            [
+                Some(&["Yemek, yiyecek"]),
+                None,
+                Some(&["► yemek (I)", "Yemek yeme"]),
+            ],
             &["► yemek (I)", "Yemek yeme"],
         );
-        assert_eq!(of(&got, 1).map(|x| x.1), Some(Some("Yemek, yiyecek".into())));
+        assert_eq!(
+            of(&got, 1).map(|x| x.1),
+            Some(Some("Yemek, yiyecek".into()))
+        );
     }
 
     #[test]
@@ -2177,12 +2244,22 @@ mod tests {
             [
                 Some(&["Öğretmenin görevi"]),
                 None,
-                Some(&["Öğretmen olma durumu; muallimlik", "Öğretmenin mesleği; muallimlik"]),
+                Some(&[
+                    "Öğretmen olma durumu; muallimlik",
+                    "Öğretmenin mesleği; muallimlik",
+                ]),
             ],
-            &["Öğretmen olma durumu; muallimlik", "Öğretmenin mesleği; muallimlik"],
+            &[
+                "Öğretmen olma durumu; muallimlik",
+                "Öğretmenin mesleği; muallimlik",
+            ],
         );
         for n in [1, 2] {
-            assert_eq!(of(&got, n), Some((Change::Undecided, None)), "öğretmenlik {n}");
+            assert_eq!(
+                of(&got, n),
+                Some((Change::Undecided, None)),
+                "öğretmenlik {n}"
+            );
         }
         for (w, old, now) in [
             (
@@ -2192,7 +2269,11 @@ mod tests {
             ),
             (
                 "denizcilik",
-                &["Denizlerde sefer yapma işi", "Denizle, gemi işletmesiyle ilgili meslek", "Deniz sporculuğu"][..],
+                &[
+                    "Denizlerde sefer yapma işi",
+                    "Denizle, gemi işletmesiyle ilgili meslek",
+                    "Deniz sporculuğu",
+                ][..],
                 "Denizcinin yaptığı iş",
             ),
         ] {
@@ -2205,7 +2286,13 @@ mod tests {
     fn a_year_is_the_year_not_an_edition() {
         // 6.
         let h = db(
-            &[("lâubalî", "2007", "2007", "copy 2007", &["Çekingen olmayan"])],
+            &[(
+                "lâubalî",
+                "2007",
+                "2007",
+                "copy 2007",
+                &["Çekingen olmayan"],
+            )],
             &[["lâubalî", "laubali", "2007", "2016-01-01"]],
         );
         let es = [entry("laubali", &["Çekingen olmayan"])];
@@ -2217,7 +2304,10 @@ mod tests {
             let _l = lang::hold(Lang::Tr);
             got[0].text()
         };
-        assert_eq!(tr, "2007'de “lâubalî” diye yazılıyordu; en geç 2016'da değişti.");
+        assert_eq!(
+            tr,
+            "2007'de “lâubalî” diye yazılıyordu; en geç 2016'da değişti."
+        );
         let _en = english();
         assert_eq!(
             got[0].text(),
@@ -2226,7 +2316,11 @@ mod tests {
         let gone = "Kaldırılan anlam gizemi";
         let got = real(
             "w",
-            [Some(&["Bir şeyin üst yanı", gone]), None, Some(&["Bir şeyin üst yanı"])],
+            [
+                Some(&["Bir şeyin üst yanı", gone]),
+                None,
+                Some(&["Bir şeyin üst yanı"]),
+            ],
             &["Bir şeyin üst yanı"],
         );
         assert_eq!(removed(&got), [gone]);
@@ -2242,7 +2336,11 @@ mod tests {
         lang::set(Lang::En);
         let got = real(
             "w",
-            [None, Some(&["Bir şeyin üst yanı", gone]), Some(&["Bir şeyin üst yanı"])],
+            [
+                None,
+                Some(&["Bir şeyin üst yanı", gone]),
+                Some(&["Bir şeyin üst yanı"]),
+            ],
             &["Bir şeyin üst yanı"],
         );
         lang::set(Lang::Tr);
@@ -2266,11 +2364,21 @@ mod tests {
             ],
             &["► genişletme", "► yayma"],
         );
-        assert_eq!(got[0].old_rows()[0], "2019 \u{b7} \u{201c}Genişletme, yayma\u{201d}");
+        assert_eq!(
+            got[0].old_rows()[0],
+            "2019 \u{b7} \u{201c}Genişletme, yayma\u{201d}"
+        );
         // kanıksamak: a sense still there in 2019 is not “from 2007”.
-        let same = ["Çok tekrarlama sebebiyle etkilenmez olmak; alışmak", "Bıkkınlık getirmek, usanmak"];
+        let same = [
+            "Çok tekrarlama sebebiyle etkilenmez olmak; alışmak",
+            "Bıkkınlık getirmek, usanmak",
+        ];
         let now = "Çok tekrarlama sebebiyle yadırgamaz olmak; alışmak";
-        let got = real("kanıksamak", [Some(&same), Some(&same), Some(&[now])], &[now]);
+        let got = real(
+            "kanıksamak",
+            [Some(&same), Some(&same), Some(&[now])],
+            &[now],
+        );
         assert!(got.iter().any(|n| n.text()
             == "A meaning from 2019 is absent from the current entry: “Bıkkınlık getirmek, usanmak”."));
     }
@@ -2310,10 +2418,14 @@ mod tests {
             .unwrap();
             c
         };
-        let crawl = mk("INSERT INTO gts VALUES ('w', 'ok', '[]', '2026-11-29 10:00:00');
-                        INSERT INTO gts VALUES ('v', 'ok', '[]', '2026-11-29 10:00:00');");
-        let cache = mk("INSERT INTO gts VALUES ('w', 'ok', '[]', '2026-12-01 08:00:00');
-                        INSERT INTO gts VALUES ('u', 'ok', '[]', '2026-12-01 08:00:00');");
+        let crawl = mk(
+            "INSERT INTO gts VALUES ('w', 'ok', '[]', '2026-11-29 10:00:00');
+                        INSERT INTO gts VALUES ('v', 'ok', '[]', '2026-11-29 10:00:00');",
+        );
+        let cache = mk(
+            "INSERT INTO gts VALUES ('w', 'ok', '[]', '2026-12-01 08:00:00');
+                        INSERT INTO gts VALUES ('u', 'ok', '[]', '2026-12-01 08:00:00');",
+        );
         let store = crate::dict::Store::from_connections(Some(crawl), Some(cache));
         assert_eq!(store.observed_at("w"), "2026-11-29 10:00:00");
         assert_eq!(store.observed_at("v"), "2026-11-29 10:00:00");
@@ -2327,8 +2439,20 @@ mod tests {
         let _lang = english();
         let h = db(
             &[
-                ("w", "2019-06-06", "2019-06-06", "copy 2019", &["Bir şeyin üst yanı ile yüzeyi"]),
-                ("w", "2024-03-29", "2024-03-29", "copy 2024", &["Bir şeyin üst yanı ile yüzü"]),
+                (
+                    "w",
+                    "2019-06-06",
+                    "2019-06-06",
+                    "copy 2019",
+                    &["Bir şeyin üst yanı ile yüzeyi"],
+                ),
+                (
+                    "w",
+                    "2024-03-29",
+                    "2024-03-29",
+                    "copy 2024",
+                    &["Bir şeyin üst yanı ile yüzü"],
+                ),
             ],
             &[],
         );
@@ -2347,8 +2471,14 @@ mod tests {
                 },
             )
         };
-        assert_eq!(at("2026-11-29")[0].text(), "Meaning 1 was reworded between 2024 and 2026.");
-        assert!(at("2020-01-01").is_empty(), "an answer older than the copy is no successor");
+        assert_eq!(
+            at("2026-11-29")[0].text(),
+            "Meaning 1 was reworded between 2024 and 2026."
+        );
+        assert!(
+            at("2020-01-01").is_empty(),
+            "an answer older than the copy is no successor"
+        );
     }
 
     #[test]
@@ -2357,21 +2487,35 @@ mod tests {
         let _lang = english();
         let got = real(
             "tereke",
-            [Some(&["Ölen bir kimseden kalan her şey, bırakıt"]), Some(&["Miras"]), Some(&["Miras"])],
+            [
+                Some(&["Ölen bir kimseden kalan her şey, bırakıt"]),
+                Some(&["Miras"]),
+                Some(&["Miras"]),
+            ],
             &["► miras"],
         );
         assert_eq!(got.len(), 1);
-        assert_eq!(got[0].text(), "The definition changed between 2007 and 2019.");
+        assert_eq!(
+            got[0].text(),
+            "The definition changed between 2007 and 2019."
+        );
         assert_eq!(
             got[0].old_rows(),
             ["2007 \u{b7} \u{201c}Ölen bir kimseden kalan her şey, bırakıt\u{201d}"]
         );
         let got = real(
             "objektiflik",
-            [Some(&["Objektif olma durumu"]), Some(&["Nesnellik"]), Some(&["Nesnellik"])],
+            [
+                Some(&["Objektif olma durumu"]),
+                Some(&["Nesnellik"]),
+                Some(&["Nesnellik"]),
+            ],
             &["► nesnellik"],
         );
-        assert_eq!(got[0].text(), "The definition changed between 2007 and 2019.");
+        assert_eq!(
+            got[0].text(),
+            "The definition changed between 2007 and 2019."
+        );
         let mimar = "Yapıları belirli ölçü ve kurallara göre tasarlayan kimse";
         let got = real(
             "mimar",
@@ -2385,7 +2529,9 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert_eq!(
             got[0].old_rows(),
-            ["2019 \u{b7} \u{201c}Yapıların planını hazırlayıp bunların gerçekleşmesini sağlayan kimse\u{201d}"]
+            [
+                "2019 \u{b7} \u{201c}Yapıların planını hazırlayıp bunların gerçekleşmesini sağlayan kimse\u{201d}"
+            ]
         );
     }
 
@@ -2416,7 +2562,11 @@ mod tests {
             "gösteriş",
             [
                 None,
-                Some(&["Gösterme işi", "Göze çarpıcı nitelik, göz alıcılık", "Görkem"]),
+                Some(&[
+                    "Gösterme işi",
+                    "Göze çarpıcı nitelik, göz alıcılık",
+                    "Görkem",
+                ]),
                 Some(&["Göstermek işi", "Göze çarpıcı nitelik; tumturak"]),
             ],
             &["Göstermek işi", "Göze çarpıcı nitelik; tumturak"],
@@ -2425,14 +2575,21 @@ mod tests {
         let halk = "Aynı ülkede yaşayan, aynı kültür özelliklerine sahip olan, aynı uyruktaki insan topluluğu; cumhur, folk";
         let got = real(
             "halk",
-            [Some(&[halk, "Aydınların dışında kalan topluluk"]), Some(&[halk]), None],
+            [
+                Some(&[halk, "Aydınların dışında kalan topluluk"]),
+                Some(&[halk]),
+                None,
+            ],
             &[halk],
         );
         assert_eq!(removed(&got), ["Aydınların dışında kalan topluluk"]);
         let got = real(
             "kırmak",
             [
-                Some(&["Vurarak veya ezerek parçalamak", "Daha iyi bir sonuç elde etmek"]),
+                Some(&[
+                    "Vurarak veya ezerek parçalamak",
+                    "Daha iyi bir sonuç elde etmek",
+                ]),
                 Some(&["Vurarak veya ezerek parçalamak"]),
                 None,
             ],
@@ -2443,26 +2600,49 @@ mod tests {
         let got = real(
             "tütsülemek",
             [
-                Some(&["Türlü amaçlarla bir yeri tütsü dumanıyla doldurmak, tütsü yapmak", "İçki içmek, sarhoş olmak"]),
+                Some(&[
+                    "Türlü amaçlarla bir yeri tütsü dumanıyla doldurmak, tütsü yapmak",
+                    "İçki içmek, sarhoş olmak",
+                ]),
                 Some(&["Türlü amaçlarla bir yeri tütsü dumanıyla doldurmak, tütsü yapmak"]),
-                Some(&["Türlü amaçlarla bir yeri tütsü dumanıyla doldurmak; tütsü yapmak", "Sarhoş etmek"]),
+                Some(&[
+                    "Türlü amaçlarla bir yeri tütsü dumanıyla doldurmak; tütsü yapmak",
+                    "Sarhoş etmek",
+                ]),
             ],
-            &["Türlü amaçlarla bir yeri tütsü dumanıyla doldurmak; tütsü yapmak", "Sarhoş etmek"],
+            &[
+                "Türlü amaçlarla bir yeri tütsü dumanıyla doldurmak; tütsü yapmak",
+                "Sarhoş etmek",
+            ],
         );
         assert!(removed(&got).is_empty());
         for (w, old, now) in [
             (
                 "mazeret",
-                &["Kendini veya başka birini özürlü göstermek için ileri sürülen sebep, özür", "Bir kimseyi özürlü gösteren durum veya olay"][..],
+                &[
+                    "Kendini veya başka birini özürlü göstermek için ileri sürülen sebep, özür",
+                    "Bir kimseyi özürlü gösteren durum veya olay",
+                ][..],
                 &["► özür", "► bahane"][..],
             ),
             (
                 "mahlas",
-                &["Bir kimsenin ikinci adı", "Şairlerin eserlerinde kullandıkları takma ad"][..],
+                &[
+                    "Bir kimsenin ikinci adı",
+                    "Şairlerin eserlerinde kullandıkları takma ad",
+                ][..],
                 &["► takma ad"][..],
             ),
-            ("ozan", &["Halk şairi", "Şiir yazar kimse, şair"][..], &["► şair"][..]),
-            ("hamaliye", &["Taşıma ücreti", "Hamallık"][..], &["► hamallık"][..]),
+            (
+                "ozan",
+                &["Halk şairi", "Şiir yazar kimse, şair"][..],
+                &["► şair"][..],
+            ),
+            (
+                "hamaliye",
+                &["Taşıma ücreti", "Hamallık"][..],
+                &["► hamallık"][..],
+            ),
         ] {
             let got = real(w, [Some(old), None, Some(now)], now);
             assert!(removed(&got).is_empty(), "{w}");
@@ -2475,13 +2655,15 @@ mod tests {
             ),
             (
                 "hamiş",
-                &["Mektup kâğıdının boş bir yerine yazılan ek düşünce, çıkma, not (post scriptum)"][..],
+                &["Mektup kâğıdının boş bir yerine yazılan ek düşünce, çıkma, not (post scriptum)"]
+                    [..],
                 &["► çıkma"][..],
             ),
             (
                 "ataş",
                 &["Tutacak"][..],
-                &["Kâğıtları birbirine tutturmak için kullanılan, telden yapılmış araç; tutturgaç"][..],
+                &["Kâğıtları birbirine tutturmak için kullanılan, telden yapılmış araç; tutturgaç"]
+                    [..],
             ),
         ] {
             let got = real(w, [Some(old), None, Some(now)], now);

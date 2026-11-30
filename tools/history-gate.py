@@ -23,7 +23,10 @@ ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location('build_history', ROOT / 'tools/build-history.py')
 B = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(B)
-KINDS = ('added', 'undecided', 'reworded', 'removed', 'spelling')
+KINDS = ('added', 'undecided', 'redefined', 'reworded', 'removed', 'spelling')
+# The kinds whose sample is drawn from entries with more than one sense: a lone sense then and now
+# is the easy case, and the others are where the pairing can be wrong.
+MULTI_SENSE = ('added', 'undecided')
 SEED = 20261130
 STOP = set('bir ve veya ile için olan olarak bu şey kimse gibi vb da de bk olma durumu işi biçimde'.split())
 NOT_ADDED = {
@@ -52,9 +55,11 @@ def build_dump():
     raise RuntimeError('Cargo did not report the Sözlük test executable')
 
 
-def dump(executable, gts, history, out):
+def dump(executable, gts, history, out, replaced=None):
     env = dict(os.environ, SOZLUK_AUDIT_GTS=str(gts.resolve()), SOZLUK_AUDIT_HISTORY=str(history.resolve()),
                SOZLUK_AUDIT_OUT=str(out.resolve()))
+    if replaced:
+        env['SOZLUK_AUDIT_DATA'] = str(replaced.resolve().parent)
     subprocess.run([executable, 'history::audit::dump_history', '--ignored', '--exact'],
                    check=True, cwd=ROOT, env=env)
 
@@ -212,6 +217,20 @@ def shares(t, u):
     return len(a & b) / max(1, min(len(a), len(b)))
 
 
+def contained(text, plains, head):
+    """Most of the words of `text` stand in one of `plains`, and not only the headword's own stem."""
+    t = terms(text)
+    own = terms(head)
+    if len(t) < 2:
+        return False
+    for p in plains:
+        o = terms(p)
+        shared = o & t
+        if len(o) >= len(t) and len(shared) * 5 >= len(t) * 3 and shared - own:
+            return True
+    return False
+
+
 def bad_text(t):
     return {
         'markup': bool(B.TAG.search(t) or re.search(r'&(?:#\d+|#x[0-9a-fA-F]+|[a-zA-Z]+);', t)),
@@ -306,6 +325,8 @@ def measure(out, rows, old, quick, new, heads):
                 hist = old.chain(head, heads)
                 v = hist[item['at']]
                 if typ == 'added':
+                    if contained(item['text'], v.plains, head):
+                        prev['added: most of its words are in one gloss of the form before'] += 1
                     if lineage_hit(old, head, item['text'], v.last, heads):
                         prev['added: exact/similar lineage to allegedly missing form'] += 1
                     if len(v.texts) == sum(len(m) for h, m in row['entries'] if h == head) == 1:
@@ -339,10 +360,15 @@ def measure(out, rows, old, quick, new, heads):
                     prev.update('old text: ' + k for k, yes in bad_text(item['old']).items() if yes)
             for item in row['notes']:
                 typ = item['kind']
+                if row['observed'] and typ != 'more' and not item['hi']:
+                    after['undated: note with no upper year though the answer is dated'] += 1
                 after[f'total {typ}'] += len(item.get('senses', [None]))
                 for s in item.get('senses', []):
                     head, ms = row['entries'][s['entry'] - 1]
                     text = ms[s['number'] - 1]
+                    if typ in ('added', 'undecided') and any(
+                            contained(text, v.plains, head) for v in new.forms[head] if v.last == item['lo']):
+                        after[f'{typ}: most of its words are in one gloss of the form before'] += 1
                     if typ == 'added':
                         if lineage_hit(new, head, text, item['lo'], heads):
                             after['added: exact/similar lineage to allegedly missing form'] += 1
@@ -375,15 +401,23 @@ def measure(out, rows, old, quick, new, heads):
     return counts, legacy_diff, populations, validated
 
 
+def sample_pool(populations, kind):
+    if kind not in MULTI_SENSE:
+        return populations[kind]
+    return [x for x in populations[kind] if sum(len(ms) for _, ms in x[2]) > 1]
+
+
 def write_sample(path, populations, archive):
     rng = random.Random(SEED)
     with path.open('w', encoding='utf-8') as f:
         f.write(f'# Review sample: 50 visible notes per kind (seed {SEED})\n\n')
         f.write('Sampling unit: a visible note line; grouped senses stay together. Review the pairing, '
-                'date bracket, label and wording. The sample is not a claim of correctness.\n')
+                'date bracket, label and wording. The sample is not a claim of correctness. '
+                f'{" and ".join(MULTI_SENSE)} are drawn only from entries with more than one sense.\n')
         for kind in KINDS:
-            f.write(f'\n## {kind} ({len(populations[kind])} visible lines)\n')
-            for i, (w, n, es) in enumerate(rng.sample(populations[kind], min(50, len(populations[kind]))), 1):
+            pool = sample_pool(populations, kind)
+            f.write(f'\n## {kind} ({len(pool)} visible lines)\n')
+            for i, (w, n, es) in enumerate(rng.sample(pool, min(50, len(pool))), 1):
                 f.write(f'\n### {kind}-{i:02d} · {w}\n\n- [ ] {n["tr"]}\n- {n["en"]}\n')
                 for old in n['old_rows']:
                     f.write(f'- Quote: {old}\n')
@@ -406,6 +440,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ('gts', 'history', 'published', 'quick', 'cache', 'out'):
         p.add_argument('--' + name, required=True, type=Path)
+    p.add_argument('--replaced', type=Path, help="the app's replaced.sqlite (a copy), so the notes are rendered "
+                                                  'as the app renders them when it is there')
     p.add_argument('--review', type=Path, help='human review JSON: {"sample_sha256": "...", "reviewer": "...", '
                                                 '"accepted": ["added-01", ...]}')
     args = p.parse_args()
@@ -424,7 +460,7 @@ def main():
     files = {name: outputs / f'{name}.jsonl' for name in ('notes', 'no-evidence', 'fixture-notes')}
     executable = build_dump()
     with ThreadPoolExecutor(max_workers=3) as pool:
-        jobs = [pool.submit(dump, executable, args.gts, source, files[name])
+        jobs = [pool.submit(dump, executable, args.gts, source, files[name], args.replaced)
                 for name, source in [('notes', args.history), ('no-evidence', baseline), ('fixture-notes', fixture)]]
         for job in jobs:
             job.result()
@@ -493,13 +529,21 @@ def main():
           f'stored flags {dict(issues)}, quoted flags {dict(defects)}; '
           f'{sum(ok for _, ok in cases)}/{len(cases)} targeted cases')
     lines.extend(f'  - {"PASS" if ok else "FAIL"} — {name}' for name, ok in cases)
+    check('8. No sense is called added when most of its words stand in one gloss of the form before it',
+          counts[1]['added: most of its words are in one gloss of the form before'] == 0,
+          f"{counts[1]['added: most of its words are in one gloss of the form before']} "
+          f"(undecided, for review: {counts[1]['undecided: most of its words are in one gloss of the form before']})")
+    check('9. A dated answer gives every note an upper year (the date path of the app, both databases held)',
+          counts[1]['undated: note with no upper year though the answer is dated'] == 0,
+          f"{counts[1]['undated: note with no upper year though the answer is dated']} undated"
+          + ('; replaced.sqlite rendered' if args.replaced else '; replaced.sqlite NOT rendered'))
     sample = outputs / 'sample-50-per-kind.md'
     write_sample(sample, populations, new)
     sample_hash = hashlib.sha256(sample.read_bytes()).hexdigest()
     signoff = json.loads(args.review.read_text(encoding='utf-8')) if args.review else {}
     sample_ids = {f'{kind}-{i:02d}' for kind in KINDS for i in range(1, 51)}
     check('7. Fixed-seed sample and human review',
-          all(len(pool) >= 50 for pool in populations.values()) and signoff.get('sample_sha256') == sample_hash
+          all(len(sample_pool(populations, kind)) >= 50 for kind in KINDS) and signoff.get('sample_sha256') == sample_hash
           and bool(signoff.get('reviewer')) and set(signoff.get('accepted', ())) == sample_ids,
           f'50 per available kind with forms in `{sample.name}`, SHA-256 `{sample_hash}`; '
           + ('review supplied' if args.review else 'human sign-off pending'))

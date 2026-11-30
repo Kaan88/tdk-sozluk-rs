@@ -27,6 +27,20 @@ class HistoryGate(unittest.TestCase):
                 path.write_text(json.dumps(r) + '\n', encoding='utf-8')
             return G.evidence_diff(before, after)
 
+    def test_containment_is_how_a_split_is_recognised(self):
+        old = ['Hain olma durumu veya haince davranış']
+        self.assertTrue(G.contained('Haince davranış', old, 'hainlik'))
+        # The headword's own stem alone is no containment (öğretmenlik).
+        self.assertFalse(G.contained('Öğretmen olma durumu', ['Öğretmenin görevi'], 'öğretmenlik'))
+        self.assertFalse(G.contained('Çok farklı bir şey anlatır', old, 'hainlik'))
+
+    def test_added_and_undecided_samples_need_more_than_one_sense(self):
+        one, two = ('w', {}, [('w', ['a'])]), ('v', {}, [('v', ['a', 'b'])])
+        pops = {'added': [one, two], 'undecided': [one], 'reworded': [one]}
+        self.assertEqual(G.sample_pool(pops, 'added'), [two])
+        self.assertEqual(G.sample_pool(pops, 'undecided'), [])
+        self.assertEqual(G.sample_pool(pops, 'reworded'), [one])
+
     def test_only_inward_dates_are_accepted(self):
         self.assertEqual(self.compare(lo='2013-01-01', hi='2016-01-01'), {
             ('notes', 'reworded'): 1, ('visible', 'reworded'): 1})

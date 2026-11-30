@@ -73,15 +73,20 @@ fn dump_history() {
     // one shown and dated, and a cache row with another date must not blank it.
     let cache = Connection::open_in_memory().unwrap();
     cache
-        .execute_batch("CREATE TABLE gts(word TEXT PRIMARY KEY, status TEXT, json TEXT, fetched TEXT)")
+        .execute_batch(
+            "CREATE TABLE gts(word TEXT PRIMARY KEY, status TEXT, json TEXT, fetched TEXT)",
+        )
         .unwrap();
     let store = Store::from_connections(
-        Some(Connection::open_with_flags(arg("SOZLUK_AUDIT_GTS"), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()),
+        Some(
+            Connection::open_with_flags(arg("SOZLUK_AUDIT_GTS"), OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap(),
+        ),
         Some(cache),
     );
     // `replaced.sqlite` as the app has it, when its folder is given.
-    let replaced = std::env::var_os("SOZLUK_AUDIT_DATA")
-        .and_then(|d| Replaced::open(Some(Path::new(&d))));
+    let replaced =
+        std::env::var_os("SOZLUK_AUDIT_DATA").and_then(|d| Replaced::open(Some(Path::new(&d))));
     let mut out = BufWriter::new(std::fs::File::create(arg("SOZLUK_AUDIT_OUT")).unwrap());
     let ix = Index::load();
     let mut st = c

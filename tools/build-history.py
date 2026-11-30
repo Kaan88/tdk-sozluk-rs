@@ -1,5 +1,5 @@
 r"""Build data/history.sqlite: how the entries of TDK's Güncel Türkçe Sözlük read in earlier years, for the
-notes Sözlük shows under an entry ("Meaning 3 was added after 2019", "Written “yeşilbiber” until 2019").
+notes Sözlük shows under an entry. Full copies decide the changes; captures only give positive sightings.
 The history is never mixed into gts.sqlite, which holds only TDK's current entries.
 
 usage: python -I -X utf8 tools/build-history.py [--out PATH] [--cache DIR] [--no-wayback] [--rate R]
@@ -27,15 +27,18 @@ it left off:
 The result (--out, default data/history.sqlite):
   versions(word, first, last, sources, meanings)  one row per form an entry had: the dates it was first and
       last seen in that form, where it was seen (comma-separated), and its meanings as a JSON list of the
-      texts, in TDK's order. A form that only differs in letter case, punctuation, circumflexes or a
-      "►"/"bk." cross-reference mark counts as the same form.
+       texts from its earliest copy, in TDK's order. Typography alone does not start a new form.
+   sightings(word, date, meanings, partial)  validated page observations, never rows in versions.
+   incomplete_glosses(word, date, meaning)  copy text flagged as incomplete, marked with an ellipsis.
   spellings(old, new, last_old, first_new)  a headword that disappeared while one written differently
       appeared (joined, split, hyphenated, a letter changed): "yeşilbiber" -> "yeşil biber".
   meta(key, value)  when it was built and from what.
 Copy it next to gts.sqlite (%LOCALAPPDATA%\sozluk) for the app; Sözlük reads it read-only.
 """
-import gzip, hashlib, html, io, json, os, re, sqlite3, sys, tarfile, time, unicodedata, urllib.parse
+import gzip, hashlib, html, json, os, re, sqlite3, sys, tarfile, time, unicodedata, urllib.parse
 import urllib.error, urllib.request, zlib
+from collections import Counter, defaultdict
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -69,10 +72,51 @@ def lower(s):
     return s.replace('I', 'ı').replace('İ', 'i').lower()
 
 def plain(s):
-    """A meaning as compared: no cross-reference mark, case, punctuation or circumflex."""
-    s = lower(s.replace('►', ' ').replace('bk.', ' '))
-    s = ''.join(c for c in unicodedata.normalize('NFD', s) if unicodedata.category(c) != 'Mn')
-    return ' '.join(re.sub(r'[^\w]+', ' ', s).split())
+    """The app's comparison key: keep distinct Turkish letters distinct."""
+    s = lower(s.replace('►', ' ').replace('bk.', ' ')).translate(CIRC)
+    return ' '.join(re.sub(r'[\W_]+', ' ', s).split())
+
+CIRC = str.maketrans('âîûô', 'aiuo')
+TAG = re.compile(r'</?[A-Za-z][\w:-]*(?:\s+[^<>]*?)?\s*/?>')
+CONTROL = re.compile(r'[\x00-\x1f\x7f-\x9f]')
+INCOMPLETE = re.compile(r'(?:[,(]|\.\.\.)$')
+# U+008D represents the radical in these three expressions, not a missing letter.
+ROOT_2007 = (
+    'Herhangi bir kuvvete üçüncü kuvvet diyelim, yükseltildiğinde örneğin "8 sayısını veren 2 sayısı '
+    '8\'in üçüncü kuvvetten köküdür" denir; böylece, 4\x8d81 gibi bir ifadede 81 in dördüncü kuvvetten '
+    'kökünü, yani 3 sayısını anlatır. Bir a sayısı verildiğinde a=b2 eşitliğini sağlayan b sayısına, '
+    '"a\'nın kare kökü" veya "ikinci kuvvetten kökü", bu eşitlik a=b3 biçiminde olursa "a\'nın küp '
+    'kökü" veya "üçüncü kuvvetten kökü" denir ve bunlar şöyle gösterilir:  2\x8da , 3\x8da  bu '
+    'ifadelerde kullanılan kırık çizgi biçimindeki işarete kök işareti denir'
+)
+ROOT_FIXED = ROOT_2007.replace('4\x8d81', '⁴√81').replace('2\x8da , 3\x8da', '²√a, ³√a')
+
+def clean_gloss(s, word=''):
+    s = html.unescape(s)
+    s = CONTROL.sub(lambda m: ' ' if m[0].isspace() else '', TAG.sub('', s))
+    s = ' '.join(unicodedata.normalize('NFC', s).split())
+    s = re.sub(r'^343 ', '► ', s)
+    s = re.sub(r'`([^`]+)`', r'“\1”', s)
+    # A few source-specific marks are not quote pairs: an apostrophe, arcminutes, and the ditto
+    # mark. Don't turn an unclosed parenthesis into an invented ending.
+    if word in ('Cl', 'Co', 'cüz'):
+        s = s.replace('`', "'")
+    elif word in ('yıldız poyraz', 'yıldız kara yel'):
+        s = s.replace("`'", "′'")
+    elif word == 'denden':
+        s = s.replace('(`)', '(〃)')
+    elif word == 'evet':
+        s = s.replace('edelim`”', 'edelim”')
+    elif word == 'ekarte':
+        s = s.replace('saf dışı edilmek, konu dışında tutulmak`', '“saf dışı edilmek, konu dışında tutulmak”')
+    elif word == 'cıyak cıyak':
+        s = s.removeprefix('`')
+    if word == 'sodyum sülfat' and s == 'Tekstil, kâğıt, cam sanayiinde kullanılan madde ((Na2SO4)':
+        s = s.replace('((', '(')
+    return s
+
+def sibling_key(w):
+    return lower(w).translate(CIRC)
 
 def fold(w):
     """A headword as compared for spelling changes: no case, circumflex (only that mark: ö, ü, ç, ş and ğ
@@ -85,7 +129,9 @@ def same_spelling(a, b):
     return a.strip().replace('’', "'") == b.strip().replace('’', "'")
 
 def same_form(a, b):
-    return sorted(map(plain, a)) == sorted(map(plain, b))
+    # Order is evidence for the fallback alignment. Do not collapse reordered forms, and do not
+    # keep an incomplete representative in place of a later complete one.
+    return [(plain(t), t.endswith('…')) for t in a] == [(plain(t), t.endswith('…')) for t in b]
 
 # ---- downloads ---------------------------------------------------------------------------------------------
 
@@ -131,8 +177,12 @@ def sha256_of(path):
             h.update(block)
     return h.hexdigest()
 
-def fetch_file(name, url, sha):
-    path = os.path.join(CACHE, name)
+def fetch_file(cache, name, url, sha, offline=False):
+    path = os.path.join(cache, name)
+    if offline:
+        if not os.path.exists(path) or sha256_of(path) != sha:
+            raise ValueError(f'{path}: missing or wrong SHA-256')
+        return path
     if os.path.exists(path) and sha256_of(path) != sha:
         log(name, 'in the cache is not the copy this script expects; downloading it again')
         os.remove(path)
@@ -152,22 +202,30 @@ def fetch_file(name, url, sha):
 
 def read_gts(path):
     """{headword: [meaning, ...]} from a JSON list or JSON Lines of TDK /gts entries, in a .tar.gz."""
-    t = tarfile.open(path)
-    raw = t.extractfile([m for m in t.getmembers() if m.isfile()][0]).read().decode('utf-8').strip()
+    with tarfile.open(path) as t:
+        raw = t.extractfile(next(m for m in t.getmembers() if m.isfile())).read().decode('utf-8').strip()
     items = json.loads(raw) if raw.startswith('[') else (json.loads(l) for l in raw.splitlines() if l.strip())
     out = {}
-    for e in sorted(items, key=lambda e: int(e.get('madde_id') or 0)):
+    for e in sorted(items, key=lambda e: (number(e, 'kac'), number(e, 'madde_id'))):
         w = (e.get('madde') or '').strip()
         if w:
-            out.setdefault(w, []).extend(m['anlam'].strip() for m in e.get('anlamlarListe') or [] if m.get('anlam'))
+            ms = sorted(e.get('anlamlarListe') or [], key=lambda m: number(m, 'anlam_sira'))
+            out.setdefault(w, []).extend(m['anlam'].strip() for m in ms if m.get('anlam'))
     return out
 
+def number(row, key):
+    try:
+        return int(row.get(key) or 0)
+    except (ValueError, TypeError):
+        return 0
+
 def read_2007(path):
-    db = sqlite3.connect(f'file:{path}?mode=ro', uri=True)
+    db = sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)
     rows = db.execute(
         'SELECT m.WORD_ID, m.MULT_NO, m.HEAD_MULT, s.MEANING FROM WORDMULT m LEFT JOIN SENSES s '
         'ON s.WORD_ID = m.WORD_ID AND s.MULT_NO = m.MULT_NO '
-        'ORDER BY CAST(m.WORD_ID AS INTEGER), CAST(m.MULT_NO AS INTEGER), s.SENSE_NO').fetchall()
+        'ORDER BY CAST(m.WORD_ID AS INTEGER), CAST(m.MULT_NO AS INTEGER), CAST(s.SENSE_NO AS INTEGER)').fetchall()
+    db.close()
     # An entry's idioms and compounds (MULT_NO > 0) with their first meaning, for a main meaning that
     # only points to them ("Kişi adı olarak aşağıdaki deyimlerde geçer", Ali): the later editions name
     # them in the meaning itself, and without them the 2007 text says nothing.
@@ -183,11 +241,33 @@ def read_2007(path):
             out.setdefault(w, [])
             if meaning and meaning.strip():
                 meaning = meaning.strip()
+                if w == 'kök işareti' and meaning == ROOT_2007:
+                    meaning = ROOT_FIXED
                 if mult == '0' and 'aşağıdaki' in meaning and meaning.endswith('geçer') and subs.get(wid):
                     meaning = meaning.replace('aşağıdaki', 'şu') + ': ' + '; '.join(
                         f'{k} ("{v}")' for k, v in subs[wid].items())
                 out[w].append(meaning)
     return out
+
+def load_copies(cache, offline=False):
+    """All versions and spelling candidates originate from these checksum-pinned editions."""
+    copies, incomplete = [], []
+    for date, name, url, sha, kind in DUMPS:
+        path = fetch_file(cache, name, url, sha, offline)
+        d = read_2007(path) if kind == 'tdk2007' else read_gts(path)
+        for w, ms in d.items():
+            cleaned = []
+            for raw in ms:
+                t = clean_gloss(raw, w)
+                if INCOMPLETE.search(t) or t.endswith('…') or t.count('(') > t.count(')'):
+                    incomplete.append((w, date, t))
+                    t = INCOMPLETE.sub('', t).rstrip() + '…' if not t.endswith('…') else t
+                if t:
+                    cleaned.append(t)
+            d[w] = cleaned
+        log(f'{date}: {len(d)} headwords')
+        copies.append((date, d))
+    return copies, incomplete
 
 # ---- the Wayback Machine -----------------------------------------------------------------------------------
 
@@ -265,6 +345,9 @@ def parse_page(body):
         if not head:
             continue
         w = headword(head.group(1))
+        if not w:
+            continue
+        out.setdefault(w, [])
         body_ = table[head.end():]
         for cell in re.findall(r'(?is)<td>(.*?)</td>', body_):
             first = re.split(r'(?i)<br\s*/?>', cell, maxsplit=1)[0]
@@ -285,6 +368,8 @@ def parse_page(body):
             if not head:
                 continue
             w = headword(head.group(1))
+            if w:
+                out.setdefault(w, [])
             for cell in re.findall(r'(?is)<TD>(.*?)</TD>', block):
                 first = re.split(r'(?i)<br\s*/?>', cell, maxsplit=1)[0]
                 first = re.sub(r'(?is)<B>.*?</B>', '', first, count=1).replace('&nbsp;', ' ')
@@ -295,7 +380,7 @@ def parse_page(body):
     return out
 
 def wayback_pages(cache):
-    """{headword: [(date, [meaning, ...])]} from the captured word pages, fetching what the cache lacks."""
+    """Yield parsed pages with the original query, fetching what the cache lacks."""
     cache.execute('CREATE TABLE IF NOT EXISTS pages(ts TEXT, url TEXT, word TEXT, body BLOB, PRIMARY KEY(ts, url))')
     done = {(ts, u) for ts, u in cache.execute('SELECT ts, url FROM pages')}
     groups = page_groups()
@@ -321,47 +406,127 @@ def wayback_pages(cache):
                     cache.commit()
                     log(f'  {fetched} fetched')
                 time.sleep(1 / RATE)
-            if parse_page(body):
+            if (got_page := parse_page(body)).keys() == {word} and got_page[word]:
                 got += 1
             else:
                 tries += 1
     cache.commit()
     log(f'word pages: {fetched} fetched')
-    out, pages, found = {}, 0, 0
-    for ts, body in cache.execute('SELECT ts, body FROM pages ORDER BY ts'):
+    pages, found = 0, 0
+    for ts, word, body in cache.execute('SELECT ts, word, body FROM pages ORDER BY ts, url'):
         pages += 1
         got = parse_page(zlib.decompress(body))
         found += bool(got)
-        for w, ms in got.items():
-            out.setdefault(w, []).append((f'{ts[:4]}-{ts[4:6]}-{ts[6:8]}', ms))
-    log(f'word pages: {pages} in the cache, {found} with an entry, {len(out)} headwords')
-    return out
+        yield word, f'{ts[:4]}-{ts[4:6]}-{ts[6:8]}', got
+    log(f'word pages: {pages} in the cache, {found} with an entry')
 
 # ---- build -------------------------------------------------------------------------------------------------
 
-def main():
-    os.makedirs(CACHE, exist_ok=True)
-    cache = sqlite3.connect(os.path.join(CACHE, 'wayback.sqlite'))
-    seen = {}       # headword -> [(date, source, [meaning])]
-    sets = []       # (date, {headword}) of every full copy and headword list, for the spelling changes
-    for date, name, url, sha, kind in DUMPS:
-        path = fetch_file(name, url, sha)
-        d = read_2007(path) if kind == 'tdk2007' else read_gts(path)
-        log(f'{date}: {len(d)} headwords')
-        for w, ms in d.items():
-            seen.setdefault(w, []).append((date, f'copy {date[:4]}', ms))
-        sets.append((date, set(d)))
-    if WAYBACK:
-        lists = headword_lists()
-        log(f'headword lists: {len(lists)} dated captures, {lists[0][0] if lists else "-"} to {lists[-1][0] if lists else "-"}')
-        sets += lists
-        for w, caps in wayback_pages(cache).items():
-            for date, ms in caps:
-                seen.setdefault(w, []).append((date, 'Wayback', ms))
+def version_rows(copies):
+    seen = defaultdict(list)
+    for date, entries in copies:
+        for w, ms in entries.items():
+            seen[w].append((date, ms))
+    dates = [d for d, _ in copies]
+    for w, rows in seen.items():
+        forms = []  # [first, last, sources, meanings]
+        for date, ms in rows:
+            if not ms:
+                continue
+            source = f'copy {date[:4]}'
+            if (forms and dates[dates.index(date) - 1] == forms[-1][1]
+                    and same_form(forms[-1][3], ms)):
+                forms[-1][1] = date
+                forms[-1][2].append(source)
+            else:
+                forms.append([date, date, [source], ms])
+        for first, last, sources, ms in forms:
+            yield w, first, last, ','.join(sources), json.dumps(ms, ensure_ascii=False)
 
-    if os.path.exists(OUT + '.tmp'):
-        os.remove(OUT + '.tmp')
-    out = sqlite3.connect(OUT + '.tmp')
+def sighting_rows(copies, pages):
+    for w, date, got in pages:
+        if got.keys() != {w} or not got[w]:
+            continue
+        interval = next(((a, b) for (lo, a), (hi, b) in zip(copies, copies[1:]) if lo < date < hi), None)
+        if interval is None:
+            continue
+        ms = [t for raw in got[w] if (t := clean_gloss(raw, w)) and '\ufffd' not in t
+              and not INCOMPLETE.search(t) and not t.endswith('…')]
+        if not ms:
+            continue
+        observed = Counter(map(plain, ms))
+        partial = all(observed < Counter(map(plain, d.get(w, []))) for d in interval)
+        yield w, date, json.dumps(ms, ensure_ascii=False), int(partial)
+
+# Reviewed rejections beyond the structural hyphen and case checks. Keep reasons with the pairs.
+SPELLING_DENY = {
+    ('ahlât', 'Ahlat'): 'wild pear vs. place name',
+    ('göl başı', 'Gölbaşı'): 'lakeside vs. place name',
+}
+
+def spelling_rejection(old, new, before, after):
+    if (old, new) in SPELLING_DENY:
+        return SPELLING_DENY[old, new]
+    if old.startswith('-') != new.startswith('-') or old.endswith('-') != new.endswith('-'):
+        return 'affix boundary differs'
+    if old[0].isupper() != new[0].isupper():
+        def points(ms, word):
+            return any(fold(re.sub(r'\s*\([IVX]+\)$', '', m[1:].strip())) == fold(word)
+                       for m in ms if m.startswith('►'))
+        if not (set(map(plain, before)) & set(map(plain, after))
+                or points(before, new) or points(after, old)):
+            return 'case change without a shared or cross-referring gloss'
+    return None
+
+def copy_spelling_candidates(copies):
+    """The old spelling disappears from the editions, the new one is present and stays."""
+    present = defaultdict(list)
+    for i, (_, d) in enumerate(copies):
+        for w in d:
+            present[w].append(i)
+    newest = len(copies) - 1
+    by_fold = defaultdict(list)
+    for w in copies[-1][1]:
+        by_fold[fold(w)].append(w)
+    for old, seen in present.items():
+        last = seen[-1]
+        if last == newest:
+            continue
+        for new in by_fold[fold(old)]:
+            if same_spelling(old, new) or not fold(old):
+                continue
+            # A pre-existing spelling that survived is not, by itself, a replacement.
+            first = next((i for i in present[new] if i > last), None)
+            if first is None or present[new] != list(range(first, newest + 1)):
+                continue
+            yield old, new, last, first
+
+def spelling_rows(copies, sightings=(), lists=()):
+    candidates = list(copy_spelling_candidates(copies))
+    wanted = {w for old, new, _, _ in candidates for w in (old, new)}
+    dates = defaultdict(set)
+    for w, date, _, _ in sightings:
+        if w in wanted:
+            dates[w].add(date)
+    for date, words in lists:
+        for w in words & wanted:
+            dates[w].add(date)
+    for old, new, last, first in candidates:
+        lo, before = copies[last]
+        hi, after = copies[first]
+        if spelling_rejection(old, new, before[old], after[new]):
+            continue
+        # Positive evidence can only tighten. A late old sighting contradicts the apparent
+        # succession; keep the copy bracket rather than moving it or deleting a copy pair.
+        if not any(d >= hi for d in dates[old]):
+            old_seen = max((d for d in dates[old] if lo < d < hi), default=lo)
+            new_seen = min((d for d in dates[new] if old_seen < d < hi), default=hi)
+            lo, hi = old_seen, new_seen
+        yield old, new, lo, hi
+
+def write_history(out, copies, incomplete, sightings=(), lists=(), wayback=False):
+    sightings = list(sightings)
+    pairs = sorted(spelling_rows(copies, sightings, lists))
     out.executescript('''
         CREATE TABLE versions(word TEXT NOT NULL, first TEXT NOT NULL, last TEXT NOT NULL, sources TEXT NOT NULL,
                               meanings TEXT NOT NULL);
@@ -369,50 +534,47 @@ def main():
         CREATE TABLE spellings(old TEXT NOT NULL, new TEXT NOT NULL, last_old TEXT NOT NULL, first_new TEXT NOT NULL);
         CREATE INDEX spellings_old ON spellings(old);
         CREATE INDEX spellings_new ON spellings(new);
+        CREATE TABLE sightings(word TEXT NOT NULL, date TEXT NOT NULL, meanings TEXT NOT NULL, partial INTEGER NOT NULL,
+                               PRIMARY KEY(word, date, meanings));
+        CREATE TABLE incomplete_glosses(word TEXT NOT NULL, date TEXT NOT NULL, meaning TEXT NOT NULL);
+        CREATE TABLE siblings(key TEXT NOT NULL, word TEXT NOT NULL, PRIMARY KEY(key, word));
         CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
     ''')
-    n_versions = 0
-    for w, rows in seen.items():
-        forms = []  # [first, last, sources, meanings]
-        for date, source, ms in sorted(rows, key=lambda r: r[0]):
-            if not ms:
-                continue
-            if forms and same_form(forms[-1][3], ms):
-                forms[-1][1] = date
-                if source not in forms[-1][2]:
-                    forms[-1][2].append(source)
-            else:
-                forms.append([date, date, [source], ms])
-        for first, last, sources, ms in forms:
-            out.execute('INSERT INTO versions VALUES (?,?,?,?,?)',
-                        (w, first, last, ','.join(sources), json.dumps(ms, ensure_ascii=False)))
-        n_versions += len(forms)
-
-    sets.sort(key=lambda s: s[0])
-    pairs = {}
-    for (d0, a), (d1, b) in zip(sets, sets[1:]):
-        gone, came = a - b, b - a
-        by_fold = {}
-        for w in came:
-            by_fold.setdefault(fold(w), []).append(w)
-        for old in gone:
-            for new in by_fold.get(fold(old), []):
-                if same_spelling(old, new) or (old, new) in pairs:
-                    continue
-                pairs[(old, new)] = (d0, d1)
-    # A spelling that went one way and came back is a slip in one list, not a change.
-    pairs = {k: v for k, v in pairs.items() if (k[1], k[0]) not in pairs}
-    for (old, new), (d0, d1) in sorted(pairs.items()):
-        out.execute('INSERT INTO spellings VALUES (?,?,?,?)', (old.strip(), new.strip(), d0, d1))
-
-    meta = {'built': time.strftime('%Y-%m-%d %H:%M:%S'), 'copies': ', '.join(d[0] for d in DUMPS),
-            'headword_lists': str(len(sets) - len(DUMPS)), 'wayback': 'yes' if WAYBACK else 'no'}
+    out.executemany('INSERT INTO versions VALUES (?,?,?,?,?)', version_rows(copies))
+    out.executemany('INSERT INTO spellings VALUES (?,?,?,?)', pairs)
+    out.executemany('INSERT OR IGNORE INTO sightings VALUES (?,?,?,?)', sightings)
+    out.executemany('INSERT INTO incomplete_glosses VALUES (?,?,?)', incomplete)
+    out.executemany('INSERT INTO siblings VALUES (?,?)', (
+        (sibling_key(w), w) for w in sorted({w for _, d in copies for w in d})
+    ))
+    meta = {'built': time.strftime('%Y-%m-%d %H:%M:%S'), 'copies': ', '.join(d for d, _ in copies),
+            'headword_lists': str(len(lists)), 'wayback': 'yes' if wayback else 'no', 'lineage': '1'}
     out.executemany('INSERT INTO meta VALUES (?,?)', meta.items())
+    return len(pairs)
+
+def main():
+    if '--offline' in sys.argv and WAYBACK:
+        sys.exit('--offline requires --no-wayback')
+    os.makedirs(CACHE, exist_ok=True)
+    copies, incomplete = load_copies(CACHE, offline='--offline' in sys.argv)
+    lists, sightings = [], []
+    if WAYBACK:
+        lists = headword_lists()
+        log(f'headword lists: {len(lists)} dated captures')
+        with sqlite3.connect(os.path.join(CACHE, 'wayback.sqlite')) as cache:
+            sightings = list(sighting_rows(copies, wayback_pages(cache)))
+
+    if os.path.exists(OUT + '.tmp'):
+        os.remove(OUT + '.tmp')
+    out = sqlite3.connect(OUT + '.tmp')
+    n_pairs = write_history(out, copies, incomplete, sightings, lists, WAYBACK)
+    n_versions, n_words = out.execute('SELECT COUNT(*), COUNT(DISTINCT word) FROM versions').fetchone()
     out.commit()
     out.execute('VACUUM')
     out.close()
     os.replace(OUT + '.tmp', OUT)
-    log(f'{OUT}: {len(seen)} headwords, {n_versions} versions, {len(pairs)} spelling changes '
+    log(f'{OUT}: {n_words} headwords, {n_versions} versions, {n_pairs} spelling changes, '
+        f'{len(sightings)} sightings, {len(incomplete)} incomplete gloss occurrences '
         f'({os.path.getsize(OUT) / 1e6:.1f} MB)')
 
 if __name__ == '__main__':

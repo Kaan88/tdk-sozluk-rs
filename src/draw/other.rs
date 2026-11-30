@@ -854,7 +854,7 @@ pub(super) fn settings(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, mut card: Re
         x_chip += cw + 6.0;
     }
     let foot = tl(
-        "Kapalı: indirilmez ve gösterilmez. Açınca bir kez indirilir, sonra Çevrimdışı sözlük ile birlikte günde bir kez denetlenir.",
+        "Kapalı: indirilmez ve gösterilmez. Açınca bir kez indirilir, sonra Çevrim dışı sözlük ile birlikte günde bir kez denetlenir.",
         "Off: not downloaded or shown. Turning it on downloads it once; then it is checked daily with the offline dictionary.",
     );
     let foot_h = if on {

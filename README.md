@@ -2,8 +2,8 @@
 
 # Sözlük (tdk-sozluk-rs)
 
-TDK Güncel Türkçe Sözlük'ün masaüstü istemcisi: sözcük arayın, altyazı satırlarını sözlüğe göre
-denetleyin, bir maddenin eskiden nasıl yazıldığını görün. Çevrimdışı çalışır; 81.017 maddenin
+TDK Güncel Türkçe Sözlük'ün masaüstü istemcisi: sözcük arayın, alt yazı satırlarını sözlüğe göre
+denetleyin, bir maddenin eskiden nasıl yazıldığını görün. Çevrim dışı çalışır; 81.017 maddenin
 listesi programın içindedir, tam maddeler ise indirilir ve kendiliğinden güncel kalır.
 
 Bu depo uygulamanın kendisini (Rust), Windows kurulum paketini, Linux AppImage ve macOS DMG
@@ -12,7 +12,7 @@ paketlemesini ve geçmiş arşivini üreten `tools/build-history.py` betiğini i
 sürümüne sabit); bu yüzden mdview ve mdedit gibi görünür ve devinir. Arayüz öntanımlı olarak
 Türkçedir; İngilizceye Ayarlar sekmesinden tek tıkla geçilir.
 
-![Geniş görünümde bir madde: solda sabitlenenler ve son bakılanlar, ortada madde, sağda altyazı araçları](docs/screenshots/tam-gorunum.png)
+![Geniş görünümde bir madde: solda sabitlenenler ve son bakılanlar, ortada madde, sağda alt yazı araçları](docs/screenshots/tam-gorunum.png)
 
 ## İçindekiler
 
@@ -109,16 +109,16 @@ Anahtar kapalıyken bu özelliğin hiçbir isteği yapılmaz.
 
 ### Dar ve geniş görünüm
 
-**Dar** görünüm, altyazı düzenleyicisinin yanında durmak için 420 × 660'lık bir penceredir
+**Dar** görünüm, alt yazı düzenleyicisinin yanında durmak için 420 × 660'lık bir penceredir
 (başlık çubuğundaki raptiyeyle "hep üstte" yapılabilir). **Geniş** görünüm üç bölmelidir: solda
-sabitlenenler ve son bakılanlar, ortada madde, sağda altyazı araçları.
+sabitlenenler ve son bakılanlar, ortada madde, sağda alt yazı araçları.
 
 ![Dar görünümde bir madde](docs/screenshots/kompakt-madde.png)
 
 Görünüm düğmesi ya da Ctrl+M ile değişir. Pencere en son bırakıldığı yerde açılır; geniş görünüm
 boyutunu da hatırlar.
 
-### Altyazı için yan bölme
+### Alt yazı için yan bölme
 
 Geniş görünümde sağdaki bölme, açık sözcüğün anlamlarında TDK'nin verdiği **eş anlamlıları**
 harf sayıları ve açık sözcüğe göre farklarıyla listeler (CPS kısaltması için), sözcüğün öteki
@@ -159,14 +159,14 @@ Yıldıza ya da Ctrl+D'ye basarak bir sözcüğü sabitleyin. Sabitlenenler ve s
 
 ![Sabitlenen sekmesi](docs/screenshots/sabitlenen.png)
 
-### Çevrimdışı sözlük ve günlük denetim
+### Çevrim dışı sözlük ve günlük denetim
 
 Tam maddeler (`gts.sqlite`) sunucudan Sözlük'ün kendisi tarafından indirilir. Ayarlar
 sekmesinde indirilen madde sayısı, bulunanlar ve bulunamayanlar görünür; **"Günde bir kez denetle,
 yenisi varsa indir"** anahtarı ve **"Şimdi denetle"** düğmesi vardır. Ayrıntılar
 [Nasıl çalışır](#nasıl-çalışır) bölümünde.
 
-![Ayarlar sekmesi: görünüm, tam maddeler ve çevrimdışı sözlük](docs/screenshots/ayarlar.png)
+![Ayarlar sekmesi: görünüm, tam maddeler ve çevrim dışı sözlük](docs/screenshots/ayarlar.png)
 
 ### Eksik maddeyi sozluk.gov.tr'ye sorma
 
@@ -386,7 +386,7 @@ açılıştan 1,5 sn sonra değiştirir. Aynı seçenekler `--demo` olmadan da g
 [açık pencereye uygulanır](#tek-pencere), açık bir demo penceresi varsa yeni `--demo` açılışı da
 ona devredilir.
 
-Öbür sözlüklerin çevrimdışı demosu için `python tools/ozel-fixture.py <geçici-klasör>` ile örnek
+Öbür sözlüklerin çevrim dışı demosu için `python tools/ozel-fixture.py <geçici-klasör>` ile örnek
 dosyaları üretin. `--sample <ozel.sqlite>` verirseniz gerçek örnek dosya geçici klasöre kopyalanır;
 asıl dosya değişmez. Windows'ta `LOCALAPPDATA`'yı bu klasöre, `SOZLUK_DB`'yi altındaki
 `sozluk/gts.sqlite` dosyasına yöneltin ve `sozluk --demo --demo-ozel --full --word kalem` çalıştırın.

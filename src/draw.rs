@@ -645,17 +645,17 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
 fn no_db_text() -> &'static str {
     if cfg!(windows) {
         tl(
-            "gts.sqlite bulunamadı. Tarama dosyasını sozluk.exe'nin yanına ya da %LOCALAPPDATA%\\sozluk klasörüne koyun ya da SOZLUK_DB'yi ayarlayın. Altyazı becerisinin kopyası kendiliğinden bulunur.",
+            "gts.sqlite bulunamadı. Tarama dosyasını sozluk.exe'nin yanına ya da %LOCALAPPDATA%\\sozluk klasörüne koyun ya da SOZLUK_DB'yi ayarlayın. Alt yazı becerisinin kopyası kendiliğinden bulunur.",
             "No gts.sqlite found. Put the crawl's file next to sozluk.exe or in %LOCALAPPDATA%\\sozluk, or set SOZLUK_DB. The subtitle skill's copy is found by itself.",
         )
     } else if cfg!(target_os = "macos") {
         tl(
-            "gts.sqlite bulunamadı. Tarama dosyasını sozluk'un yanına ya da ~/Library/Application Support/sozluk klasörüne koyun ya da SOZLUK_DB'yi ayarlayın. Altyazı becerisinin kopyası kendiliğinden bulunur.",
+            "gts.sqlite bulunamadı. Tarama dosyasını sozluk'un yanına ya da ~/Library/Application Support/sozluk klasörüne koyun ya da SOZLUK_DB'yi ayarlayın. Alt yazı becerisinin kopyası kendiliğinden bulunur.",
             "No gts.sqlite found. Put the crawl's file next to sozluk or in ~/Library/Application Support/sozluk, or set SOZLUK_DB. The subtitle skill's copy is found by itself.",
         )
     } else {
         tl(
-            "gts.sqlite bulunamadı. Tarama dosyasını sozluk'un yanına ya da ~/.local/share/sozluk ($XDG_DATA_HOME/sozluk) klasörüne koyun ya da SOZLUK_DB'yi ayarlayın. Altyazı becerisinin kopyası kendiliğinden bulunur.",
+            "gts.sqlite bulunamadı. Tarama dosyasını sozluk'un yanına ya da ~/.local/share/sozluk ($XDG_DATA_HOME/sozluk) klasörüne koyun ya da SOZLUK_DB'yi ayarlayın. Alt yazı becerisinin kopyası kendiliğinden bulunur.",
             "No gts.sqlite found. Put the crawl's file next to sozluk or in ~/.local/share/sozluk ($XDG_DATA_HOME/sozluk), or set SOZLUK_DB. The subtitle skill's copy is found by itself.",
         )
     }
@@ -1024,7 +1024,7 @@ fn draw_side_tools(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect) 
         14.0,
         area.x,
         area.y + 8.0,
-        tl("Altyazı için", "For subtitles"),
+        tl("Alt yazı için", "For subtitles"),
         pal.text,
         area.w,
     );
@@ -2448,7 +2448,7 @@ fn draw_database(
         13.5,
         card.x + 14.0,
         card.y + 20.0,
-        tl("Çevrimdışı sözlük", "Offline dictionary"),
+        tl("Çevrim dışı sözlük", "Offline dictionary"),
         pal.text,
         wid,
     );

@@ -553,7 +553,7 @@ impl Sozluk {
                         self.toast(
                             cx,
                             tl(
-                                "Çevrimdışı sözlük güncellendi",
+                                "Çevrim dışı sözlük güncellendi",
                                 "Offline dictionary updated",
                             ),
                         );

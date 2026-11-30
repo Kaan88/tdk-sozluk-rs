@@ -348,6 +348,7 @@ pub const OZEL: Extra = Extra {
             "ozel_seed",
             "dictionary, headword, search_text, data, fetched",
         ),
+        ("ozel_words", "word"),
     ],
 };
 
@@ -464,6 +465,9 @@ const MAX_OZEL: u64 = MAX_UNPACKED;
 pub struct OzelSnapshot {
     pub sha256: String,
     pub entries: Option<u64>,
+    pub words_cached: Option<u64>,
+    pub words_total: Option<u64>,
+    pub seed: Option<Value>,
     pub written: String,
 }
 
@@ -482,17 +486,31 @@ impl OzelSnapshot {
     fn parse(json: &str) -> Option<Self> {
         let sha256 = parse_extra_status(json, &OZEL)?;
         let v: Value = serde_json::from_str(json).ok()?;
-        Some(Self {
+        Some(Self::from_fields(sha256, &v["ozel"], &v["written"]))
+    }
+
+    fn from_fields(sha256: String, fields: &Value, written: &Value) -> Self {
+        Self {
             sha256,
-            entries: v["ozel"]["entries"].as_u64(),
-            written: v["written"].as_str().unwrap_or("").to_string(),
-        })
+            entries: fields["entries"].as_u64(),
+            words_cached: fields["words_cached"].as_u64(),
+            words_total: fields["words_total"].as_u64(),
+            seed: fields.get("seed").filter(|v| !v.is_null()).cloned(),
+            written: written.as_str().unwrap_or("").to_string(),
+        }
+    }
+
+    pub fn coverage(&self) -> Option<(u64, u64)> {
+        self.words_cached.zip(self.words_total)
     }
 
     fn record(&self) -> String {
         serde_json::json!({
             "sha256": self.sha256,
             "entries": self.entries,
+            "words_cached": self.words_cached,
+            "words_total": self.words_total,
+            "seed": self.seed,
             "written": self.written,
         })
         .to_string()
@@ -503,14 +521,35 @@ pub fn ozel_installed(dir: &Path) -> Option<OzelSnapshot> {
     if !OZEL.path(dir, "").is_file() {
         return None;
     }
-    let v: Value =
-        serde_json::from_str(&std::fs::read_to_string(dir.join("ozel-snapshot.json")).ok()?)
-            .ok()?;
-    Some(OzelSnapshot {
-        sha256: v["sha256"].as_str()?.into(),
-        entries: v["entries"].as_u64(),
-        written: v["written"].as_str().unwrap_or("").into(),
-    })
+    read_ozel_record(&dir.join("ozel-snapshot.json"))
+}
+
+fn read_ozel_record(path: &Path) -> Option<OzelSnapshot> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    Some(OzelSnapshot::from_fields(
+        v["sha256"].as_str()?.into(),
+        &v,
+        &v["written"],
+    ))
+}
+
+/// Coverage may be corrected without changing the payload checksum. Don't re-fetch the file or
+/// change its installation date just because the manifest gained counters.
+fn refresh_ozel_record(
+    path: &Path,
+    mut previous: OzelSnapshot,
+    next: &OzelSnapshot,
+) -> Result<(), String> {
+    let before = previous.clone();
+    previous.entries = next.entries.or(previous.entries);
+    previous.words_cached = next.words_cached.or(previous.words_cached);
+    previous.words_total = next.words_total.or(previous.words_total);
+    previous.seed = next.seed.clone().or(previous.seed);
+    if previous != before {
+        mdshared_app::settings::write_atomic(path, &previous.record())
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 pub fn delete_ozel(dir: &Path) -> Result<(), String> {
@@ -583,10 +622,18 @@ fn fetch_ozel<R: Read>(
     let Some(snap) = OzelSnapshot::parse(status) else {
         return Ok(OzelEvent::Unpublished);
     };
-    if extra_installed(dir, &OZEL).as_deref() == Some(&snap.sha256) {
+    if let Some(previous) = ozel_installed(dir)
+        && previous.sha256 == snap.sha256
+    {
+        refresh_ozel_record(&dir.join("ozel-snapshot.json"), previous, &snap)?;
         return Ok(OzelEvent::Current);
     }
-    if extra_pending(dir, &OZEL).as_deref() == Some(&snap.sha256) {
+    let note = OZEL.path(dir, ".new.json");
+    if OZEL.path(dir, ".new").is_file()
+        && let Some(previous) = read_ozel_record(&note)
+        && previous.sha256 == snap.sha256
+    {
+        refresh_ozel_record(&note, previous, &snap)?;
         return Ok(OzelEvent::Ready);
     }
     let (gz, total) = get()?;
@@ -610,7 +657,6 @@ fn fetch_ozel<R: Read>(
             return Ok(OzelEvent::Cancelled);
         }
         let new = OZEL.path(dir, ".new");
-        let note = OZEL.path(dir, ".new.json");
         // Don't leave a previous record beside different bytes on an interrupted replacement.
         if note.is_file() {
             std::fs::remove_file(&note).map_err(|e| e.to_string())?;
@@ -686,10 +732,11 @@ mod tests {
     #[test]
     fn ozel_skips_off_unpublished_and_unchanged_and_failed_download_is_isolated() {
         let d = temp("ozel");
-        let status_for = |digest: &str| {
+        let status_for = |digest: &str, words_cached: u64| {
             serde_json::json!({
                 "written": "2026-11-30 12:30:00",
-                "ozel": {"sha256": digest, "entries": 2}
+                "ozel": {"sha256": digest, "entries": 2, "words_cached": words_cached,
+                         "words_total": 451973, "seed": {"ads": 13603, "kisi-ad": 10686}}
             })
             .to_string()
         };
@@ -702,7 +749,7 @@ mod tests {
                 || Ok((content.expect("must not fetch"), None)),
             )
         };
-        let empty = status_for(&sha(b"bad"));
+        let empty = status_for(&sha(b"bad"), 4);
         assert!(matches!(
             poll(false, &empty, None),
             Ok(OzelEvent::Cancelled)
@@ -716,11 +763,12 @@ mod tests {
         let c = rusqlite::Connection::open(d.join("fixture.sqlite")).unwrap();
         c.execute_batch(
             "CREATE TABLE ozel(word TEXT, dictionary TEXT, status TEXT, data BLOB, fetched TEXT, PRIMARY KEY(word,dictionary));
-             CREATE TABLE ozel_seed(dictionary, headword, search_text, data, fetched);",
+             CREATE TABLE ozel_seed(dictionary, headword, search_text, data, fetched);
+             CREATE TABLE ozel_words(word TEXT PRIMARY KEY);",
         ).unwrap();
         drop(c);
         let bytes = std::fs::read(d.join("fixture.sqlite")).unwrap();
-        let good = status_for(&sha(&bytes));
+        let good = status_for(&sha(&bytes), 4);
         let compressed = gz(&bytes);
         assert!(matches!(
             poll(true, &good, Some(&compressed)),
@@ -728,8 +776,17 @@ mod tests {
         ));
         assert!(matches!(poll(true, &good, None), Ok(OzelEvent::Ready)));
         assert_eq!(install_extra(&d, &OZEL), Ok(sha(&bytes)));
-        assert_eq!(ozel_installed(&d).unwrap().entries, Some(2));
+        let installed = ozel_installed(&d).unwrap();
+        assert_eq!(installed.entries, Some(2));
+        assert_eq!(installed.coverage(), Some((4, 451_973)));
+        assert_eq!(installed.seed.unwrap()["ads"], 13603);
         assert!(matches!(poll(true, &good, None), Ok(OzelEvent::Current)));
+        let corrected = status_for(&sha(&bytes), 5);
+        assert!(matches!(
+            poll(true, &corrected, None),
+            Ok(OzelEvent::Current)
+        ));
+        assert_eq!(ozel_installed(&d).unwrap().coverage(), Some((5, 451_973)));
         for wrong in [gz(b"bad"), compressed] {
             assert!(poll(true, &empty, Some(&wrong)).is_err());
         }
@@ -754,6 +811,84 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn ozel_streams_170_mib_to_disk_with_a_fixed_buffer() {
+        const SIZE: u64 = 170 << 20;
+        let d = temp("ozel-large");
+        let gz_path = d.join("large.gz");
+        let mut gz = flate2::write::GzEncoder::new(
+            std::fs::File::create(&gz_path).unwrap(),
+            flate2::Compression::fast(),
+        );
+        let mut hash = mdshared_app::update::Sha256::new();
+        let block = [0x5a; 64 * 1024];
+        for _ in 0..(SIZE / block.len() as u64) {
+            gz.write_all(&block).unwrap();
+            hash.update(&block);
+        }
+        gz.finish().unwrap();
+        let hex = hash
+            .finish()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let out = d.join("large.sqlite.download");
+        #[cfg(windows)]
+        let before = working_set();
+        stream_ozel(
+            std::fs::File::open(&gz_path).unwrap(),
+            &out,
+            &hex,
+            MAX_OZEL,
+            &|| true,
+        )
+        .unwrap();
+        assert_eq!(std::fs::metadata(&out).unwrap().len(), SIZE);
+        #[cfg(windows)]
+        {
+            let after = working_set();
+            eprintln!(
+                "170 MiB stream: Windows working set before={} B, after={} B, peak before={} B, peak after={} B",
+                before.0, after.0, before.1, after.1
+            );
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn working_set() -> (usize, usize) {
+        use std::ffi::c_void;
+        #[repr(C)]
+        #[derive(Default)]
+        struct Counters {
+            len: u32,
+            page_faults: u32,
+            peak_working_set: usize,
+            working_set: usize,
+            remaining: [usize; 6],
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> *mut c_void;
+            fn K32GetProcessMemoryInfo(
+                handle: *mut c_void,
+                counters: *mut Counters,
+                len: u32,
+            ) -> i32;
+        }
+        let len = std::mem::size_of::<Counters>() as u32;
+        let mut counters = Counters {
+            len,
+            ..Default::default()
+        };
+        // The process pseudo-handle is always valid. The buffer has the Win32 ABI's size/layout.
+        assert_ne!(
+            unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, len) },
+            0
+        );
+        (counters.working_set, counters.peak_working_set)
     }
 
     fn sha(data: &[u8]) -> String {

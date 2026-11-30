@@ -225,46 +225,48 @@ pub fn dictionaries(scope: Scope, mask: u16) -> impl Iterator<Item = Dict> {
         .filter(move |d| mask & d.bit() != 0 && scope.allows(*d))
 }
 
-/// A separate form from the fuzzy suggestion key: keep dotted and dotless i distinct and keep
-/// token boundaries. Circumflexes are optional, including their decomposed Unicode form.
-fn match_key(s: &str) -> String {
+/// The publisher's seed key, not the fuzzy suggestion key. The alphabet is the Latin
+/// a–z plus Turkish letters; circumflexes fold, all other characters separate tokens.
+fn seed_key(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
+    let mut space = false;
     while let Some(c) = chars.next() {
-        match c {
+        let letter = match c {
             'I' if matches!(chars.peek(), Some('\u{302}' | '\u{307}')) => {
                 chars.next();
-                out.push('i');
+                'i'
             }
-            'I' => out.push('ı'),
-            'İ' | 'Î' | 'î' => out.push('i'),
-            'Â' | 'â' => out.push('a'),
-            'Û' | 'û' => out.push('u'),
-            '\u{302}' => {}
-            _ => out.extend(c.to_lowercase()),
+            'I' => 'ı',
+            'İ' | 'Î' | 'î' => 'i',
+            'Â' | 'â' => 'a',
+            'Û' | 'û' => 'u',
+            'Ô' | 'ô' => 'o',
+            _ => c.to_lowercase().next().unwrap_or(c),
+        };
+        if matches!(letter, 'a'..='z' | 'ç' | 'ğ' | 'ı' | 'ö' | 'ş' | 'ü') {
+            if chars.peek() == Some(&'\u{302}') && matches!(letter, 'a' | 'i' | 'u' | 'o') {
+                chars.next();
+            }
+            if space && !out.is_empty() {
+                out.push(' ');
+            }
+            out.push(letter);
+            space = false;
+        } else {
+            space = true;
         }
     }
     out
 }
 
-fn word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || ('\u{300}'..='\u{36f}').contains(&c)
-}
-
-fn contains_key(text: &str, key: &str) -> bool {
-    if key.is_empty() {
-        return false;
-    }
-    let text = match_key(text);
-    let mut boundary = true;
-    text.char_indices().any(|(i, c)| {
-        let hit = boundary
-            && text[i..]
-                .strip_prefix(key)
-                .is_some_and(|tail| !tail.starts_with(word_char));
-        boundary = !word_char(c);
-        hit
-    })
+fn contains_tokens(folded: &str, key: &str) -> bool {
+    let starts = |offset: usize| {
+        folded[offset..]
+            .strip_prefix(key)
+            .is_some_and(|tail| tail.is_empty() || tail.starts_with(' '))
+    };
+    !key.is_empty() && (starts(0) || folded.match_indices(' ').any(|(i, _)| starts(i + 1)))
 }
 
 #[derive(Debug)]
@@ -277,11 +279,11 @@ pub struct Answer {
 impl Answer {
     pub fn new(d: Dict, w: &str, mut records: Vec<Value>, fetched: String, seed: bool) -> Self {
         if d == Dict::Ads && !seed {
-            let key = match_key(w);
+            let key = seed_key(w);
             records.retain(|r| {
                 ["sozum", "anahtar"]
                     .iter()
-                    .any(|k| contains_key(&entries::text(r, k), &key))
+                    .any(|k| contains_tokens(&seed_key(&entries::text(r, k)), &key))
             });
         }
         Self {
@@ -328,34 +330,17 @@ impl Store {
     }
 
     pub fn lookup(&self, word: &str, d: Dict) -> Result<Option<Answer>, String> {
-        let word = word.trim();
-        let w = lower(word);
         if let Some(c) = &self.file {
-            let found = c.query_row(
-                "SELECT status, data, fetched FROM ozel WHERE word IN (?1, ?2) AND dictionary = ?3
-                 ORDER BY word = ?2 DESC LIMIT 1",
-                params![w, word, d.id()],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, String>(2)?)),
-            ).optional().map_err(|e| e.to_string())?;
-            if let Some((status, data, fetched)) = found {
-                let records = match status.as_str() {
-                    "notfound" => Vec::new(),
-                    "ok" => {
-                        let bytes =
-                            read_limited(flate2::read::ZlibDecoder::new(&data[..]), MAX_REPLY)?;
-                        parse(&bytes)?
-                    }
-                    _ => return Err(format!("unknown status: {status}")),
-                };
-                return Ok(Some(Answer::new(d, &w, records, fetched, false)));
+            if let Some(answer) = published(c, word, d)? {
+                return Ok(Some(answer));
             }
             if d.has_seed()
-                && let Some(answer) = seed(c, &w, d).map_err(|e| e.to_string())?
+                && let Some(answer) = seed(c, word, d).map_err(|e| e.to_string())?
             {
                 return Ok(Some(answer));
             }
         }
-        Ok(self.cached(&w, d))
+        Ok(self.cached(word, d))
     }
 
     fn cached(&self, word: &str, d: Dict) -> Option<Answer> {
@@ -384,30 +369,14 @@ impl Store {
             let json = serde_json::to_string(records).unwrap_or_default();
             let _ = c.execute(
                 "INSERT OR REPLACE INTO ozel_live VALUES (?1, ?2, ?3, ?4, datetime('now'))",
-                params![lower(word.trim()), d.id(), status, json],
+                params![word, d.id(), status, json],
             );
         }
     }
 
     pub fn preview(&self, word: &str, d: Dict) -> Option<String> {
         let c = self.file.as_ref()?;
-        let published: Option<(String, Vec<u8>)> = c
-            .query_row(
-                "SELECT status, data FROM ozel WHERE word IN (?1, ?2) AND dictionary = ?3
-             ORDER BY word = ?2 DESC LIMIT 1",
-                params![lower(word), word, d.id()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .ok()?;
-        if let Some((status, data)) = published {
-            if status != "ok" {
-                return None;
-            }
-            let records =
-                parse(&read_limited(flate2::read::ZlibDecoder::new(&data[..]), MAX_REPLY).ok()?)
-                    .ok()?;
-            let answer = Answer::new(d, word, records, String::new(), false);
+        if let Some(answer) = published(c, word, d).ok()? {
             return first_preview(d, answer.records.first()?);
         }
         // Suggestions only have a few visible rows. For seed previews use the headword directly,
@@ -424,6 +393,41 @@ impl Store {
             .ok()?;
         first_preview(d, parse(&json).ok()?.first()?)
     }
+}
+
+fn published(c: &Connection, word: &str, d: Dict) -> Result<Option<Answer>, String> {
+    let row = c
+        .query_row(
+            "SELECT status, data, fetched FROM ozel WHERE word = ?1 AND dictionary = ?2",
+            params![word, d.id()],
+            |r| {
+                let status: String = r.get(0)?;
+                let data = if status == "ok" {
+                    r.get::<_, Vec<u8>>(1)?
+                } else {
+                    Vec::new()
+                };
+                Ok((
+                    status,
+                    data,
+                    r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some((status, data, fetched)) = row else {
+        return Ok(None);
+    };
+    let records = match status.as_str() {
+        "notfound" => Vec::new(),
+        "ok" => parse(&read_limited(
+            flate2::read::ZlibDecoder::new(&data[..]),
+            MAX_REPLY,
+        )?)?,
+        _ => return Err(format!("unknown status: {status}")),
+    };
+    Ok(Some(Answer::new(d, word, records, fetched, false)))
 }
 
 fn first_preview(d: Dict, record: &Value) -> Option<String> {
@@ -447,23 +451,34 @@ fn uncompressed(value: rusqlite::types::ValueRef<'_>) -> rusqlite::Result<Vec<u8
 }
 
 fn seed(c: &Connection, word: &str, d: Dict) -> rusqlite::Result<Option<Answer>> {
-    let key = match_key(word);
+    let key = seed_key(word);
+    if key.is_empty() {
+        return Ok(None);
+    }
     let mut stmt = c.prepare_cached(
-        "SELECT headword, search_text, data, fetched FROM ozel_seed WHERE dictionary = ?1",
+        "SELECT data, fetched FROM ozel_seed WHERE dictionary = ?1
+         AND instr(' ' || search_text || ' ', ?2) > 0",
     )?;
-    let mut rows = stmt.query([d.id()])?;
+    let mut rows = stmt.query(params![d.id(), format!(" {key} ")])?;
     let mut records = Vec::new();
     let mut fetched = String::new();
     while let Some(row) = rows.next()? {
-        let headword: &str = row.get_ref(0)?.as_str()?;
-        let search = row.get_ref(1)?.as_str().unwrap_or("");
-        // `search_text` is opaque publisher-supplied searchable text, not a display field.
-        if (contains_key(headword, &key) || contains_key(search, &key))
-            && let Ok(data) = uncompressed(row.get_ref(2)?)
-            && let Ok(matches) = parse(&data)
+        if let Ok(data) = uncompressed(row.get_ref(0)?)
+            && let Ok(mut matches) = parse(&data)
         {
+            // The publisher has one record per search_text in today's corpus. If a row
+            // groups multiple records, don't show unrelated ones from that row.
+            if matches.len() > 1 {
+                let field = if d == Dict::Ads { "sozum" } else { "ad" };
+                matches.retain(|record| {
+                    contains_tokens(&seed_key(&entries::text(record, field)), &key)
+                });
+            }
+            if matches.is_empty() {
+                continue;
+            }
             records.extend(matches);
-            let date: &str = row.get_ref(3)?.as_str().unwrap_or("");
+            let date: &str = row.get_ref(1)?.as_str().unwrap_or("");
             if date > fetched.as_str() {
                 fetched = date.to_string();
             }
@@ -477,12 +492,21 @@ struct Head {
     key: String,
     word: String,
     mask: u16,
+    public: bool,
 }
 
-/// Only known positive headwords are indexed. Building the index is disk-only and happens off
-/// the UI thread; typing does a binary search with the same fuzzy key as GTS.
+/// The public list has no dictionary IDs. Broad scopes can use it as-is; a single dictionary
+/// can only suggest a known snapshot or seed headword. Index building is local and off-thread.
 #[derive(Default)]
 pub struct Index(Vec<Head>);
+
+fn arabic_script(word: &str) -> bool {
+    word.chars().any(|c| {
+        c.is_alphabetic()
+            && matches!(c as u32, 0x0600..=0x06ff | 0x0750..=0x077f | 0x0870..=0x089f
+                | 0x08a0..=0x08ff | 0xfb50..=0xfdff | 0xfe70..=0xfefc | 0x1ee00..=0x1eeff)
+    })
+}
 
 impl Index {
     pub fn load(path: &Path) -> rusqlite::Result<Self> {
@@ -492,29 +516,57 @@ impl Index {
              UNION ALL SELECT headword, dictionary FROM ozel_seed WHERE dictionary IN ('ads','kisi-ad')",
         )?;
         let mut rows = stmt.query([])?;
-        let mut heads = std::collections::HashMap::<String, u16>::new();
+        let mut known = std::collections::HashMap::<String, u16>::new();
         while let Some(row) = rows.next()? {
             let w: String = row.get(0)?;
             let id: &str = row.get_ref(1)?.as_str()?;
             if let Some(d) = Dict::from_id(id)
                 && !w.trim().is_empty()
+                && !arabic_script(&w)
             {
-                *heads.entry(w).or_default() |= d.bit();
+                *known.entry(w).or_default() |= d.bit();
             }
         }
         drop(rows);
         drop(stmt);
+        let mut heads = Vec::new();
+        let has_words: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'ozel_words')",
+            [], |r| r.get(0),
+        )?;
+        if has_words {
+            let mut stmt = c.prepare("SELECT word FROM ozel_words")?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let word: String = row.get(0)?;
+                if !word.trim().is_empty() && !arabic_script(&word) {
+                    let mask = known.remove(&word).unwrap_or(0);
+                    heads.push(Head {
+                        key: search_key(&word),
+                        word,
+                        mask,
+                        public: true,
+                    });
+                }
+            }
+        }
         drop(c);
-        let mut heads: Vec<_> = heads
-            .into_iter()
-            .map(|(word, mask)| Head {
-                key: search_key(&word),
-                word,
-                mask,
-            })
-            .collect();
+        heads.extend(known.into_iter().map(|(word, mask)| Head {
+            key: search_key(&word),
+            word,
+            mask,
+            public: false,
+        }));
         heads.sort_unstable_by(|a, b| (&a.key, &a.word).cmp(&(&b.key, &b.word)));
         Ok(Self(heads))
+    }
+
+    fn prefix(&self, query: &str) -> impl Iterator<Item = &Head> {
+        let key = search_key(query.trim());
+        let start = self.0.partition_point(|h| h.key < key);
+        self.0[start..]
+            .iter()
+            .take_while(move |h| !key.is_empty() && h.key.starts_with(&key))
     }
 
     pub fn search(
@@ -522,19 +574,40 @@ impl Index {
         query: &str,
         scope: Scope,
         mask: u16,
-    ) -> impl Iterator<Item = (&str, Dict)> {
-        let key = search_key(query.trim());
-        let start = self.0.partition_point(|h| h.key < key);
+    ) -> impl Iterator<Item = (&str, Option<Dict>)> {
         let allowed = dictionaries(scope, mask).fold(0, |mask, d| mask | d.bit());
-        self.0[start..]
-            .iter()
-            .take_while(move |h| !key.is_empty() && h.key.starts_with(&key))
-            .filter_map(move |h| {
-                let d = Dict::ALL
-                    .into_iter()
-                    .find(|d| h.mask & allowed & d.bit() != 0)?;
-                Some((h.word.as_str(), d))
-            })
+        let broad = matches!(scope, Scope::All | Scope::Other);
+        self.prefix(query).filter_map(move |h| {
+            let d = Dict::ALL
+                .into_iter()
+                .find(|d| h.mask & allowed & d.bit() != 0);
+            (d.is_some() || (allowed != 0 && broad && h.public)).then_some((h.word.as_str(), d))
+        })
+    }
+
+    /// At submission, prefer the typed display form. Only Turkish case-equivalent spellings
+    /// can replace it; a mere fuzzy prefix is not the key of a scoped lookup.
+    pub fn canonical(&self, word: &str, scope: Scope, mask: u16) -> Option<&str> {
+        let key = search_key(word);
+        let folded = lower(word);
+        let find = |scope| {
+            let allowed = dictionaries(scope, mask).fold(0, |mask, d| mask | d.bit());
+            let mut same_case = None;
+            for h in self.prefix(word).take_while(|h| h.key == key) {
+                if h.mask & allowed == 0 && !(scope == Scope::Other && allowed != 0 && h.public) {
+                    continue;
+                }
+                let candidate = h.word.as_str();
+                if candidate == word {
+                    return Some(candidate);
+                }
+                if same_case.is_none() && lower(candidate) == folded {
+                    same_case = Some(candidate);
+                }
+            }
+            same_case
+        };
+        find(scope).or_else(|| find(Scope::Other))
     }
 }
 

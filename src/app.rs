@@ -1797,9 +1797,12 @@ impl Sozluk {
                             .then(|| self.results.get(self.sel))
                             .flatten()
                             .map(String::as_str);
-                        if let Some(w) =
-                            self.other.submitted(&self.ix, self.search.text(), selected)
-                        {
+                        if let Some(w) = self.other.submitted(
+                            &self.ix,
+                            self.search.text(),
+                            selected,
+                            self.prefs.ozel_mask,
+                        ) {
                             self.set_tab(Tab::Lookup);
                             self.open_word(&w, true);
                         }
@@ -2039,8 +2042,15 @@ impl App for Sozluk {
                     self.scroll[Tab::Lookup.index()] = 245.0;
                 }
                 Some("other-only") => {
-                    self.activate(cx, Hit::OzelShow(Dict::Osmanlica));
-                    self.activate(cx, Hit::OzelRow(Dict::Osmanlica));
+                    if let Some(dict) = self
+                        .other
+                        .rows
+                        .iter()
+                        .find(|r| r.count() > 0)
+                        .map(|r| r.dict)
+                    {
+                        self.activate(cx, Hit::OzelRow(dict));
+                    }
                 }
                 Some("scope-menu") => self.activate(cx, Hit::ScopeMenu),
                 Some("scope-ads") => self.choose_scope(Scope::One(Dict::Ads)),
@@ -2050,11 +2060,19 @@ impl App for Sozluk {
                         .key(mdshared_ui::textfield::EditKey::End, false, false);
                     self.choose_scope(Scope::One(Dict::Ads));
                 }
-                Some("scope-other") => {
-                    self.activate(cx, Hit::OzelShow(Dict::Osmanlica));
+                Some("scope-public-typing") => {
+                    self.search.set_text("kalem bal");
+                    self.search
+                        .key(mdshared_ui::textfield::EditKey::End, false, false);
                     self.choose_scope(Scope::Other);
                 }
+                Some("scope-other") => self.choose_scope(Scope::Other),
                 Some("scope-gts") => self.choose_scope(Scope::Gts),
+                Some(action) => {
+                    if let Some(d) = action.strip_prefix("scope:").and_then(Dict::from_id) {
+                        self.choose_scope(Scope::One(d));
+                    }
+                }
                 _ => {}
             }
             cx.request_redraw_all();
@@ -2062,9 +2080,6 @@ impl App for Sozluk {
         if name == "demo-shot" && self.demo_shot.is_some() {
             self.take_demo_shot = true;
             cx.request_redraw_all();
-        }
-        if name == "demo-close" && self.demo_shot.is_some() {
-            self.quit(cx);
         }
     }
 
@@ -2492,7 +2507,7 @@ impl App for Sozluk {
             if let Err(error) = p.bmp.write_png(path) {
                 eprintln!("sozluk: could not capture demo frame: {error}");
             }
-            cx.timer_at("demo-close", cx.now() + Duration::from_millis(100));
+            self.quit(cx);
         }
     }
 }

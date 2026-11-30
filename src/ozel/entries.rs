@@ -35,6 +35,7 @@ impl Group {
 pub struct Line {
     pub label: String,
     pub text: String,
+    pub quote: bool,
 }
 
 #[derive(Debug, Default)]
@@ -52,6 +53,17 @@ impl Entry {
             self.lines.push(Line {
                 label: label.into(),
                 text,
+                quote: false,
+            });
+        }
+    }
+
+    fn quote(&mut self, text: String) {
+        if !text.is_empty() {
+            self.lines.push(Line {
+                label: String::new(),
+                text,
+                quote: true,
             });
         }
     }
@@ -90,7 +102,8 @@ pub fn render(d: Dict, v: &Value) -> Entry {
     let head_keys: &[&str] = match d {
         Dict::Ads => &["sozum"],
         Dict::Bilim => &["sozcuk"],
-        Dict::Ds | Dict::Etms => &["madde"],
+        Dict::Ds => &["madde"],
+        Dict::Etms => &["maddeGoster", "madde"],
         Dict::Yeni => &["madde_basi"],
         Dict::Ts => &["kelime"],
         Dict::Lehceler => &["asil"],
@@ -117,29 +130,46 @@ pub fn render(d: Dict, v: &Value) -> Entry {
                 "deyim" => Group::Idiom,
                 _ => Group::Other,
             };
-            e.fields(v, &[("anlami", "")]);
+            sayings(
+                &mut e,
+                v.get("anlami").and_then(Value::as_str).unwrap_or_default(),
+            );
         }
-        Dict::Bilim => e.fields(
-            v,
-            &[
-                ("anlam", ""),
-                ("sozluk_ad", tl("Sözlük", "Dictionary")),
-                ("kist", tl("Kısaltma", "Abbreviation")),
-                ("fransiz", tl("Fransızca", "French")),
-                ("alman", tl("Almanca", "German")),
-                ("ingiliz", tl("İngilizce", "English")),
-                ("latin", tl("Latince", "Latin")),
-                ("bkz", tl("Bakınız", "See also")),
-            ],
-        ),
-        Dict::Ds => e.fields(
-            v,
-            &[
-                ("anlam", ""),
-                ("sehir", tl("Yer", "Place")),
-                ("eser_ad", tl("Eser", "Work")),
-            ],
-        ),
+        Dict::Bilim => {
+            if let Some(meaning) = v.get("anlam").and_then(Value::as_str) {
+                // The source aligns numbered sub-senses with runs of spaces.
+                e.line("", plain(&meaning.replace("    ", "\n")));
+            }
+            e.fields(
+                v,
+                &[
+                    ("sozluk_ad", tl("Sözlük", "Dictionary")),
+                    ("kist", tl("Kısaltma", "Abbreviation")),
+                    ("fransiz", tl("Fransızca", "French")),
+                    ("alman", tl("Almanca", "German")),
+                    ("ingiliz", tl("İngilizce", "English")),
+                    ("latin", tl("Latince", "Latin")),
+                    ("bkz", tl("Bakınız", "See also")),
+                    ("yaytar", tl("Yayın yılı", "Publication year")),
+                ],
+            );
+        }
+        Dict::Ds => {
+            e.fields(v, &[("anlam", "")]);
+            let place = text(v, "sehir");
+            e.line(
+                tl("Yer", "Place"),
+                place.trim_start_matches('-').trim_start().into(),
+            );
+            e.fields(
+                v,
+                &[
+                    ("eser_ad", tl("Eser", "Work")),
+                    ("yazar_ad", tl("Yazar", "Author")),
+                    ("yayin_tarihi", tl("Yayın yılı", "Publication year")),
+                ],
+            );
+        }
         Dict::Yeni => e.fields(
             v,
             &[
@@ -160,7 +190,7 @@ pub fn render(d: Dict, v: &Value) -> Entry {
                     citation,
                     &[
                         ("cilt", tl("Cilt", "Volume")),
-                        ("resim", tl("Görsel", "Image")),
+                        ("resim", tl("Görsel no", "Image reference")),
                     ],
                 );
             }
@@ -169,23 +199,37 @@ pub fn render(d: Dict, v: &Value) -> Entry {
             for n in 1..=8 {
                 e.line("", text(v, &format!("anlam{n}")));
             }
-            e.fields(v, &[("aciklama", "")]);
+            e.fields(v, &[("aciklama", ""), ("kaynak", tl("Kaynak", "Source"))]);
         }
         Dict::Lehceler => {
-            e.fields(v, &[("turkce", tl("Türkçe", "Turkish"))]);
             e.table = forms(v);
+            let turkce = text(v, "turkce");
+            if !turkce.is_empty() {
+                e.table.insert(
+                    0,
+                    Line {
+                        label: tl("Türkçe", "Turkish").into(),
+                        text: turkce,
+                        quote: false,
+                    },
+                );
+            }
         }
         Dict::Kisi => {
             e.group = gender(v);
             e.fields(v, &[("soyleyis", tl("Söyleyiş", "Pronunciation"))]);
             for meaning in list(v, "anlamlar") {
-                let mut bits = [text(meaning, "koken"), gender(meaning).name().into()];
+                let mut origin = text(meaning, "koken");
+                if origin == "T." {
+                    origin = tl("Türkçe", "Turkish").into();
+                }
+                let mut bits = [origin, gender(meaning).name().into()];
                 if gender(meaning) == e.group {
                     bits[1].clear();
                 }
                 e.line(
                     bits.join(" · ").trim_matches([' ', '·']),
-                    text(meaning, "anlam"),
+                    name_senses(&text(meaning, "anlam")),
                 );
             }
         }
@@ -250,10 +294,12 @@ fn forms(v: &Value) -> Vec<Line> {
                 "tatarca" => tl("Tatarca", "Tatar"),
                 "turkmence" => tl("Türkmence", "Turkmen"),
                 "uygurca" => tl("Uygurca", "Uyghur"),
+                "rusca" => tl("Rusça", "Russian"),
                 other => other,
             };
             Line {
                 label: label.into(),
+                quote: false,
                 text: values
                     .into_iter()
                     .filter(|v| !v.is_empty())
@@ -262,6 +308,97 @@ fn forms(v: &Value) -> Vec<Line> {
             }
         })
         .collect()
+}
+
+/// ADS uses italic HTML both for short usage labels and for quotations after a colon.
+fn sayings(e: &mut Entry, mut html: &str) {
+    let mut label = "";
+    if let Some(rest) = html.trim_start().strip_prefix("<i>")
+        && let Some((tag, tail)) = rest.split_once("</i>")
+        && tag.trim() == "huk."
+    {
+        label = tl("hukuk", "law");
+        html = tail;
+    }
+    while let Some((definition, rest)) = html.split_once(":<i>") {
+        let Some((example, after)) = rest.split_once("</i>") else {
+            break;
+        };
+        e.line(label, plain(definition));
+        label = "";
+        let example = plain(example);
+        let mut author = String::new();
+        html = after;
+        let quote = if let Some(quote) = example.strip_suffix('-') {
+            (author, html) = ads_author(after);
+            quote
+        } else {
+            &example
+        };
+        ads_quote(e, quote, &author);
+    }
+    // Historical ADS records also encode attributed examples as plain single-quoted text.
+    while let Some((definition, rest)) = html.split_once(": '") {
+        let Some((example, after)) = rest.split_once("' -") else {
+            break;
+        };
+        e.line(label, plain(definition));
+        label = "";
+        let (author, tail) = ads_author(after);
+        ads_quote(e, &plain(example), &author);
+        html = tail;
+    }
+    e.line(label, plain(html));
+}
+
+fn ads_author(after: &str) -> (String, &str) {
+    let end = after
+        .char_indices()
+        .find_map(|(i, c)| {
+            (c.is_ascii_digit()
+                && (i == 0 || after[..i].ends_with(char::is_whitespace))
+                && after[i..]
+                    .trim_start_matches(|c: char| c.is_ascii_digit())
+                    .starts_with(") "))
+            .then_some(i)
+        })
+        .unwrap_or(after.len());
+    (plain(&after[..end]), &after[end..])
+}
+
+fn ads_quote(e: &mut Entry, quote: &str, author: &str) {
+    let quote = quote.trim().trim_matches('\'');
+    if !quote.is_empty() {
+        e.quote(if author.is_empty() {
+            format!("“{quote}”")
+        } else {
+            format!("“{quote}” — {author}")
+        });
+    }
+}
+
+fn name_senses(text: &str) -> String {
+    let mut out = text.to_string();
+    if !out.starts_with("1. ") && !out.starts_with("#1. ") {
+        return out;
+    }
+    if out.starts_with('#') {
+        out.remove(0);
+    }
+    for n in 2..=9 {
+        let numbered = format!("{n}. ");
+        let plain = format!(" {numbered}");
+        let seed = format!(" #{numbered}");
+        let Some((start, len)) = out
+            .find(&seed)
+            .map(|i| (i, 2))
+            .or_else(|| out.find(&plain).map(|i| (i, 1)))
+        else {
+            break;
+        };
+        out.replace_range(start..start + len, "\n");
+    }
+    out
 }
 
 pub(super) fn text(v: &Value, k: &str) -> String {
@@ -354,5 +491,9 @@ fn plain(mut s: &str) -> String {
         }
         s = &s[c.len_utf8()..];
     }
-    out.trim().to_string()
+    out.lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }

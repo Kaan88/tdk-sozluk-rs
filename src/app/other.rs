@@ -187,7 +187,8 @@ impl Other {
         }
         let Some(proxy) = proxy else { return };
         let (generation, enabled) = (self.generation.clone(), self.enabled.clone());
-        let word = crate::turkish::lower(word.trim());
+        // Keep the display headword for the response/cache key. Only the HTTP query is lowercased.
+        let word = word.to_string();
         // A lookup fans out for just this word, so a slow endpoint cannot turn a 30 s deadline
         // into ten of them. Switching off or moving on prevents not-yet-started requests.
         for d in pending {
@@ -261,28 +262,51 @@ impl Other {
         self.suggestion_start = 0;
         self.suggestion_picked = false;
         self.suggestion_count = 0;
-        if self.scope.gts() {
-            for w in ix.search(query, 60) {
+        if self.scope == Scope::All {
+            let gts = ix.search(query, 60);
+            let seen: HashSet<_> = gts.iter().copied().collect();
+            let mut merged: Vec<_> = gts
+                .into_iter()
+                .map(|w| (w, false))
+                .chain(
+                    self.index
+                        .search(query, self.scope, mask)
+                        .take(2000)
+                        .filter(|(w, _)| !seen.contains(w))
+                        .map(|(w, _)| (w, true)),
+                )
+                .collect();
+            let typed = query.trim();
+            let lower = crate::turkish::lower(typed);
+            // Keep distinct display forms such as deniz and Deniz, but never let a long GTS
+            // prefix list crowd an exact or shorter special-dictionary match out of the popup.
+            merged.sort_by_cached_key(|(w, special)| {
+                (
+                    *w != typed,
+                    crate::turkish::lower(w) != lower,
+                    w.chars().count(),
+                    *special,
+                )
+            });
+            for (w, special) in merged.into_iter().take(60) {
                 out.push(w.to_string());
-                self.previews.push(None);
-                self.preview_sources.push(None);
+                self.previews
+                    .push(special.then(|| Scope::Other.name().to_string()));
             }
+            return out;
         }
-        let mut seen: HashSet<_> = out.iter().map(|w| crate::turkish::lower(w)).collect();
+        if self.scope == Scope::Gts {
+            out.extend(ix.search(query, 60).into_iter().map(str::to_string));
+            return out;
+        }
         for (w, d) in self.index.search(query, self.scope, mask) {
-            if !seen.insert(crate::turkish::lower(w)) {
-                continue;
-            }
             self.suggestion_count += 1;
             if out.len() >= 60 {
                 continue;
             }
             out.push(w.to_string());
-            self.previews.push(match self.scope {
-                Scope::All => Some(Scope::Other.name().to_string()),
-                _ => None,
-            });
-            self.preview_sources.push((!self.scope.gts()).then_some(d));
+            self.previews.push(None);
+            self.preview_sources.push(d);
         }
         out
     }
@@ -297,17 +321,31 @@ impl Other {
         }
     }
 
-    pub fn submitted(&self, ix: &Index, query: &str, selection: Option<&str>) -> Option<String> {
+    pub fn submitted(
+        &self,
+        ix: &Index,
+        query: &str,
+        selection: Option<&str>,
+        mask: u16,
+    ) -> Option<String> {
         let query = query.trim();
         match self.scope {
             Scope::Gts => selection
                 .map(str::to_string)
                 .or_else(|| ix.search(query, 1).first().map(|w| w.to_string())),
             _ if self.suggestion_picked && selection.is_some() => selection.map(str::to_string),
+            Scope::All if self.index.canonical(query, Scope::Other, mask) == Some(query) => {
+                Some(query.to_string())
+            }
             Scope::All if selection.is_some() => selection.map(str::to_string),
             // In the narrowed special dictionaries, Enter lists matches for the actual typed
             // query. Clicking a suggestion or moving onto one explicitly opens the headword.
-            _ => (!query.is_empty()).then(|| query.to_string()),
+            _ => (!query.is_empty()).then(|| {
+                self.index
+                    .canonical(query, self.scope, mask)
+                    .unwrap_or(query)
+                    .to_string()
+            }),
         }
     }
 }
@@ -421,6 +459,9 @@ impl Sozluk {
                     Some(Err(e)) => E::Failed(e),
                     _ => event,
                 }
+            } else if matches!(event, E::Current) {
+                self.other.installed = self.data_dir.as_deref().and_then(download::ozel_installed);
+                event
             } else {
                 event
             });
@@ -571,7 +612,8 @@ mod tests {
             scope: Scope::One(Dict::Ads),
             ..Other::default()
         };
-        let submitted = |s: &Other| s.submitted(&ix, "kalem", Some("kaleme almak"));
+        let mask = Dict::DEFAULT;
+        let submitted = |s: &Other| s.submitted(&ix, "kalem", Some("kaleme almak"), mask);
         assert_eq!(submitted(&search).as_deref(), Some("kalem"));
         search.suggestion_picked = true;
         assert_eq!(submitted(&search).as_deref(), Some("kaleme almak"));
@@ -579,15 +621,19 @@ mod tests {
         search.suggestion_picked = false;
         assert_eq!(submitted(&search).as_deref(), Some("kalem"));
         search.scope = Scope::Gts;
-        assert!(search.submitted(&ix, "xyxyxyxyxyxyxyxyxy", None).is_none());
+        assert!(
+            search
+                .submitted(&ix, "xyxyxyxyxyxyxyxyxy", None, mask)
+                .is_none()
+        );
         assert_eq!(
-            search.submitted(&ix, "kalem", None).as_deref(),
+            search.submitted(&ix, "kalem", None, mask).as_deref(),
             Some("kalem")
         );
         search.scope = Scope::All;
         assert_eq!(submitted(&search).as_deref(), Some("kaleme almak"));
         assert_eq!(
-            search.submitted(&ix, "ḳalemtıraş", None).as_deref(),
+            search.submitted(&ix, "ḳalemtıraş", None, mask).as_deref(),
             Some("ḳalemtıraş")
         );
     }

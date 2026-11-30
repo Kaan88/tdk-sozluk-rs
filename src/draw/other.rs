@@ -1,6 +1,7 @@
 //! The settings card, scope control and the three specialised result layouts.
 
 use mdshared_ui::check::{Tick, draw_tick};
+use mdshared_ui::gfx::Wrap;
 use mdshared_ui::link::{self, Link};
 use mdshared_ui::slider;
 
@@ -619,10 +620,29 @@ fn entry_block(
         } else {
             format!("{}: {}", line.label, line.text)
         };
+        let size = if line.quote { 12.5 } else { 13.0 };
+        let indent = if line.quote { 8.0 } else { 0.0 };
+        let room = width - indent;
+        let height = p.paragraph_height_wrapped(Face::Ui, size, room, &text, Wrap::Anywhere);
         if let Some(pal) = pal {
-            p.paragraph(Face::Ui, 13.0, x, y, width, &text, pal.muted);
+            if line.quote {
+                p.fill(
+                    Rect::new(x, y + 3.0, 1.0, (height - 5.0).max(0.0)),
+                    pal.line,
+                );
+            }
+            p.paragraph_wrapped(
+                Face::Ui,
+                size,
+                x + indent,
+                y,
+                room,
+                &text,
+                pal.muted,
+                Wrap::Anywhere,
+            );
         }
-        y += p.paragraph_height(Face::Ui, 13.0, width, &text) + 2.0;
+        y += height + 2.0;
     }
     if !e.table.is_empty() {
         let col = (width * 0.34).clamp(44.0, 115.0);
@@ -810,7 +830,21 @@ pub(super) fn settings(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, mut card: Re
     let x = card.x + 14.0;
     let width = card.w - 28.0;
     let mut x_chip = x;
-    let mut y_chip = card.y + 174.0;
+    let status_space = if on
+        && matches!(
+            s.other.update,
+            Some(
+                OzelEvent::Checking
+                    | OzelEvent::Progress(..)
+                    | OzelEvent::Failed(_)
+                    | OzelEvent::Unpublished
+            )
+        ) {
+        9.0
+    } else {
+        0.0
+    };
+    let mut y_chip = card.y + 174.0 + status_space;
     let mut chips = Vec::new();
     for d in Dict::ALL {
         let label = d.setting();
@@ -908,17 +942,37 @@ pub(super) fn settings(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, mut card: Re
         if indeterminate && bar_y >= g.clip.y && bar_y < g.clip.bottom() {
             slider::draw_progress_indeterminate(p, &pal, g.anim, "ozel-download", bar);
         }
-        let entries = s
-            .other
-            .installed
-            .as_ref()
-            .and_then(|s| s.entries)
-            .map(fmt_n);
+        let coverage = s.other.installed.as_ref().and_then(|s| s.coverage());
+        let fraction = coverage
+            .filter(|(cached, total)| *total != 0 && cached <= total)
+            .map(|(cached, total)| cached as f64 / total as f64);
+        if !matches!(
+            s.other.update,
+            Some(OzelEvent::Checking | OzelEvent::Progress(..))
+        ) && let Some(ratio) = fraction
+        {
+            slider::draw_progress(p, &pal, bar, ratio as f32);
+        }
+        let coverage = coverage.map(|(cached, total)| {
+            let counts = format!("{} / {}", fmt_n(cached), fmt_n(total));
+            if let Some(ratio) = fraction {
+                let percent = ratio * 100.0;
+                let places = if percent != 0.0 && percent < 0.1 {
+                    3
+                } else {
+                    1
+                };
+                let percent = crate::lang::decimal(percent, places);
+                tf!("{counts} (%{percent})", "{counts} ({percent}%)")
+            } else {
+                counts
+            }
+        });
         line(
             p,
             data_y,
-            tl("Önbellekteki madde", "Cached entries"),
-            entries.as_deref().unwrap_or("—"),
+            tl("Önbellekteki söz", "Cached words"),
+            coverage.as_deref().unwrap_or("—"),
         );
         line(
             p,
@@ -962,7 +1016,7 @@ pub(super) fn settings(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, mut card: Re
         }
     } else {
         p.rbox(bar, 2.0, pal.line);
-        line(p, data_y, tl("Önbellekteki madde", "Cached entries"), "—");
+        line(p, data_y, tl("Önbellekteki söz", "Cached words"), "—");
         line(p, data_y + 21.0, tl("Dosya", "File"), "ozel.sqlite");
         line(p, data_y + 42.0, tl("Son güncelleme", "Last updated"), "—");
     }
@@ -970,7 +1024,7 @@ pub(super) fn settings(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, mut card: Re
         Face::Ui,
         12.5,
         x,
-        card.y + 162.0,
+        card.y + 162.0 + status_space,
         tl("Gösterilecek sözlükler", "Dictionaries to show"),
         if on { pal.muted } else { pal.faint },
         width,

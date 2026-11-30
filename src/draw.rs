@@ -548,13 +548,21 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
     p.fill(Rect::new(0.0, st.y, ww, 1.0), pal.line);
     let (dot, mut text) = status_text(s);
     if s.prefs.ozel
-        && let Some(n) = s.other.installed.as_ref().and_then(|m| m.entries)
+        && let Some(snapshot) = &s.other.installed
     {
-        text.push_str(&tf!(
-            " · öbür sözlükler: {} madde",
-            " · other dictionaries: {} entries",
-            fmt_n(n)
-        ));
+        if let Some(n) = snapshot.words_cached {
+            text.push_str(&tf!(
+                " · öbür sözlükler: {} söz",
+                " · other dictionaries: {} words",
+                fmt_n(n)
+            ));
+        } else if let Some(n) = snapshot.entries {
+            text.push_str(&tf!(
+                " · öbür sözlükler: {} madde",
+                " · other dictionaries: {} entries",
+                fmt_n(n)
+            ));
+        }
     }
     p.rbox(
         Rect::new(12.0, st.cy() - 3.5, 7.0, 7.0),

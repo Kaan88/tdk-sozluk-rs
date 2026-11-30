@@ -167,7 +167,11 @@ def checked_cases(rows, archive, fixture):
                   == {rows[w]['entries'][1][1][0], 'Helyum atomunun çekirdeği'}
                   and any(s['old'] and 'Kuzey Afrika' in s['old'][1] for _, n in out for s in n['senses']))
         elif w == 'ali':
-            ok = bool(out) and {n['kind'] for _, n in out} == {'reworded'}
+            # Both modern pointers name old synonyms; “yüce” is already an older wording.
+            # Lowercase ali need not get a meaning note at all. The proper name is tested below.
+            lower_entry = next(ms for h, ms in rows[w]['entries'] if h == w)
+            ok = not out and set(lower_entry) == {'► yüce', '► yüksek'} and any(
+                n['kind'] == 'spelling' and n['old'] == 'âli' and n['new'] == 'ali' for n in rows[w]['notes'])
         else:
             snippets = {'Ali': 'Ali Cengiz oyunu', 'havaalanı': 'Uçakların kalkıp inmesi', 'hâlâ': 'Şimdiye kadar'}
             ok = len(out) == 1 and out[0][1]['kind'] == 'reworded' and any(

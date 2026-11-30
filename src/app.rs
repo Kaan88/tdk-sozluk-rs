@@ -3,7 +3,7 @@
 use crate::lang::tl;
 use crate::tf;
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::{Sender, channel};
@@ -21,7 +21,7 @@ use winit::dpi::LogicalSize;
 use winit::window::WindowLevel;
 
 use crate::check::{self, Kind, Token};
-use crate::dict::{Index, Lookup, Store, fetch_live};
+use crate::dict::{Click, Index, Lookup, Store, fetch_live};
 use crate::download;
 use crate::history::{self, History, Note, OldSpelling, Removed, Replaced};
 use crate::instance::Instance as SingleInstance;
@@ -208,10 +208,10 @@ pub struct Sozluk {
     pub live_pending: HashSet<String>,
     pub live_error: Option<String>,
     pub live_blocked_until: Option<Instant>,
-    /// The audio code of an entry of the old file, by TDK's number of the entry, once a click
-    /// asked `/gts-yeni` (empty: TDK has none).
-    pub audio_codes: HashMap<String, String>,
-    audio_asking: HashSet<String>,
+    /// The speakers: the codes known and the request awaited.
+    pub audio: crate::dict::AudioDesk,
+    /// The new dictionary could not be fetched: why, for the Settings card.
+    pub gtsy_error: Option<String>,
 
     pub check_field: TextField,
     pub check_text: String,
@@ -408,8 +408,8 @@ impl Sozluk {
             live_pending: HashSet::new(),
             live_error: None,
             live_blocked_until: None,
-            audio_codes: HashMap::new(),
-            audio_asking: HashSet::new(),
+            audio: crate::dict::AudioDesk::default(),
+            gtsy_error: None,
             check_field: TextField::new(),
             check_text: String::new(),
             check_tokens: Vec::new(),
@@ -497,7 +497,7 @@ impl Sozluk {
         self.store = Store::open(self.data_dir.as_deref());
         self.counts = self.store.crawl_counts();
         self.cache_n = self.store.cache_count();
-        self.dict_installed = self.data_dir.as_deref().and_then(download::installed);
+        self.dict_installed = self.data_dir.as_deref().and_then(download::installed_any);
     }
 
     fn dict_is_due(&self, missing: bool) -> bool {
@@ -548,6 +548,12 @@ impl Sozluk {
     /// the database is closed, swapped and opened again.
     fn dict_event(&mut self, cx: &mut Cx<'_, Msg>, e: download::Event) {
         match &e {
+            download::Event::GtsyFailed(why) => {
+                self.gtsy_error = Some(why.clone());
+                cx.request_redraw_all();
+                return;
+            }
+            download::Event::Checking => self.gtsy_error = None,
             download::Event::Ready(_) => {
                 self.store = Store::closed();
                 let done = self.data_dir.as_deref().map(download::install);
@@ -805,13 +811,8 @@ impl Sozluk {
     /// Whether the speaker of an entry is shown: when TDK gave a code, or, for an entry of the old
     /// file (which has none), until a click asked and TDK had none.
     pub fn has_audio(&self, e: &crate::dict::Entry) -> bool {
-        if !e.audio.is_empty() {
-            return true;
-        }
-        e.legacy
-            && self.removed.is_none()
-            && !e.id.is_empty()
-            && self.audio_codes.get(&e.id).is_none_or(|c| !c.is_empty())
+        // A removed entry (shown under a notice) is not TDK's today.
+        (self.removed.is_none() || !e.audio.is_empty()) && self.audio.shown(e)
     }
 
     /// A click on an entry's speaker. An entry with a code plays it; one of the old file makes
@@ -826,25 +827,29 @@ impl Sozluk {
         let Lookup::Found(es) = self.shown() else {
             return;
         };
-        let Some(e) = es.get(i) else {
+        let Some(e) = es.get(i).cloned() else {
             return;
         };
         let id = e.id.clone();
-        let code = if e.audio.is_empty() {
-            self.audio_codes.get(&id).cloned()
-        } else {
-            Some(e.audio.clone())
-        };
-        match code {
-            Some(code) => self.play_gts(cx, code),
-            None if self.audio_asking.insert(id.clone()) => {
+        let blocked = self.live_blocked_until.is_some_and(|t| t > Instant::now());
+        let click = self.audio.click(&w, &e, blocked);
+        match click {
+            Click::Play(code) => self.play_gts(cx, code),
+            Click::Ask => {
                 let proxy = cx.proxy();
                 std::thread::spawn(move || {
                     let r = fetch_live(&w);
                     proxy.send(Msg::GtsAudio(w, id, r));
                 });
             }
-            None => {}
+            Click::Wait => self.toast(
+                cx,
+                tl(
+                    "sozluk.gov.tr bir süre beklemeyi istedi; birazdan yeniden deneyin",
+                    "sozluk.gov.tr asked us to wait; try again shortly",
+                ),
+            ),
+            Click::Nothing => {}
         }
     }
 
@@ -1995,6 +2000,11 @@ fn may_follow_a_minimise(event: &winit::event::WindowEvent) -> bool {
         || (cfg!(target_os = "macos") && matches!(event, E::Occluded(true) | E::Focused(false)))
 }
 
+/// Until when the live endpoint is left alone after an error: 90 s for a rate limit (429).
+fn rate_limit_block(error: &str, now: Instant) -> Option<Instant> {
+    error.contains("429").then(|| now + Duration::from_secs(90))
+}
+
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2188,22 +2198,26 @@ impl App for Sozluk {
                 return;
             }
             Msg::GtsAudio(w, id, r) => {
-                self.audio_asking.remove(&id);
                 match r {
                     Ok(json) => {
                         self.store.remember(&w, json.as_deref());
-                        for e in json
+                        let es = json
                             .as_deref()
                             .and_then(crate::dict::parse)
-                            .unwrap_or_default()
-                        {
-                            self.audio_codes.insert(e.id, e.audio);
+                            .unwrap_or_default();
+                        match self.audio.answer(&w, &id, &es) {
+                            Some(code) => self.play_gts(cx, code),
+                            None => self.toast(cx, tl("Ses kaydı yok", "No recording")),
                         }
-                        // An entry the answer lacks has none either.
-                        let code = self.audio_codes.entry(id).or_default().clone();
-                        self.play_gts(cx, code);
                     }
-                    Err(_) => self.toast(cx, tl("Ses çalınamadı", "Could not play audio")),
+                    Err(e) => {
+                        self.audio.failed(&w);
+                        // The same limit the lookups keep.
+                        if let Some(until) = rate_limit_block(&e, Instant::now()) {
+                            self.live_blocked_until = Some(until);
+                        }
+                        self.toast(cx, tl("Ses çalınamadı", "Could not play audio"));
+                    }
                 }
                 cx.request_redraw_all();
                 return;
@@ -2235,8 +2249,8 @@ impl App for Sozluk {
                 }
             }
             Err(e) => {
-                if e.contains("429") {
-                    self.live_blocked_until = Some(Instant::now() + Duration::from_secs(90));
+                if let Some(until) = rate_limit_block(&e, Instant::now()) {
+                    self.live_blocked_until = Some(until);
                 }
                 if self.current.as_deref() == Some(w.as_str()) {
                     self.live_error = Some(e);
@@ -2700,5 +2714,16 @@ mod tests {
         assert_eq!(nearest_in(none, (5.0, 6.0)), (5.0, 6.0));
         let nan = Rect::new(f32::NAN, 0.0, 10.0, 10.0);
         assert_eq!(nearest_in(nan, (5.0, 6.0)), (5.0, 6.0));
+    }
+
+    #[test]
+    fn a_429_blocks_the_live_endpoint_for_ninety_seconds_and_other_errors_do_not() {
+        let now = Instant::now();
+        assert_eq!(
+            rate_limit_block("HTTP 429", now),
+            Some(now + Duration::from_secs(90))
+        );
+        assert_eq!(rate_limit_block("HTTP 404", now), None);
+        assert_eq!(rate_limit_block("timed out", now), None);
     }
 }

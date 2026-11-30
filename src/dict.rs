@@ -166,6 +166,9 @@ pub struct Meaning {
     /// says so itself; `/gts-yeni` has the target in `anlamReferans`).
     pub text: String,
     pub example: Option<(String, Option<String>)>,
+    /// The targets of a meaning that only points to other words (`anlamReferans`), one each, so
+    /// a headword with a comma stays one. Empty for the old shape, whose `► text` is one target.
+    pub targets: Vec<String>,
     /// The word type of the group the meaning is in (`anlamGruplari`); empty for the old shape,
     /// which has no groups.
     pub kind: String,
@@ -355,30 +358,32 @@ fn entry_old(e: &Value) -> Entry {
 /// old `lisan` said them (`Arapça ḳalem`).
 fn entry_new(e: &Value) -> Entry {
     let mut meanings = Vec::new();
-    match e.get("anlamGruplari").and_then(Value::as_array) {
-        Some(groups) if !groups.is_empty() => {
-            for g in groups {
-                let kind = s(g, "tur");
-                for m in g
-                    .get("anlamlar")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    meanings.push(meaning(m, &kind));
-                }
-            }
+    for g in e
+        .get("anlamGruplari")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let kind = s(g, "tur");
+        for m in g
+            .get("anlamlar")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            meanings.push(meaning(m, &kind));
         }
-        // The same meanings, flat: each names its own word type.
-        _ => {
-            for m in e
-                .get("anlamlarListe")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                meanings.push(meaning(m, &s(m, "sozcukTuru")));
-            }
+    }
+    // Groups with no meanings in them (or none): the same meanings, flat, each naming its own
+    // word type.
+    if meanings.is_empty() {
+        for m in e
+            .get("anlamlarListe")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            meanings.push(meaning(m, &s(m, "sozcukTuru")));
         }
     }
     let origin = [s(e, "lisan"), s(e, "lisanKoken")]
@@ -436,10 +441,11 @@ fn meaning(m: &Value, kind: &str) -> Meaning {
         tags.insert(0, kind.to_string());
     }
     let mut text = s(m, "anlam");
+    let mut targets = Vec::new();
     if text.is_empty() {
         // `/gts-yeni` leaves the text out of a meaning that only points to another word and names
         // the target(s) in `anlamReferans`; the old answer wrote `► target`.
-        let targets: Vec<String> = m
+        targets = m
             .get("anlamReferans")
             .and_then(Value::as_array)
             .into_iter()
@@ -454,6 +460,7 @@ fn meaning(m: &Value, kind: &str) -> Meaning {
     Meaning {
         tags,
         text,
+        targets,
         example: m
             .get("orneklerListe")
             .and_then(Value::as_array)
@@ -602,12 +609,22 @@ fn read_row(row: Option<(String, Option<String>)>, w: &str) -> Option<Got> {
     }
 }
 
+/// Whether the old file is given up in `dir`, for the new file the store will open (`gtsy`): the
+/// data folder's own is complete and reads. The record describes that file: another one (the
+/// environment's, the one beside the program) leaves the old file in use.
+fn old_is_retired_for(gtsy: Option<&Path>, dir: &Path) -> bool {
+    gtsy == Some(dir.join("gtsy.sqlite").as_path()) && crate::download::old_is_retired(dir)
+}
+
 impl Store {
     pub fn open(data_dir: Option<&Path>) -> Store {
-        // With the new file complete, the old one is not a fallback any more, wherever it is.
-        let retired = data_dir.is_some_and(crate::download::old_is_retired);
+        // With the new file complete and readable, the old one is not a fallback any more,
+        // wherever it is. The record describes the data folder's file: another one (the
+        // environment's, the one beside the program) leaves the old file in use.
+        let gtsy = find_gtsy_db(data_dir);
+        let retired = data_dir.is_some_and(|d| old_is_retired_for(gtsy.as_deref(), d));
         Store::open_at(
-            find_gtsy_db(data_dir),
+            gtsy,
             find_crawl_db(data_dir).filter(|_| !retired),
             data_dir.map(|d| d.join("live-cache.sqlite")),
         )
@@ -793,6 +810,72 @@ impl Store {
                 .map(|n| n.max(0) as u64)
             })
             .unwrap_or(0)
+    }
+}
+
+// ---- the speaker -------------------------------------------------------------------------------
+
+/// What a click on an entry's speaker does.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Click {
+    /// Play this code.
+    Play(String),
+    /// Ask `/gts-yeni` for the word (the entry is of the old file and has no code yet).
+    Ask,
+    /// The request for this word is on its way, or TDK has no recording: nothing to do.
+    Nothing,
+    /// The live endpoint asked to be left alone for a while.
+    Wait,
+}
+
+/// The audio codes the speaker buttons know, and the words whose answer is awaited. A request is
+/// made only for a click, once per word (`ali` and `Ali` are one answer), and not while the
+/// live endpoint's block lasts.
+#[derive(Default)]
+pub struct AudioDesk {
+    /// TDK's number of an entry → its `seskod` (empty: TDK has none).
+    codes: HashMap<String, String>,
+    asking: HashSet<String>,
+}
+
+impl AudioDesk {
+    /// Whether the speaker of an entry is shown: when TDK gave a code, or, for an entry of the old
+    /// file (which has none), until an answer said TDK has none.
+    pub fn shown(&self, e: &Entry) -> bool {
+        !e.audio.is_empty()
+            || (e.legacy && !e.id.is_empty() && self.codes.get(&e.id).is_none_or(|c| !c.is_empty()))
+    }
+
+    pub fn click(&mut self, word: &str, e: &Entry, blocked: bool) -> Click {
+        let known = if e.audio.is_empty() {
+            self.codes.get(&e.id).cloned()
+        } else {
+            Some(e.audio.clone())
+        };
+        match known {
+            Some(code) if !code.is_empty() => Click::Play(code),
+            Some(_) => Click::Nothing,
+            None if blocked => Click::Wait,
+            None if self.asking.insert(word.to_string()) => Click::Ask,
+            None => Click::Nothing,
+        }
+    }
+
+    /// The answer to the request for `word`, clicked from entry `id`: the code to play, `None`
+    /// when the answer has no such entry or it has no recording (the speaker goes then; the caller
+    /// says so).
+    pub fn answer(&mut self, word: &str, id: &str, entries: &[Entry]) -> Option<String> {
+        self.asking.remove(word);
+        for e in entries {
+            self.codes.insert(e.id.clone(), e.audio.clone());
+        }
+        let code = self.codes.entry(id.to_string()).or_default();
+        (!code.is_empty()).then(|| code.clone())
+    }
+
+    /// The request for `word` failed.
+    pub fn failed(&mut self, word: &str) {
+        self.asking.remove(word);
     }
 }
 
@@ -1288,5 +1371,119 @@ mod tests {
         // The kinds are the groups.
         assert!(es[0].meanings.iter().all(|m| !m.kind.is_empty()));
         assert_eq!(es[0].audio, "g2739");
+    }
+
+    #[test]
+    fn groups_without_meanings_fall_back_to_the_flat_list() {
+        // Fix 8: groups that are all empty or null no longer hide `anlamlarListe`.
+        for groups in [
+            r#""anlamGruplari":[{"tur":"isim","anlamlar":null},{"tur":"sıfat","anlamlar":[]}]"#,
+            r#""anlamGruplari":[]"#,
+            r#""anlamGruplari":null"#,
+        ] {
+            let json = format!(
+                r#"[{{"madde":"a","ozelMi":false,{groups},"anlamlarListe":[{{"anlam":"bir","sozcukTuru":"isim"}}]}}]"#
+            );
+            let e = &parse(&json).unwrap()[0];
+            assert_eq!(e.meanings.len(), 1, "{groups}");
+            assert_eq!(e.meanings[0].kind, "isim");
+        }
+        // With meanings in a group, the list is not added to them.
+        let json = r#"[{"madde":"a","ozelMi":false,"anlamGruplari":[{"tur":"isim","anlamlar":[{"anlam":"bir"}]}],
+            "anlamlarListe":[{"anlam":"bir","sozcukTuru":"isim"}]}]"#;
+        assert_eq!(parse(json).unwrap()[0].meanings.len(), 1);
+    }
+
+    #[test]
+    fn reference_targets_are_a_list_and_a_comma_in_a_headword_stays() {
+        // Fix 3: `a, A` is a headword; the new answer names its targets one by one.
+        let json = r#"[{"madde":"x","ozelMi":false,"anlamlarListe":[{"anlam":null,"sozcukTuru":"isim",
+            "anlamReferans":[{"hedef_madde":"a, A"},{"hedef_madde":"yazar"}]}]}]"#;
+        let m = &parse(json).unwrap()[0].meanings[0];
+        assert_eq!(m.targets, ["a, A", "yazar"]);
+        // The old shape has the text only, as one target.
+        let old = r#"[{"madde":"x","anlamlarListe":[{"anlam":"► a, A"}]}]"#;
+        let m = &parse(old).unwrap()[0].meanings[0];
+        assert!(m.targets.is_empty());
+        assert_eq!(m.text, "► a, A");
+    }
+
+    #[test]
+    fn a_damaged_complete_gtsy_leaves_the_old_file_in_use() {
+        // Fix 1: the store keeps gts.sqlite unless gtsy.sqlite is complete AND reads.
+        let dir = temp("damaged-complete");
+        let gtsy = dir.join("gtsy.sqlite");
+        let bytes = std::fs::read(fixture("gtsy-sample.sqlite")).unwrap();
+        std::fs::copy(fixture("gts-sample.sqlite"), dir.join("gts.sqlite")).unwrap();
+        std::fs::write(&gtsy, &bytes).unwrap();
+        std::fs::write(
+            dir.join("gtsy-snapshot.json"),
+            r#"{"sha256":"aa","complete":true}"#,
+        )
+        .unwrap();
+        // Readable: the old file is given up (and `ev`, only in it, is gone).
+        assert!(old_is_retired_for(Some(&gtsy), &dir));
+        assert!(matches!(
+            Store::open_at(Some(gtsy.clone()), None, None).lookup("ev"),
+            Lookup::Missing
+        ));
+        // Damaged: the record still says complete, the old file stays in use.
+        std::fs::write(&gtsy, b"damaged").unwrap();
+        assert!(!old_is_retired_for(Some(&gtsy), &dir));
+        let store = Store::open(Some(&dir));
+        assert!(
+            matches!(store.lookup("ev"), Lookup::Found(_)),
+            "every word was Missing while gts.sqlite sat unused"
+        );
+        drop(store);
+        // Another file than the folder's (the environment's) is not the one the record describes.
+        let other = dir.join("elsewhere.sqlite");
+        std::fs::write(&other, &bytes).unwrap();
+        std::fs::write(&gtsy, &bytes).unwrap();
+        assert!(!old_is_retired_for(Some(&other), &dir));
+        assert!(!old_is_retired_for(None, &dir));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_speaker_asks_once_per_word_waits_when_blocked_and_says_when_there_is_no_recording() {
+        let ali = |id: &str| Entry {
+            headword: "ali".into(),
+            id: id.into(),
+            legacy: true,
+            ..Entry::default()
+        };
+        let (a, b) = (ali("8668"), ali("8667"));
+        let mut desk = AudioDesk::default();
+        assert!(desk.shown(&a) && desk.shown(&b));
+        // Fix 7: ali and Ali are one request, not two.
+        assert_eq!(desk.click("ali", &a, false), Click::Ask);
+        assert_eq!(desk.click("ali", &b, false), Click::Nothing);
+        // A failed request lets the next click ask again; a block stops the asking.
+        desk.failed("ali");
+        assert_eq!(desk.click("ali", &a, true), Click::Wait);
+        assert_eq!(desk.click("ali", &a, false), Click::Ask);
+        // Fix 6: the answer has `ali` with a code, and no `Ali` at all, or one without a code.
+        let got = |id: &str, code: &str| Entry {
+            id: id.into(),
+            audio: code.into(),
+            ..Entry::default()
+        };
+        assert_eq!(
+            desk.answer("ali", "8668", &[got("8668", "a2502"), got("8667", "")]),
+            Some("a2502".to_string())
+        );
+        assert!(desk.shown(&a));
+        assert!(!desk.shown(&b), "no recording: the speaker goes");
+        assert_eq!(desk.click("ali", &a, false), Click::Play("a2502".into()));
+        // The answer lacks the clicked entry's number: no recording.
+        let mut other = AudioDesk::default();
+        assert_eq!(other.click("x", &a, false), Click::Ask);
+        assert_eq!(other.answer("x", "8668", &[got("1", "c1")]), None);
+        assert!(!other.shown(&a));
+        // An entry that came with its code plays it without asking.
+        let mut direct = AudioDesk::default();
+        let with = got("5", "k1");
+        assert_eq!(direct.click("w", &with, true), Click::Play("k1".into()));
     }
 }

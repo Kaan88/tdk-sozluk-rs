@@ -177,8 +177,10 @@ yenisi varsa indir"** anahtarı ve **"Şimdi denetle"** düğmesi vardır. Ayrı
   yinelenmez. Numaralar maddede baştan sona sürer. Yalnızca eski dosyada olan bir sözcükte
   gruplar yoktur; madde eskisi gibi görünür.
 - **TDK'nin kendi eş ve karşıt anlamlıları** anlamın altında "Eş anlamlı: …" ve "Karşıt anlamlı: …"
-  satırlarıdır. Eş anlamlılar yan bölmedeki **"Altyazı için"** kutusuna, anlam metinlerinden
-  çıkarılanlarla birlikte girer. Karşıt anlamlılar kutuya girmez (yerine konamaz).
+  satırlarıdır. İkisi de yan bölmedeki **"Alt yazı için"** kutusuna girer: eş anlamlılar, anlam
+  metinlerinden çıkarılanlarla birlikte üstte; karşıt anlamlılar bir çizginin altında, "Karşıt
+  anlamlılar (TDK)" başlığıyla ve "karşıt" yazısıyla, eş anlamlılardan ayrı durur. Dar görünümde
+  ikinci bir sıra olarak maddenin altına gelir.
 - Yalnızca bir başka sözcüğe gönderen anlam (`anlamReferans`) eskisi gibi `→ sözcük` olarak
   görünür ve tıklanır; birden çok hedef yan yana sıralanır.
 - **Birleşik sözcükler** ve **atasözleri ve deyimler** (`birlesikKelimeler`, `atasozleri`) eskisi

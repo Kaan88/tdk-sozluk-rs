@@ -162,7 +162,7 @@ pub fn subtitle_text(text: &str) -> String {
 
 /// The synonyms TDK lists in its meanings: the words after the last `;`, and `► x` redirects,
 /// kept when they are headwords.
-pub fn synonyms(s: &Sozluk, entries: &[Entry]) -> Vec<String> {
+pub fn synonyms(ix: &crate::dict::Index, entries: &[Entry]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for e in entries {
         for m in &e.meanings {
@@ -174,14 +174,18 @@ pub fn synonyms(s: &Sozluk, entries: &[Entry]) -> Vec<String> {
                 }
             }
             let t = m.text.trim();
-            let tail = if let Some(r) = t.strip_prefix('►') {
-                r.to_string()
+            let parts: Vec<String> = if !m.targets.is_empty() {
+                // `/gts-yeni` names the targets one by one: a headword with a comma stays one.
+                m.targets.clone()
+            } else if let Some(r) = t.strip_prefix('►') {
+                r.split(',').map(str::to_string).collect()
             } else if let Some((_, r)) = t.rsplit_once(';') {
-                r.to_string()
+                r.split(',').map(str::to_string).collect()
             } else {
                 continue;
             };
-            for part in tail.split(',') {
+            for part in parts {
+                // `/gts-yeni` ends its texts with a full stop: `…; mis.`
                 let word = part
                     .trim()
                     .trim_end_matches(|c: char| {
@@ -191,21 +195,40 @@ pub fn synonyms(s: &Sozluk, entries: &[Entry]) -> Vec<String> {
                             || c == 'I'
                             || c == 'V'
                             || c == ' '
+                            || c == '.'
                     })
                     .trim();
                 let word = word.split(" (").next().unwrap_or(word).trim();
                 if !word.is_empty()
-                    && s.ix.contains(word)
+                    && ix.contains(word)
                     && lower(word) != lower(&e.headword)
                     && !out.iter().any(|o| lower(o) == lower(word))
                 {
                     out.push(
-                        s.ix.exact(word)
+                        ix.exact(word)
                             .first()
                             .map(|x| x.to_string())
                             .unwrap_or(word.to_string()),
                     );
                 }
+            }
+        }
+    }
+    out
+}
+
+/// TDK's own antonyms of the meanings (`/gts-yeni`), each once, apart from the synonyms and the
+/// word itself.
+pub fn antonyms(entries: &[Entry], synonyms: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for e in entries {
+        for word in e.meanings.iter().flat_map(|m| &m.antonyms) {
+            let l = lower(word);
+            if l != lower(&e.headword)
+                && !out.iter().any(|o| lower(o) == l)
+                && !synonyms.iter().any(|o| lower(o) == l)
+            {
+                out.push(word.clone());
             }
         }
     }
@@ -774,7 +797,8 @@ fn draw_lookup(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect, full
     if let Some(cur) = s.current.clone()
         && let Lookup::Found(es) = s.shown()
     {
-        let syn = synonyms(s, es);
+        let syn = synonyms(&s.ix, es);
+        let ant = antonyms(es, &syn);
         if !syn.is_empty() {
             let y = area.y + h + 6.0;
             w::label(
@@ -788,6 +812,19 @@ fn draw_lookup(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect, full
             let ch = chips_open_as(g, p, area.x, y + 22.0, area.w, &labels, &syn, "syn");
             h += 28.0 + ch + 6.0;
         }
+        if !ant.is_empty() {
+            let y = area.y + h + 6.0;
+            w::label(
+                p,
+                &g.c,
+                area.x,
+                y,
+                tl("Karşıt anlamlılar (TDK)", "Antonyms (TDK)"),
+            );
+            let labels: Vec<String> = ant.iter().map(|x| diff_label(x, &cur)).collect();
+            let ch = chips_open_as(g, p, area.x, y + 22.0, area.w, &labels, &ant, "ant");
+            h += 28.0 + ch + 6.0;
+        }
     }
     // The foot of the page, after the synonyms.
     h += draw_notes(s, g, p, area.x, area.y + h, area.w);
@@ -795,6 +832,25 @@ fn draw_lookup(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect, full
         h += other::card(s, g, p, Rect::new(area.x, area.y + h, area.w, 0.0));
     }
     h + 24.0
+}
+
+/// What a `►` meaning opens: the targets `/gts-yeni` names one by one (a headword may have a comma
+/// in it), else, for the old shape, the one target its text says (before a ` (` note).
+pub fn redirect_targets(m: &crate::dict::Meaning, text_after_arrow: &str) -> Vec<String> {
+    if !m.targets.is_empty() {
+        return m.targets.clone();
+    }
+    let t = text_after_arrow
+        .trim()
+        .split(" (")
+        .next()
+        .unwrap_or("")
+        .trim();
+    if t.is_empty() {
+        Vec::new()
+    } else {
+        vec![t.to_string()]
+    }
 }
 
 fn diff_label(x: &str, cur: &str) -> String {
@@ -1043,12 +1099,21 @@ fn draw_side_tools(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect) 
     let Some(cur) = s.current.clone() else { return };
     let found = matches!(s.shown(), Lookup::Found(_));
     let syn = match s.shown() {
-        Lookup::Found(es) => synonyms(s, es),
+        Lookup::Found(es) => synonyms(&s.ix, es),
         _ => Vec::new(),
     };
-    // Synonyms with their letter difference, for a CPS cut.
+    let ant = match s.shown() {
+        Lookup::Found(es) => antonyms(es, &syn),
+        _ => Vec::new(),
+    };
+    // Synonyms with their letter difference, for a CPS cut; TDK's antonyms below, set apart.
     let rows = syn.len().max(1) as f32;
-    let card_h = 40.0 + rows * 30.0 + 34.0;
+    let ant_h = if ant.is_empty() {
+        0.0
+    } else {
+        30.0 + ant.len() as f32 * 30.0
+    };
+    let card_h = 40.0 + rows * 30.0 + 34.0 + ant_h;
     let card = Rect::new(area.x, y, area.w, card_h);
     w::card(p, &g.c, card);
     w::label(
@@ -1093,6 +1158,29 @@ fn draw_side_tools(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect) 
         );
         p.text_right(Face::Semibold, 12.0, r.right() - 8.0, r.cy(), &txt, ink);
         ry += 30.0;
+    }
+    if !ant.is_empty() {
+        p.fill(
+            Rect::new(card.x + 12.0, ry + 2.0, card.w - 24.0, 1.0),
+            pal.line,
+        );
+        w::label(
+            p,
+            &g.c,
+            card.x + 12.0,
+            ry + 10.0,
+            tl("Karşıt anlamlılar (TDK)", "Antonyms (TDK)"),
+        );
+        ry += 30.0;
+        for x in &ant {
+            let r = Rect::new(card.x + 4.0, ry, card.w - 8.0, 28.0);
+            g.row(p, r, Hit::Open(x.clone()));
+            p.text(Face::Ui, 13.0, r.x + 8.0, r.cy(), x, pal.text, r.w - 100.0);
+            let d = letters(x) as i64 - letters(&cur) as i64;
+            let txt = tf!("karşıt · {} · {d:+}", "opposite · {} · {d:+}", letters(x));
+            p.text_right(Face::Ui, 12.0, r.right() - 8.0, r.cy(), &txt, pal.muted);
+            ry += 30.0;
+        }
     }
     p.paragraph(
         Face::Ui,
@@ -1424,11 +1512,7 @@ fn draw_entry(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect, big: 
                     }
                     // A redirect (► x) opens its target.
                     if let Some(rest) = m.text.strip_prefix('►') {
-                        let targets: Vec<String> = rest
-                            .split(',')
-                            .map(|t| t.trim().split(" (").next().unwrap_or("").trim().to_string())
-                            .filter(|t| !t.is_empty())
-                            .collect();
+                        let targets = redirect_targets(m, rest);
                         let mut bx = tx;
                         for target in targets {
                             let label = format!("→ {target}");
@@ -2538,6 +2622,8 @@ fn draw_database(
             None,
         ),
         Some(Event::Failed(why)) => (tf!("Olmadı: {}", "Failed: {}", why), true, None),
+        // Told apart (`gtsy_error`), not as the state.
+        Some(Event::GtsyFailed(_)) => (String::new(), false, None),
         None => match &s.dict_installed {
             Some(snap) => (
                 tf!("Kurulu: {}", "Installed: {}", snap.written),
@@ -2550,6 +2636,18 @@ fn draw_database(
                 None,
             ),
         },
+    };
+    // The new dictionary that could not be fetched is told before anything else.
+    let (state, warn) = match &s.gtsy_error {
+        Some(why) => (
+            tf!(
+                "gts-yeni indirilemedi: {}",
+                "Could not fetch gts-yeni: {}",
+                why
+            ),
+            true,
+        ),
+        None => (state, warn),
     };
     p.text(
         Face::Ui,
@@ -3149,5 +3247,67 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_meaning_that_points_to_a_headword_with_a_comma_opens_it_whole() {
+        // Fix 3: the targets `/gts-yeni` names are kept as they are.
+        let es = crate::dict::parse(
+            r#"[{"madde":"x","ozelMi":false,"anlamlarListe":[{"anlam":null,"sozcukTuru":"isim",
+                "anlamReferans":[{"hedef_madde":"a, A"},{"hedef_madde":"yazar"}]}]}]"#,
+        )
+        .unwrap();
+        let m = &es[0].meanings[0];
+        assert_eq!(m.text, "► a, A, yazar");
+        assert_eq!(
+            redirect_targets(m, m.text.strip_prefix('►').unwrap()),
+            ["a, A", "yazar"]
+        );
+        // The old shape: one target as its text says, a ` (` note cut off.
+        let old = crate::dict::parse(
+            r#"[{"madde":"x","anlamlarListe":[{"anlam":"► yaşlı (I), genç"}]}]"#,
+        )
+        .unwrap();
+        let m = &old[0].meanings[0];
+        assert_eq!(
+            redirect_targets(m, m.text.strip_prefix('►').unwrap()),
+            ["yaşlı"]
+        );
+    }
+
+    #[test]
+    fn a_synonym_after_the_last_semicolon_keeps_its_own_full_stop_off() {
+        // Fix 4: `/gts-yeni` ends its texts with a full stop.
+        let ix = crate::dict::Index::load();
+        let es = crate::dict::parse(
+            r#"[{"madde":"kalem","ozelMi":false,"anlamlarListe":[
+                {"anlam":"Bir şey; hoş, güzel.","sozcukTuru":"sıfat"},
+                {"anlam":null,"sozcukTuru":"isim","anlamReferans":[{"hedef_madde":"yazar"}]}]}]"#,
+        )
+        .unwrap();
+        let syn = synonyms(&ix, &es);
+        assert!(syn.contains(&"hoş".to_string()), "{syn:?}");
+        assert!(syn.contains(&"güzel".to_string()), "{syn:?}");
+        assert!(syn.contains(&"yazar".to_string()), "{syn:?}");
+    }
+
+    #[test]
+    fn tdks_antonyms_are_listed_apart_from_the_synonyms() {
+        // `iyi`, from the real /gts-yeni answer: yavuz (synonym), kötü (antonym).
+        let json = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests")
+                .join("fixtures")
+                .join("gts-yeni-iyi.json"),
+        )
+        .unwrap();
+        let es = crate::dict::parse(&json).unwrap();
+        let ix = crate::dict::Index::load();
+        let syn = synonyms(&ix, &es);
+        let ant = antonyms(&es, &syn);
+        assert!(syn.contains(&"yavuz".to_string()), "{syn:?}");
+        assert!(ant.contains(&"kötü".to_string()), "{ant:?}");
+        assert!(ant.iter().all(|a| !syn.contains(a)));
+        assert!(!syn.contains(&"kötü".to_string()));
     }
 }

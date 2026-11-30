@@ -32,6 +32,13 @@ fn senses_terms<'a>(p: &'a str, head: &[&str]) -> Terms<'a> {
         .collect()
 }
 
+/// “Çevirmenin yaptığı iş”, “Boyacı olma durumu”: a gloss that only names the headword's role.
+fn generic(p: &str) -> bool {
+    ["iş", "işi", "durumu"]
+        .iter()
+        .any(|tail| p.rsplit_once(' ').is_some_and(|(_, last)| last == *tail))
+}
+
 fn target(s: &str) -> Option<String> {
     let s = s.trim_start();
     let t = s
@@ -138,8 +145,8 @@ fn align(a: &Version, b: &Version) -> Step {
     let mut used = vec![false; a.texts.len()];
     let (head_a, head_b) = (plain(&a.word), plain(&b.word));
     let head: Vec<&str> = terms(&head_a).into_iter().chain(terms(&head_b)).collect();
-    let ta: Vec<_> = a.plain.iter().map(|p| senses_terms(p, &head)).collect();
-    let tb: Vec<_> = b.plain.iter().map(|p| senses_terms(p, &head)).collect();
+    let ta: Vec<_> = a.core.iter().map(|p| senses_terms(p, &head)).collect();
+    let tb: Vec<_> = b.core.iter().map(|p| senses_terms(p, &head)).collect();
     for how in [
         Match::Exact,
         Match::ShortSynonym,
@@ -227,6 +234,20 @@ fn align(a: &Version, b: &Version) -> Step {
             }
         }
     }
+    // The one old gloss and the one new gloss left in the same place: only that nothing else is
+    // left to pair them with, and a shared word is no evidence. It goes before any split, so a
+    // short new gloss is not taken for a clause of a long sibling (kömür “Siyah renkli”).
+    let unpaired: Vec<_> = (0..used.len()).filter(|&i| !used[i]).collect();
+    let fresh: Vec<_> = (0..from.len()).filter(|&j| from[j].is_none()).collect();
+    if let ([i], [j]) = (&unpaired[..], &fresh[..])
+        && i == j
+        && used.len() == from.len()
+        && !a.plain[*i].is_empty()
+        && !b.plain[*j].is_empty()
+    {
+        from[*j] = Some((*i, Match::Slot));
+        used[*i] = true;
+    }
     // A gloss that holds most of another gloss's words and more is that gloss cut in two.
     let open: Vec<_> = (0..from.len())
         .filter(|&j| from[j].is_none() && !b.plain[j].is_empty())
@@ -234,8 +255,8 @@ fn align(a: &Version, b: &Version) -> Step {
     // For a split the whole of each gloss counts, the headword's own stem too; but the stem alone
     // never makes one (“Öğretmen olma durumu” is not a part of “Öğretmenin görevi”).
     let (fa, fb): (Vec<_>, Vec<_>) = (
-        a.plain.iter().map(|p| terms(p)).collect(),
-        b.plain.iter().map(|p| terms(p)).collect(),
+        a.core.iter().map(|p| terms(p)).collect(),
+        b.core.iter().map(|p| terms(p)).collect(),
     );
     for j in open {
         let mut best = Vec::new();
@@ -281,20 +302,8 @@ fn align(a: &Version, b: &Version) -> Step {
                 })
         })
         .collect();
-    let mut lost: Vec<_> = (0..used.len()).filter(|&i| !used[i]).collect();
+    let lost: Vec<_> = (0..used.len()).filter(|&i| !used[i]).collect();
     let gained: Vec<_> = (0..from.len()).filter(|&j| from[j].is_none()).collect();
-    if let ([i], [j]) = (&lost[..], &gained[..])
-        && i == j
-        && used.len() == from.len()
-        && !a.plain[*i].is_empty()
-        && !b.plain[*j].is_empty()
-    {
-        // The same place in the list, and some word of it kept: a light edit. Without that, only
-        // that nothing else is left to pair them with.
-        let kept = ta[*i].intersection(&tb[*j]).next().is_some();
-        from[*j] = Some((*i, if kept { Match::Words } else { Match::Slot }));
-        lost.clear();
-    }
     Step {
         contested,
         lost,
@@ -360,9 +369,9 @@ fn matches(a: &Version, i: usize, b: &Version) -> bool {
 fn within(b: &Version, j: usize, v: &Version) -> bool {
     let head = plain(&b.word);
     let head: Vec<&str> = terms(&head).into_iter().collect();
-    let new = terms(&b.plain[j]);
+    let new = terms(&b.core[j]);
     new.len() >= 2
-        && v.plain.iter().any(|p| {
+        && v.core.iter().any(|p| {
             let old = terms(p);
             let shared: Vec<_> = old.intersection(&new).collect();
             old.len() >= new.len()
@@ -457,7 +466,7 @@ pub(super) fn meaning_notes(
                         // establish that the same sense was rewritten rather than replaced.
                         let kind = if how != Match::Slot {
                             Change::Reworded
-                        } else if a.texts.len() == 1 && b.texts.len() == 1 {
+                        } else if a.texts.len() == 1 && b.texts.len() == 1 && now.texts.len() == 1 {
                             // The only gloss then and the only gloss now: whatever else it is, the
                             // definition is no longer the one it was.
                             Change::Redefined
@@ -477,9 +486,14 @@ pub(super) fn meaning_notes(
                             .iter()
                             .any(|t| t.split([',', ';']).any(|part| plain(part) == b.plain[j]))
                     });
+                    // Word for word in an older copy: it has been there, whatever copy lacked it.
+                    let word_for_word = chain[..=k]
+                        .iter()
+                        .any(|v| v.plain.iter().any(|p| *p == b.plain[j]));
                     if change.is_none()
                         && !already_named
                         && !old_component
+                        && !word_for_word
                         && !siblings
                             .iter()
                             .any(|s| !s.last.is_empty() && s.first <= a.last && matches(b, j, s))
@@ -583,7 +597,7 @@ pub(super) fn meaning_notes(
     }
     let head_words = plain(&now.word);
     let head: Vec<&str> = terms(&head_words).into_iter().collect();
-    let now_terms: Vec<_> = now.plain.iter().map(|p| senses_terms(p, &head)).collect();
+    let now_terms: Vec<_> = now.core.iter().map(|p| senses_terms(p, &head)).collect();
     let current: Terms<'_> = now_terms.iter().flatten().copied().collect();
     let redirected: Terms<'_> = redirected
         .iter()
@@ -600,12 +614,28 @@ pub(super) fn meaning_notes(
         if a.last == b.first {
             continue;
         }
+        // A gloss that went while a sibling was rewritten beyond recognition (or the entry was
+        // folded into one rewritten gloss) may live on in it: say nothing of absences there.
+        let counterpart =
+            |j: usize| matches!(step.from[j], Some((_, Match::Exact | Match::Similar)));
+        if b.plain
+            .iter()
+            .enumerate()
+            .any(|(j, q)| !q.is_empty() && !counterpart(j))
+            || (b.texts.len() == 1 && !a.plain.contains(&b.plain[0]))
+        {
+            continue;
+        }
         for &i in &step.lost {
             let p = &a.plain[i];
-            let ts = senses_terms(p, &head);
+            let ts = senses_terms(&a.core[i], &head);
             let shares = |other: &Terms<'_>| ts.iter().any(|t| other.contains(t));
             if p.is_empty()
                 || ts.is_empty()
+                // “Bu boydan olan kimse”: it leans on the gloss before it, which is still there.
+                || p.starts_with("bu ")
+                // A short gloss against a lone “X'in yaptığı iş” survivor is that sense folded in.
+                || (terms(p).len() <= 5 && now.plain.iter().all(|q| generic(q)))
                 || target(&a.texts[i]).is_some()
                 || ["karşıtı", "eş anlamlısı"].contains(&p.as_str())
                 || a.texts[i].ends_with('…')

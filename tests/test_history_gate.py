@@ -34,12 +34,18 @@ class HistoryGate(unittest.TestCase):
         self.assertFalse(G.contained('Öğretmen olma durumu', ['Öğretmenin görevi'], 'öğretmenlik'))
         self.assertFalse(G.contained('Çok farklı bir şey anlatır', old, 'hainlik'))
 
+    def test_a_leading_marker_is_not_a_shared_word(self):
+        self.assertTrue(G.contained('Soba geç ısıtmak', ['(tencere, soba vb. için) Güç ısınarak geç pişirmek'], 'sağırlaşmak')
+                        is False)
+        self.assertEqual(G.core("(ya'lnız) Sadece"), 'Sadece')
+
     def test_added_and_undecided_samples_need_more_than_one_sense(self):
         one, two = ('w', {}, [('w', ['a'])]), ('v', {}, [('v', ['a', 'b'])])
-        pops = {'added': [one, two], 'undecided': [one], 'reworded': [one]}
+        pops = {'added': [one, two], 'undecided': [one], 'reworded': [one], 'removed': [one]}
         self.assertEqual(G.sample_pool(pops, 'added'), [two])
         self.assertEqual(G.sample_pool(pops, 'undecided'), [])
-        self.assertEqual(G.sample_pool(pops, 'reworded'), [one])
+        self.assertEqual(G.sample_pool(pops, 'reworded'), [])
+        self.assertEqual(G.sample_pool(pops, 'removed'), pops.get('removed'))
 
     def test_only_inward_dates_are_accepted(self):
         self.assertEqual(self.compare(lo='2013-01-01', hi='2016-01-01'), {

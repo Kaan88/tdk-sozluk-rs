@@ -26,8 +26,8 @@ SPEC.loader.exec_module(B)
 KINDS = ('added', 'undecided', 'redefined', 'reworded', 'removed', 'spelling')
 # The kinds whose sample is drawn from entries with more than one sense: a lone sense then and now
 # is the easy case, and the others are where the pairing can be wrong.
-MULTI_SENSE = ('added', 'undecided')
-SEED = 20261130
+MULTI_SENSE = ('added', 'undecided', 'reworded')
+SEED = 20261201
 STOP = set('bir ve veya ile için olan olarak bu şey kimse gibi vb da de bk olma durumu işi biçimde'.split())
 NOT_ADDED = {
     'madenî': [1], 'tanıtlanış': [1], 'köşeli ayraç': [1], 'barut rengi': [1], 'helecan': [1],
@@ -191,8 +191,10 @@ def checked_cases(rows, archive, fixture):
                 and {n['old'] for n in rows['çak']['notes'] if n['kind'] == 'spelling'} == {'çâk'})
     yield check('laubali: 2016 in page fixture', any(n['kind'] == 'spelling' and
                 n['old'] == 'lâubalî' and n['hi'][:4] == '2016' for n in fixture['laubali']['notes']))
-    yield check('müsait: quote contains no <i>', any(n['kind'] == 'removed' and '<i>' not in n['old']
-                and 'flört' in n['old'] for n in rows['müsait']['notes']))
+    # The removal itself is withheld since the 2023 form is one rewritten gloss; the cleaning is what is checked.
+    yield check('müsait: copies hold no <i> in the flört gloss', not any(
+        '<i>' in t for v in archive.forms['müsait'] for t in v.texts) and any(
+        'Flört etmeye' in t for v in archive.forms['müsait'] for t in v.texts))
     yield check('kök işareti: U+008D repaired', any('⁴√81' in t and '\x8d' not in t
                 for n in rows['kök işareti']['notes'] for t in n['old_rows']))
     yield check('bademcik: imperfect source explicitly quoted with ellipsis', any('biçiminde…”' in t
@@ -217,14 +219,20 @@ def shares(t, u):
     return len(a & b) / max(1, min(len(a), len(b)))
 
 
-def contained(text, plains, head):
-    """Most of the words of `text` stand in one of `plains`, and not only the headword's own stem."""
-    t = terms(text)
+def core(text):
+    """The text without a leading “(marker)”, as the app counts shared words."""
+    m = re.match(r'\s*\([^)]*\)\s*(.+)', text)
+    return m.group(1) if m and B.plain(m.group(1)) else text
+
+
+def contained(text, olds, head):
+    """Most of the words of `text` stand in one of `olds` (raw glosses), and not only the headword's own stem."""
+    t = terms(core(text))
     own = terms(head)
     if len(t) < 2:
         return False
-    for p in plains:
-        o = terms(p)
+    for p in olds:
+        o = terms(core(p))
         shared = o & t
         if len(o) >= len(t) and len(shared) * 5 >= len(t) * 3 and shared - own:
             return True
@@ -325,7 +333,7 @@ def measure(out, rows, old, quick, new, heads):
                 hist = old.chain(head, heads)
                 v = hist[item['at']]
                 if typ == 'added':
-                    if contained(item['text'], v.plains, head):
+                    if contained(item['text'], v.texts, head):
                         prev['added: most of its words are in one gloss of the form before'] += 1
                     if lineage_hit(old, head, item['text'], v.last, heads):
                         prev['added: exact/similar lineage to allegedly missing form'] += 1
@@ -367,7 +375,7 @@ def measure(out, rows, old, quick, new, heads):
                     head, ms = row['entries'][s['entry'] - 1]
                     text = ms[s['number'] - 1]
                     if typ in ('added', 'undecided') and any(
-                            contained(text, v.plains, head) for v in new.forms[head] if v.last == item['lo']):
+                            contained(text, v.texts, head) for v in new.forms[head] if v.last == item['lo']):
                         after[f'{typ}: most of its words are in one gloss of the form before'] += 1
                     if typ == 'added':
                         if lineage_hit(new, head, text, item['lo'], heads):

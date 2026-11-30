@@ -58,17 +58,21 @@ struct Version {
     word: String,
     texts: Vec<String>,
     plain: Vec<String>,
+    /// `plain` without a leading “(marker)”: the words a gloss is about, for counting shared stems.
+    core: Vec<String>,
 }
 
 impl Version {
     fn new(word: &str, first: String, last: String, texts: Vec<String>) -> Version {
         let plain = texts.iter().map(|t| plain(t)).collect();
+        let core = texts.iter().map(|t| core(t)).collect();
         Version {
             first,
             last,
             word: word.into(),
             texts,
             plain,
+            core,
         }
     }
 }
@@ -331,6 +335,20 @@ fn plain(s: &str) -> String {
         }
     }
     out
+}
+
+/// A meaning's text as it is compared, without the “(marker)” that may lead it: “(ya'lnız) Sadece”
+/// is about “sadece”.
+fn core(s: &str) -> String {
+    let t = s.trim_start();
+    match t
+        .strip_prefix('(')
+        .and_then(|r| r.split_once(')'))
+        .map(|(_, rest)| plain(rest))
+    {
+        Some(rest) if !rest.is_empty() => rest,
+        _ => plain(s),
+    }
 }
 
 /// 2·(pairs in common) / (pairs of a + pairs of b), on pairs of neighbouring characters.
@@ -1039,23 +1057,22 @@ mod tests {
                     "2019-06-06",
                     "2024-03-29",
                     "copy 2019,copy 2024",
-                    &["Çünkü"],
+                    &["Çünkü, şundan dolayı"],
                 ),
             ],
             &[],
         );
-        let es = [entry("zira", &["Çünkü"])];
+        let es = [entry("zira", &["Çünkü, şundan dolayı"])];
         // "Çünkü, şundan dolayı" lost its clause after 2007 (reworded), and the other meaning went.
         assert_eq!(
             lines(&h, "zira", &es),
             [
-                "Meaning 1 was reworded between 2007 and 2019.",
                 "A meaning from 2007 is absent from the current entry: “Dirsekten orta parmak ucuna kadar olan uzunluk ölçüsü, arşın…”"
             ]
         );
         lang::set(Lang::Tr);
         assert!(
-            notes(Some(&h), None, "zira", &es, |_| false)[1]
+            notes(Some(&h), None, "zira", &es, |_| false)[0]
                 .text()
                 .starts_with("2007'deki bir anlam bugünkü maddede yok")
         );
@@ -1395,7 +1412,7 @@ mod tests {
             lines(&h, "havaalanı", &[entry("havaalanı", &[now])]),
             [
                 "In 2007 it was spelled “hava alanı”; the spelling changed by 2019.",
-                "Meaning 1 was reworded between 2007 and 2019."
+                "The definition changed between 2007 and 2019."
             ]
         );
     }
@@ -1623,7 +1640,7 @@ mod tests {
         );
         assert_eq!(
             got[1].text(),
-            "Meaning 1 was reworded between 2007 and 2019."
+            "The definition changed between 2007 and 2019."
         );
         assert_eq!(
             got[1].old_rows(),
@@ -2373,7 +2390,7 @@ mod tests {
             "Çok tekrarlama sebebiyle etkilenmez olmak; alışmak",
             "Bıkkınlık getirmek, usanmak",
         ];
-        let now = "Çok tekrarlama sebebiyle yadırgamaz olmak; alışmak";
+        let now = same[0];
         let got = real(
             "kanıksamak",
             [Some(&same), Some(&same), Some(&[now])],
@@ -2672,7 +2689,7 @@ mod tests {
     }
 
     #[test]
-    fn a_light_edit_in_the_same_place_is_a_rewording() {
+    fn a_shared_word_in_the_last_open_place_is_no_evidence_of_a_rewording() {
         // 9c. çapkın 4.
         let now = [
             "Geçici aşklar ve ilişkiler peşinde koşan (kimse), hovarda",
@@ -2694,6 +2711,308 @@ mod tests {
             ],
             &now,
         );
-        told_of(&got, 4, "Okşayıcı bir söz gibi de kullanılır");
+        assert_eq!(of(&got, 4), Some((Change::Undecided, None)));
+    }
+
+    // ---- round 3 of the review (2026-11-30): false notes the round-2 rules introduced ----
+
+    #[test]
+    fn a_gloss_that_leans_on_its_neighbour_is_not_told_as_gone() {
+        // 1(A). Kumandı, Alman, metro: “Bu boydan olan kimse” is “and this tribe's member”.
+        let kum = "Kuzey Altaylarda yaşayan bir Türk halkı ve bu halkın soyundan olan kimse";
+        let got = real(
+            "Kumandı",
+            [
+                Some(&["Kuzey Altaylarda yaşayan bir Türk boyu ve bu boydan olan kimse"]),
+                Some(&[
+                    "Kuzey Altaylarda yaşayan bir Türk boyu",
+                    "Bu boydan olan kimse",
+                ]),
+                Some(&[kum]),
+            ],
+            &[kum],
+        );
+        assert!(removed(&got).is_empty());
+        let alman = "Almanya’da yaşayan, Cermen soyundan halk veya bu halkın soyundan olan kimse";
+        let got = real(
+            "Alman",
+            [
+                Some(&[
+                    "Cermen soyundan olan halk ve bu halktan olan kimse",
+                    "Alman halkına, Almanya'ya özgü olan şey",
+                ]),
+                Some(&["Cermen soyundan olan halk", "Bu halktan olan kimse"]),
+                Some(&[alman]),
+            ],
+            &[alman],
+        );
+        assert!(removed(&got).is_empty());
+        let metro = "Büyükşehirlerde semtler arasında işleyen, ulaşımı yerin altında sağlayan tren; yer altı treni";
+        let got = real(
+            "metro",
+            [
+                Some(&[
+                    "Büyük şehirlerde semtler arasında işleyen yer altı demir yolu hattı",
+                    "Bu hatta çalışan taşıt",
+                ]),
+                Some(&[metro]),
+                None,
+            ],
+            &[metro],
+        );
+        assert!(removed(&got).is_empty());
+    }
+
+    #[test]
+    fn several_senses_folded_into_one_rewritten_gloss_are_not_told_as_gone() {
+        // 1(B). çevirmenlik, telaffuz, mırmır, atomcu, simülasyon.
+        let now = "Çevirmenin yaptığı iş; çeviricilik, dilmaçlık, tercümanlık, mütercimlik";
+        let got = real(
+            "çevirmenlik",
+            [
+                Some(&["Çevirmen olma durumu, mütercimlik", "Çevirmenin görevi"]),
+                Some(&[now]),
+                None,
+            ],
+            &[now],
+        );
+        assert!(removed(&got).is_empty());
+        let now = "Kelimenin ses, hece, ton ve vurgu bakımından söylenişi; sesletim, söyleyiş, artikülasyon";
+        let got = real(
+            "telaffuz",
+            [None, Some(&["Söyleyiş", "Boğumlanma"]), Some(&[now])],
+            &[now],
+        );
+        assert!(removed(&got).is_empty());
+        let now = "Sularımızda yaşayan bir tür yılan balığı (Echelus myrus)";
+        let got = real(
+            "mırmır",
+            [
+                Some(&["Bir tür kedi", "Yüzgeçsiz, uzun çıplak gövdeli balık"]),
+                Some(&[now]),
+                None,
+            ],
+            &[now],
+        );
+        assert!(removed(&got).is_empty());
+        let now = [
+            "Atomla uğraşan kimse",
+            "Atomculuk felsefesini benimseyen kimse",
+        ];
+        let got = real(
+            "atomcu",
+            [
+                Some(&["Atomculuk yanlısı (kimse)", "Atomla ilgili"]),
+                Some(&["Atomla uğraşan kimse"]),
+                Some(&now),
+            ],
+            &now,
+        );
+        assert!(removed(&got).is_empty());
+    }
+
+    #[test]
+    fn a_short_gloss_is_not_a_clause_of_the_long_one_beside_it() {
+        // 1(C). kömür 2 “Siyah renkli” replaced “Koyu kara rengi belirtmek için kullanılır”.
+        let long = "Karbonlu maddelerin kapalı ve havasız yerlerde için için yanmasından veya çok uzun süre derin toprak katmanları altında kalıp birtakım kimyasal değişmelere uğramasından oluşan, siyah renkli, bitkisel kaynaklı, içinde yüksek oranda karbon bulunan katı yakıt";
+        let got = real(
+            "kömür",
+            [
+                Some(&[long, "Koyu kara rengi belirtmek için kullanılır"]),
+                Some(&[long, "Siyah renkli"]),
+                Some(&[long, "Siyah renkli"]),
+            ],
+            &[long, "Siyah renkli"],
+        );
+        assert!(removed(&got).is_empty());
+        assert_eq!(
+            of(&got, 2),
+            Some((Change::Undecided, None)),
+            "not reworded from the coal gloss"
+        );
+        let mik = "Mıknatısla ilgili, kendinde mıknatıs özellikleri bulunan";
+        let got = real(
+            "manyetik",
+            [
+                Some(&[
+                    mik,
+                    "Yüzetine manyetik kayıt yoluyla bilginin depolanabildiği bir mıknatıslanabilir kaplaması olan plâk şekilli tabaka",
+                ]),
+                Some(&[mik, "Manyetik disk"]),
+                Some(&[mik, "Mıknatıslanabilme özelliği olan ortam"]),
+            ],
+            &[mik, "Mıknatıslanabilme özelliği olan ortam"],
+        );
+        assert!(removed(&got).is_empty());
+    }
+
+    #[test]
+    fn a_short_gloss_against_a_lone_role_gloss_is_not_told_as_gone() {
+        // 1(D). boyacılık, fotoğrafçılık, çıkışma.
+        for (w, old, now) in [
+            (
+                "boyacılık",
+                &["Boya yapma veya satma işi", "Boyacının yaptığı iş"][..],
+                "Boyacının yaptığı iş",
+            ),
+            (
+                "fotoğrafçılık",
+                &["Fotoğraf çekme yöntemi", "Fotoğrafçının mesleği"][..],
+                "Fotoğrafçının yaptığı iş",
+            ),
+            (
+                "çıkışma",
+                &["Çıkışmak işi", "Birine sert sözler söylemek"][..],
+                "Çıkışmak işi",
+            ),
+        ] {
+            let got = real(w, [Some(old), Some(&[now]), None], &[now]);
+            assert!(removed(&got).is_empty(), "{w}");
+        }
+    }
+
+    #[test]
+    fn one_shared_word_in_the_last_open_place_pairs_nothing() {
+        // 2. keler 2 and yalnız 3 shared only “takım” and “(ya'lnız)”.
+        let reptile = "Kertenkele, bukalemun gibi yerde sürünerek ilerleyen, beşer parmak ve dörder ayaklı, çok uzun kuyruklu sürüngenlerin ortak adı";
+        let shark = "Köpek balıkları takımının kelergiller familyasından, ılık ve tropik denizlerde yaşayan, uzunluğu 1,5 metre kadar olan, bir defada 20 yavru doğuran bir tür balık; keler balığı (Rhina squatina)";
+        let got = real(
+            "keler",
+            [
+                Some(&["Sürüngenler sınıfının kelerler takımından olan hayvanların genel adı"]),
+                Some(&[
+                    "Köpek balıkları takımının kelergiller familyasından, ılık ve tropik denizlerde yaşayan, uzunluğu 1,5 metre kadar olan, bir defada 20 yavru doğuran bir tür balık, keler balığı (Rhina squatina)",
+                ]),
+                Some(&[reptile, shark]),
+            ],
+            &[reptile, shark],
+        );
+        for n in [1, 2] {
+            let (kind, quote) = of(&got, n).unwrap_or((Change::Added, None));
+            assert_ne!(kind, Change::Reworded, "keler {n}");
+            assert_eq!(quote, None, "keler {n} quotes nothing it is not from");
+        }
+        let now = [
+            "Yanında başkaları bulunmayan",
+            "(ya'lnız) ► tek başına",
+            "(ya'lnız) Sadece",
+            "► yalnızca",
+            "“Ama, fakat” anlamlarında bir söz",
+            "Toplumsal ilişkilerden yoksun veya yoksun bırakılan kişi",
+        ];
+        let got = real(
+            "yalnız",
+            [
+                Some(&[
+                    "Yanında başkaları bulunmayan",
+                    "Yanında başkaları olmayarak",
+                    "Sadece, salt",
+                    "Ama, şu kadar ki, ancak, fakat",
+                    "Toplumsal ilişkilerden yoksun veya yoksun bırakılan kişi",
+                ]),
+                Some(&[
+                    "Yanında başkaları bulunmayan",
+                    "(ya'lnız) Yanında başkaları olmayarak",
+                    "(ya'lnız) Yalnızca",
+                    "Ama",
+                    "Toplumsal ilişkilerden yoksun veya yoksun bırakılan kişi",
+                ]),
+                Some(&now),
+            ],
+            &now,
+        );
+        assert_ne!(
+            of(&got, 3).map(|x| x.1),
+            Some(Some("(ya'lnız) Yanında başkaları olmayarak".to_string())),
+            "yalnız 3 is not that gloss reworded"
+        );
+    }
+
+    #[test]
+    fn a_gloss_word_for_word_in_an_older_copy_is_no_news() {
+        // 3. Çağatayca 1: the 2023 copy lacks the homograph, the 2024 one has it as in 2019.
+        let (a, b, c) = (
+            "Adını Cengiz“in ikinci oğlu Çağatay”dan alan, Doğu Türkçesinin XV. yüzyılda oluşan yazı dili",
+            "Bu Türkçeyle yazılmış olan",
+            "► Çağatay Türkçesi",
+        );
+        let h = db(
+            &[
+                ("Çağatayca", "2007", "2007", "copy 2007", &[a]),
+                (
+                    "Çağatayca",
+                    "2019-06-06",
+                    "2019-06-06",
+                    "copy 2019",
+                    &[a, b],
+                ),
+                ("Çağatayca", "2023-07-23", "2023-07-23", "copy 2023", &[c]),
+                (
+                    "Çağatayca",
+                    "2024-03-29",
+                    "2024-03-29",
+                    "copy 2024",
+                    &[a, b, c],
+                ),
+            ],
+            &[],
+        );
+        let got = notes(
+            Some(&h),
+            None,
+            "Çağatayca",
+            &[entry("Çağatayca", &[a, b, c])],
+            |_| false,
+        );
+        for n in [1, 2] {
+            assert_eq!(of(&got, n), None, "sense {n}");
+        }
+    }
+
+    #[test]
+    fn a_definition_changed_line_is_for_entries_with_one_gloss_today() {
+        // 4. uydurmacılık, peşkeş.
+        let now = [
+            "Uydurmacının işi",
+            "► palavracılık",
+            "Kural dışı kelime uydurma işi",
+        ];
+        let got = real(
+            "uydurmacılık",
+            [
+                Some(&["Uydurmacının işi"]),
+                Some(&["Palavracılık"]),
+                Some(&now),
+            ],
+            &now,
+        );
+        assert!(
+            got.iter()
+                .all(|n| n.old_rows().iter().all(|r| !r.contains("Uydurmacının işi")))
+        );
+        assert!(got.iter().all(|n| !matches!(
+            &n.0,
+            NoteKind::Meaning {
+                kind: Change::Redefined,
+                ..
+            }
+        )));
+        let now = ["Yaranmak amacıyla uygunsuz olarak verilen şey", "► armağan"];
+        let got = real(
+            "peşkeş",
+            [
+                Some(&["Armağan"]),
+                Some(&["Yaranmak amacıyla uygunsuz olarak verilen şey"]),
+                Some(&now),
+            ],
+            &now,
+        );
+        assert!(got.iter().all(|n| !matches!(
+            &n.0,
+            NoteKind::Meaning {
+                kind: Change::Redefined,
+                ..
+            }
+        )));
     }
 }

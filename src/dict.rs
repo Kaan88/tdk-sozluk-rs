@@ -775,18 +775,30 @@ impl Store {
     /// Date of the complete answer used for history notes: the one `lookup` shows, which is the
     /// crawl's when both databases have the word.
     pub fn observed_at(&self, word: &str) -> String {
-        let fetched = |db: &Connection| {
-            db.query_row(
-                "SELECT fetched FROM gts WHERE word = ?1 AND status = 'ok'",
-                [word],
-                |r| r.get::<_, String>(0),
-            )
-            .ok()
-        };
-        observed_date(
-            self.crawl.as_ref().and_then(fetched),
-            self.cache.as_ref().and_then(fetched),
-        )
+        // The sources in the order `lookup` reads them; the first that has entries is the answer.
+        let sources = [
+            (self.gtsy.as_ref(), "gtsy", "data"),
+            (self.crawl.as_ref(), "gts", "data"),
+            (self.cache.as_ref(), "gtsy", "json"),
+            (self.cache.as_ref(), "gts", "json"),
+        ];
+        for (db, table, column) in sources {
+            let row = Store::in_db(db, table, column, word);
+            if !matches!(read_row(row, word), Some(Got::Found(_))) {
+                continue;
+            }
+            // A file without a date leaves the note with no upper year, not a wrong one.
+            let fetched = db.and_then(|c| {
+                c.query_row(
+                    &format!("SELECT fetched FROM {table} WHERE word = ?1"),
+                    [word],
+                    |r| r.get::<_, String>(0),
+                )
+                .ok()
+            });
+            return observed_date(fetched, None);
+        }
+        String::new()
     }
 
     /// Keeps a live answer of `/gts-yeni` (`None`: TDK has nothing under the word).

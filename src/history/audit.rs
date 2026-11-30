@@ -74,10 +74,12 @@ fn dump_history() {
     let cache = Connection::open_in_memory().unwrap();
     cache
         .execute_batch(
-            "CREATE TABLE gts(word TEXT PRIMARY KEY, status TEXT, json TEXT, fetched TEXT)",
+            "CREATE TABLE gts(word TEXT PRIMARY KEY, status TEXT, json TEXT, fetched TEXT);
+             CREATE TABLE gtsy(word TEXT PRIMARY KEY, status TEXT, json TEXT, fetched TEXT)",
         )
         .unwrap();
     let store = Store::from_connections(
+        None,
         Some(
             Connection::open_with_flags(arg("SOZLUK_AUDIT_GTS"), OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .unwrap(),

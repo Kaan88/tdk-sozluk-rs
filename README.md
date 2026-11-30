@@ -372,7 +372,7 @@ sırayla `$SOZLUK_HISTORY`'de, veri klasöründe ve programın yanında aranır.
   bu yüzden tarama sürerken de okunabilir. Tarama birkaç makineye bölünebilir (`--shard i/n`);
   parçalar `--merge` ile birleşir.
 
-### Geçmiş arşivini çevrimdışı denetleme
+### Geçmiş arşivini çevrim dışı denetleme
 
 Dört kaynak kopyasını ayrı bir önbelleğe alın. Betik `--offline` ile hiçbir dosya indirmez ve
 önbellekteki kopyaların SHA-256 sağlamaları uyuşmazsa durur. Canlı sözlük dosyasıyla çalışırken

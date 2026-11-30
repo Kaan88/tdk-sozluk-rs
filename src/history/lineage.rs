@@ -19,6 +19,19 @@ fn terms(p: &str) -> Terms<'_> {
         .collect()
 }
 
+/// The headword's own stems say nothing about which sense a gloss is: “Öğretmenin görevi” and
+/// “Öğretmen olma durumu” share only the word being defined.
+fn own_term(t: &str, head: &[&str]) -> bool {
+    head.contains(&t)
+}
+
+fn senses_terms<'a>(p: &'a str, head: &[&str]) -> Terms<'a> {
+    terms(p)
+        .into_iter()
+        .filter(|t| !own_term(t, head))
+        .collect()
+}
+
 fn target(s: &str) -> Option<String> {
     let s = s.trim_start();
     let t = s
@@ -53,9 +66,17 @@ fn cross_ref(a: &Version, i: usize, b: &Version, j: usize) -> bool {
 
 // A pointer to one of the explicitly listed synonyms outranks a merely similar phrase.
 // For example taam's “Yemek, yiyecek” is the food sense, not the act “Yemek yeme”.
-fn synonym_ref(a: &Version, i: usize, b: &Version, j: usize) -> bool {
+fn synonym_ref(a: &Version, i: usize, b: &Version, j: usize, short_only: bool) -> bool {
     let points = |reference: &str, defined: &str| {
         target(reference).is_some_and(|t| {
+            // A long definition ending in a synonym is a definition first (“…söz; niçin”).
+            if short_only
+                && defined
+                    .split([',', ';'])
+                    .any(|part| part.split_whitespace().count() > 2)
+            {
+                return false;
+            }
             let mut parts = defined.split([',', ';']);
             let Some(first) = parts.next() else {
                 return false;
@@ -91,15 +112,23 @@ fn reviewed(a: &Version, i: usize, b: &Version, j: usize) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Match {
     Exact,
+    ShortSynonym,
     SynonymReference,
     Reference,
     Similar,
     Words,
+    /// Made of part of an older gloss that has other successors.
+    Split,
+    /// Made of part of an older gloss that is still there unchanged: nothing new.
+    Covered,
     Slot,
 }
 
 struct Step {
     from: Vec<Option<(usize, Match)>>,
+    /// New glosses with no successor that still share words with an old gloss taken by another:
+    /// which of the two is the newcomer cannot be told.
+    contested: Vec<bool>,
     lost: Vec<usize>,
     gained: bool,
 }
@@ -107,12 +136,15 @@ struct Step {
 fn align(a: &Version, b: &Version) -> Step {
     let mut from = vec![None; b.texts.len()];
     let mut used = vec![false; a.texts.len()];
-    let ta: Vec<_> = a.plain.iter().map(|p| terms(p)).collect();
-    let tb: Vec<_> = b.plain.iter().map(|p| terms(p)).collect();
+    let (head_a, head_b) = (plain(&a.word), plain(&b.word));
+    let head: Vec<&str> = terms(&head_a).into_iter().chain(terms(&head_b)).collect();
+    let ta: Vec<_> = a.plain.iter().map(|p| senses_terms(p, &head)).collect();
+    let tb: Vec<_> = b.plain.iter().map(|p| senses_terms(p, &head)).collect();
     for how in [
         Match::Exact,
-        Match::SynonymReference,
+        Match::ShortSynonym,
         Match::Similar,
+        Match::SynonymReference,
         Match::Reference,
         Match::Words,
     ] {
@@ -131,7 +163,8 @@ fn align(a: &Version, b: &Version) -> Step {
             {
                 let score = match how {
                     Match::Exact if p == q => 1.0,
-                    Match::SynonymReference if synonym_ref(a, i, b, j) => 1.0,
+                    Match::ShortSynonym if synonym_ref(a, i, b, j, true) => 1.0,
+                    Match::SynonymReference if synonym_ref(a, i, b, j, false) => 1.0,
                     Match::Similar if alike(p, q) => dice(p, q).max(0.01),
                     Match::Reference if cross_ref(a, i, b, j) || reviewed(a, i, b, j) => 1.0,
                     Match::Words => {
@@ -152,6 +185,32 @@ fn align(a: &Version, b: &Version) -> Step {
                 }
             }
         }
+        if how == Match::Words {
+            // Equally good pairs cannot be told apart by their place in the list.
+            let best = |key: fn(&(f32, usize, usize, usize)) -> usize| {
+                let mut best: HashMap<usize, (f32, usize)> = HashMap::new();
+                for c in &candidates {
+                    let e = best.entry(key(c)).or_insert((c.0, 0));
+                    if c.0 > e.0 {
+                        *e = (c.0, 0);
+                    }
+                    if c.0 == e.0 {
+                        e.1 += 1;
+                    }
+                }
+                best
+            };
+            let (by_new, by_old) = (best(|c| c.3), best(|c| c.2));
+            let tied = |c: &(f32, usize, usize, usize)| {
+                by_new[&c.3].1 > 1 && by_new[&c.3].0 == c.0 || by_old[&c.2].1 > 1 && by_old[&c.2].0 == c.0
+            };
+            let ambiguous: HashSet<_> = candidates
+                .iter()
+                .filter(|c| tied(c))
+                .flat_map(|c| [(true, c.3), (false, c.2)])
+                .collect();
+            candidates.retain(|c| !ambiguous.contains(&(true, c.3)) && !ambiguous.contains(&(false, c.2)));
+        }
         candidates.sort_unstable_by(|a, b| {
             b.0.total_cmp(&a.0)
                 .then(a.1.cmp(&b.1))
@@ -165,6 +224,58 @@ fn align(a: &Version, b: &Version) -> Step {
             }
         }
     }
+    // A gloss that holds most of another gloss's words and more is that gloss cut in two.
+    let open: Vec<_> = (0..from.len())
+        .filter(|&j| from[j].is_none() && !b.plain[j].is_empty())
+        .collect();
+    // For a split the whole of each gloss counts, the headword's own stem too; but the stem alone
+    // never makes one (“Öğretmen olma durumu” is not a part of “Öğretmenin görevi”).
+    let (fa, fb): (Vec<_>, Vec<_>) = (
+        a.plain.iter().map(|p| terms(p)).collect(),
+        b.plain.iter().map(|p| terms(p)).collect(),
+    );
+    for j in open {
+        let mut best = Vec::new();
+        if fb[j].len() >= 2 {
+            for i in (0..used.len()).filter(|&i| fa[i].len() >= fb[j].len()) {
+                let shared = fa[i].intersection(&fb[j]).count();
+                if shared * 5 >= fb[j].len() * 3 && ta[i].intersection(&tb[j]).next().is_some() {
+                    best.push((shared, i));
+                }
+            }
+        }
+        if best.is_empty() {
+            // Or its first clause is how a longer old gloss begins (“Kasap olma durumu; …”).
+            let first = plain(b.texts[j].split([',', ';']).next().unwrap_or_default());
+            if first.split(' ').count() >= 2 {
+                for i in 0..used.len() {
+                    if a.plain[i]
+                        .strip_prefix(&first)
+                        .is_some_and(|rest| rest.starts_with(' '))
+                    {
+                        best.push((1, i));
+                    }
+                }
+            }
+        }
+        best.sort_unstable_by(|x, y| y.cmp(x));
+        if let Some(&(top, i)) = best.first()
+            && best.get(1).is_none_or(|(next, _)| *next < top)
+        {
+            let kept = from.iter().any(|f| matches!(f, Some((k, Match::Exact)) if *k == i));
+            from[j] = Some((i, if kept { Match::Covered } else { Match::Split }));
+            used[i] = true;
+        }
+    }
+    let contested = (0..from.len())
+        .map(|j| {
+            from[j].is_none()
+                && ta.iter().any(|t| {
+                    let shared = t.intersection(&tb[j]).count();
+                    shared > 0 && shared * 2 >= t.len().min(tb[j].len())
+                })
+        })
+        .collect();
     let mut lost: Vec<_> = (0..used.len()).filter(|&i| !used[i]).collect();
     let gained: Vec<_> = (0..from.len()).filter(|&j| from[j].is_none()).collect();
     if let ([i], [j]) = (&lost[..], &gained[..])
@@ -173,10 +284,14 @@ fn align(a: &Version, b: &Version) -> Step {
         && !a.plain[*i].is_empty()
         && !b.plain[*j].is_empty()
     {
-        from[*j] = Some((*i, Match::Slot));
+        // The same place in the list, and some word of it kept: a light edit. Without that, only
+        // that nothing else is left to pair them with.
+        let kept = ta[*i].intersection(&tb[*j]).next().is_some();
+        from[*j] = Some((*i, if kept { Match::Words } else { Match::Slot }));
         lost.clear();
     }
     Step {
+        contested,
         lost,
         gained: gained.iter().any(|&j| from[j].is_none()),
         from,
@@ -236,6 +351,21 @@ fn matches(a: &Version, i: usize, b: &Version) -> bool {
         .any(|(j, q)| p == q || alike(p, q) || cross_ref(a, i, b, j))
 }
 
+/// Most of the words of `b`'s gloss `j` stand in one gloss of `v`, and not only the headword's own.
+fn within(b: &Version, j: usize, v: &Version) -> bool {
+    let head = plain(&b.word);
+    let head: Vec<&str> = terms(&head).into_iter().collect();
+    let new = terms(&b.plain[j]);
+    new.len() >= 2
+        && v.plain.iter().any(|p| {
+            let old = terms(p);
+            let shared: Vec<_> = old.intersection(&new).collect();
+            old.len() >= new.len()
+                && shared.len() * 5 >= new.len() * 3
+                && shared.iter().any(|t| !own_term(t, &head))
+        })
+}
+
 fn same_opening(p: &str, q: &str) -> bool {
     let mut p = p.split_whitespace();
     let mut q = q.split_whitespace();
@@ -285,6 +415,8 @@ pub(super) fn meaning_notes(
     // or how many fit in the box. Enclose the bounds of all its senses, rather than intersecting.
     type Groups = BTreeMap<(Change, usize, Bracket), (Bracket, Vec<SenseChange>)>;
     let mut groups = Groups::new();
+    // (step, current sense) of every sense with no ancestor to name: where the sense appeared.
+    let mut births = Vec::new();
     for (j0, &(entry, number, _)) in meta.iter().enumerate() {
         if now.plain[j0].is_empty() {
             continue;
@@ -301,6 +433,7 @@ pub(super) fn meaning_notes(
                 break;
             }
             match step.from[j] {
+                Some((_, Match::Covered)) => break,
                 Some((i, how)) => {
                     ancestors += 1;
                     if same_lead.as_ref().is_some_and(|lead| {
@@ -317,10 +450,14 @@ pub(super) fn meaning_notes(
                     if how != Match::Exact && change.is_none() {
                         // A bare slot match protects against false additions/removals. It cannot
                         // establish that the same sense was rewritten rather than replaced.
-                        let kind = if how == Match::Slot {
-                            Change::Undecided
-                        } else {
+                        let kind = if how != Match::Slot {
                             Change::Reworded
+                        } else if a.texts.len() == 1 && b.texts.len() == 1 {
+                            // The only gloss then and the only gloss now: whatever else it is, the
+                            // definition is no longer the one it was.
+                            Change::Redefined
+                        } else {
+                            Change::Undecided
                         };
                         change = Some((kind, k, Some(i), j));
                     }
@@ -345,10 +482,16 @@ pub(super) fn meaning_notes(
                         // Even if all old senses have an assigned successor, a second gloss
                         // resembling an older one may be a split or a returning sense.
                         let older_match = chain[..=k].iter().any(|v| {
-                            matches(b, j, v) || v.plain.iter().any(|p| same_opening(p, &b.plain[j]))
+                            matches(b, j, v)
+                                || v.plain.iter().any(|p| same_opening(p, &b.plain[j]))
+                                || within(b, j, v)
                         });
                         let one_then_and_now = a.texts.len() == 1 && now.texts.len() == 1;
-                        let kind = if step.lost.is_empty() && !older_match && !one_then_and_now {
+                        let kind = if step.lost.is_empty()
+                            && !step.contested[j]
+                            && !older_match
+                            && !one_then_and_now
+                        {
                             Change::Added
                         } else {
                             Change::Undecided
@@ -366,6 +509,9 @@ pub(super) fn meaning_notes(
         else {
             continue;
         };
+        if matches!(kind, Change::Added | Change::Undecided) {
+            births.push((k, j0));
+        }
         let (a, b) = (&chain[k], &chain[k + 1]);
         let narrowed = bounds(a, i, b, Some(j), pages);
         let baseline = Bracket {
@@ -382,8 +528,8 @@ pub(super) fn meaning_notes(
             dates.hi = narrowed.hi;
         }
         let old = i
-            .filter(|_| kind == Change::Reworded)
-            .map(|i| (year(&a.first), old_wording(&a.texts[i])));
+            .filter(|_| matches!(kind, Change::Reworded | Change::Redefined))
+            .map(|i| (year(&a.last), old_wording(&a.texts[i])));
         senses.push(SenseChange { entry, number, old });
     }
     let mut groups: Vec<_> = groups.into_iter().collect();
@@ -412,14 +558,8 @@ pub(super) fn meaning_notes(
     if !steps.iter().any(|s| !s.gained && !s.lost.is_empty()) {
         return out;
     }
-    // A generic action gloss can still cover an old, narrower sense. An unresolved pointer
-    // likewise cannot establish an absence. Err on the side of not reporting a removal.
-    if now.plain.iter().any(|p| {
-        [" işi", " olma durumu"].iter().any(|tail| {
-            p.split_once(tail)
-                .is_some_and(|(what, _)| what.split_whitespace().count() <= 2)
-        })
-    }) {
+    // A pointer alone says nothing of what the entry means: no sense can be called gone from it.
+    if now.texts.iter().all(|t| target(t).is_some()) {
         return out;
     }
     let mut redirected = Vec::new();
@@ -436,8 +576,14 @@ pub(super) fn meaning_notes(
         }
         redirected.extend(resolved);
     }
-    let current: Terms<'_> = now.plain.iter().flat_map(|p| terms(p)).collect();
-    let redirected: Terms<'_> = redirected.iter().flat_map(|p| terms(p)).collect();
+    let head_words = plain(&now.word);
+    let head: Vec<&str> = terms(&head_words).into_iter().collect();
+    let now_terms: Vec<_> = now.plain.iter().map(|p| senses_terms(p, &head)).collect();
+    let current: Terms<'_> = now_terms.iter().flatten().copied().collect();
+    let redirected: Terms<'_> = redirected
+        .iter()
+        .flat_map(|p| senses_terms(p, &head))
+        .collect();
     let mut told = HashSet::new();
     for (k, step) in steps
         .iter()
@@ -451,15 +597,22 @@ pub(super) fn meaning_notes(
         }
         for &i in &step.lost {
             let p = &a.plain[i];
-            let ts = terms(p);
+            let ts = senses_terms(p, &head);
+            let shares = |other: &Terms<'_>| ts.iter().any(|t| other.contains(t));
             if p.is_empty()
-                || ts.len() < 2
+                || ts.is_empty()
                 || target(&a.texts[i]).is_some()
                 || ["karşıtı", "eş anlamlısı"].contains(&p.as_str())
-                // Overlap below the proposed 60% threshold can still carry the entire sense:
-                // e.g. “Bir evin en geniş bölümü” vs. the modern guest room gloss under salon.
-                || ts.iter().any(|t| current.contains(t) || redirected.contains(t))
                 || a.texts[i].ends_with('…')
+                // Most of its words are still there.
+                || ts.iter().filter(|t| current.contains(*t)).count() * 5 >= ts.len() * 3
+                // What it said may live on in a pointer's target.
+                || shares(&redirected)
+                // A sense that appeared when or after it went may be its return.
+                || births.iter().any(|&(born, j0)| born >= k && shares(&now_terms[j0]))
+                // A current gloss that reads like it and shares a word with it can carry the whole
+                // sense: “Bir evin en geniş bölümü” vs. the guest room gloss under salon.
+                || now.plain.iter().zip(&now_terms).any(|(q, t)| shares(t) && dice(p, q) >= 0.3)
                 || chain[k + 1..]
                     .iter()
                     .chain(
@@ -474,7 +627,7 @@ pub(super) fn meaning_notes(
             }
             out.push(Note(NoteKind::Removed {
                 text: old_wording(&a.texts[i]),
-                edition: year(&a.first),
+                edition: year(&a.last),
                 dates: bounds(a, Some(i), b, None, pages),
             }));
         }

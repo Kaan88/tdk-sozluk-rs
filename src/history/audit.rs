@@ -5,7 +5,7 @@ use std::io::{BufWriter, Write};
 use serde_json::{Value, json};
 
 use super::*;
-use crate::dict::Index;
+use crate::dict::{Index, Store};
 use crate::lang::{self, Lang};
 
 fn note(n: &Note) -> Value {
@@ -24,7 +24,10 @@ fn note(n: &Note) -> Value {
             senses,
             dates,
         } => json!({
-            "kind": match kind { Change::Added => "added", Change::Undecided => "undecided", Change::Reworded => "reworded" },
+            "kind": match kind {
+                Change::Added => "added", Change::Undecided => "undecided",
+                Change::Redefined => "redefined", Change::Reworded => "reworded",
+            },
             "label": label, "lo": dates.lo, "hi": dates.hi,
             "senses": senses.iter().map(|s| json!({"entry": s.entry, "number": s.number, "old": s.old})).collect::<Vec<_>>(),
         }),
@@ -66,6 +69,19 @@ fn dump_history() {
     let h = History::open_path(&arg("SOZLUK_AUDIT_HISTORY")).expect("lineage archive");
     let c = Connection::open_with_flags(arg("SOZLUK_AUDIT_GTS"), OpenFlags::SQLITE_OPEN_READ_ONLY)
         .unwrap();
+    // The app's own date of the answer: both databases hold every word, the crawl's row is the
+    // one shown and dated, and a cache row with another date must not blank it.
+    let cache = Connection::open_in_memory().unwrap();
+    cache
+        .execute_batch("CREATE TABLE gts(word TEXT PRIMARY KEY, status TEXT, json TEXT, fetched TEXT)")
+        .unwrap();
+    let store = Store::from_connections(
+        Some(Connection::open_with_flags(arg("SOZLUK_AUDIT_GTS"), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()),
+        Some(cache),
+    );
+    // `replaced.sqlite` as the app has it, when its folder is given.
+    let replaced = std::env::var_os("SOZLUK_AUDIT_DATA")
+        .and_then(|d| Replaced::open(Some(Path::new(&d))));
     let mut out = BufWriter::new(std::fs::File::create(arg("SOZLUK_AUDIT_OUT")).unwrap());
     let ix = Index::load();
     let mut st = c
@@ -78,8 +94,10 @@ fn dump_history() {
         let mut es =
             parse(&inflate(&data).expect("current compressed JSON")).expect("current entry array");
         keep_asked(&mut es, &w);
+        store.remember(&w, inflate(&data).as_deref());
+        let observed = store.observed_at(&w);
         let current = Current {
-            fetched: &fetched,
+            fetched: &observed,
             is_headword: &|s| {
                 ix.contains_spelling(s) || read(&c, s).iter().any(|e| e.headword == s)
             },
@@ -92,7 +110,7 @@ fn dump_history() {
             },
             lookup: &|s| read(&c, s),
         };
-        let all = all_notes(Some(&h), None, &w, &es, &current);
+        let all = all_notes(Some(&h), replaced.as_ref(), &w, &es, &current);
         let mut visible = all.clone();
         fit_notes(&mut visible);
         let entries: Vec<_> = es
@@ -104,7 +122,8 @@ fn dump_history() {
                 ])
             })
             .collect();
-        let row = json!({"word": w, "fetched": fetched, "entries": entries,
+        store.remember(&w, None);
+        let row = json!({"word": w, "fetched": fetched, "observed": observed, "entries": entries,
             "notes": all.iter().map(note).collect::<Vec<_>>(),
             "visible": visible.iter().map(note).collect::<Vec<_>>(),
         });

@@ -286,6 +286,12 @@ fn id_text(v: &Value, k: &str) -> String {
     }
 }
 
+/// The date of the answer `Store::lookup` gives: the crawl's row when it has one, else the cache's.
+/// Empty when neither is dated, so a note names no upper year it cannot know.
+pub fn observed_date(crawl: Option<String>, cache: Option<String>) -> String {
+    crawl.or(cache).unwrap_or_default()
+}
+
 /// Keeps the entries spelled as `w` was asked, ignoring case (TDK's search ignores circumflexes, so
 /// `hala` brings `hâlâ` too), unless there are none.
 pub fn keep_asked(es: &mut Vec<Entry>, w: &str) {
@@ -663,6 +669,23 @@ impl Store {
         }
     }
 
+    /// A store over given connections, for the offline release gate and the tests.
+    #[cfg(test)]
+    pub(crate) fn from_connections(
+        gtsy: Option<Connection>,
+        crawl: Option<Connection>,
+        cache: Option<Connection>,
+    ) -> Store {
+        Store {
+            gtsy,
+            gtsy_path: None,
+            crawl,
+            crawl_path: None,
+            cache,
+            cache_path: None,
+        }
+    }
+
     /// A store with nothing open: what the app holds while it replaces a database, which
     /// Windows does not let it rename while a connection has it open.
     pub fn closed() -> Store {
@@ -749,8 +772,8 @@ impl Store {
         }
     }
 
-    /// Date of the complete answer used for history notes. Prefer no upper bound to a date from
-    /// a different source (e.g. a live answer with a stale or invalid crawl row).
+    /// Date of the complete answer used for history notes: the one `lookup` shows, which is the
+    /// crawl's when both databases have the word.
     pub fn observed_at(&self, word: &str) -> String {
         let fetched = |db: &Connection| {
             db.query_row(
@@ -760,14 +783,10 @@ impl Store {
             )
             .ok()
         };
-        match (
+        observed_date(
             self.crawl.as_ref().and_then(fetched),
             self.cache.as_ref().and_then(fetched),
-        ) {
-            (Some(_), Some(_)) => String::new(),
-            (Some(d), None) | (None, Some(d)) => d,
-            _ => String::new(),
-        }
+        )
     }
 
     /// Keeps a live answer of `/gts-yeni` (`None`: TDK has nothing under the word).

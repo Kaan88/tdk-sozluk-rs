@@ -603,7 +603,6 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
         3.5,
         if dot { c.success } else { c.tag },
     );
-    p.text(Face::Ui, 12.0, 26.0, st.cy(), &text, pal.muted, ww * 0.6);
     let hint = match s.tab {
         Tab::Lookup if s.prefs.ozel => tl("Alt+↓ kapsam", "Alt+↓ scope").into(),
         Tab::Lookup => tf!(
@@ -626,8 +625,15 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
         ),
         Tab::Database => tf!("{} tema", "{} theme", label("Ctrl+T")),
     };
+    // The status text has the strip to itself unless the key hint fits beside the whole of it,
+    // or beside half the strip: the two never run into each other, and the status comes first.
     let hw = p.measure(Face::Ui, 12.0, &hint);
-    if hw < ww * 0.45 {
+    let tw = p.measure(Face::Ui, 12.0, &text);
+    let room = ww - 26.0 - 12.0;
+    let show_hint = hw < ww * 0.45 && room - hw - 16.0 >= tw.min(ww * 0.5);
+    let text_w = if show_hint { room - hw - 16.0 } else { room };
+    p.text(Face::Ui, 12.0, 26.0, st.cy(), &text, pal.muted, text_w);
+    if show_hint {
         p.text(
             Face::Ui,
             12.0,

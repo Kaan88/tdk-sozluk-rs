@@ -8,12 +8,6 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
   28 pt title bar, about 6 pt above the middle of the 40 px row. The toolkit's host leaves them
   there; moving them takes native calls, which belong in the toolkit.
 
-## Alt şerit / Status strip
-
-- At the narrowest width (380 px) the status text and the key hint can run into each other (seen
-  on the Ara tab in the macOS runner's picture; the widths allowed for the two add up to more
-  than the strip on every system).
-
 ## Linux
 
 - Single instance: the hand-over's transport is tested on CI, but a second launch has never been

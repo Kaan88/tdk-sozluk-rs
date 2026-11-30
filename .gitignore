@@ -4,3 +4,5 @@
 /data/*.sqlite-journal
 # tools/build-history.py: its downloads and Wayback cache.
 /data/history-src/
+__pycache__/
+*.pyc

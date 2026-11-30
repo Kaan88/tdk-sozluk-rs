@@ -382,7 +382,7 @@ uygulamanın veri klasöründeki dosyayı değiştirmeyin; aşağıdaki örnek a
 python -I -X utf8 tools/build-history.py --no-wayback --offline --cache KOPYALAR --out history.sqlite
 python -X utf8 -m unittest discover -s tests
 python -X utf8 tools/history-gate.py --gts gts-kopya.sqlite --history history.sqlite \
-  --published eski-yayin.sqlite --quick eski-yayinin-kopya-yapimi.sqlite --cache KOPYALAR --out denetim \r
+  --published eski-yayin.sqlite --quick eski-yayinin-kopya-yapimi.sqlite --cache KOPYALAR --out denetim \
   --replaced replaced-kopya.sqlite
 ```
 

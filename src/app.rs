@@ -14,8 +14,10 @@ use mdshared_ui::host::{App, Button, Cx, Event, KeyPress};
 use mdshared_ui::keys::KeyName;
 use mdshared_ui::menu::Item;
 use mdshared_ui::platform;
-use mdshared_ui::submenu::{Cascade, Outcome};
-use mdshared_ui::textfield::{ContextAction, FieldHit, Pointer, TextField};
+use mdshared_ui::submenu::Outcome;
+use mdshared_ui::textfield::{
+    EditLabels, FieldArea, FieldHit, FieldInput, FieldOutcome, TextField,
+};
 use mdshared_ui::tray::{self, Tray};
 use winit::dpi::LogicalSize;
 use winit::window::WindowLevel;
@@ -239,12 +241,16 @@ pub struct Sozluk {
     pub search_area: Rect,
     pub check_area: Rect,
     pub name_area: Rect,
+    /// The boxes the fields are drawn in (screen px): a press anywhere in one is the field's.
+    pub search_frame: Rect,
+    pub check_frame: Rect,
+    pub name_frame: Rect,
     /// Mouse selection (drag, double and triple click, edge scroll) for each field.
-    field_pointers: [Pointer; Field::ALL.len()],
+    /// Each field's mouse, edit menu and edge scroll ([`FieldInput`]), by [`Field`].
+    pub field_inputs: [FieldInput; Field::ALL.len()],
     /// Measures text for the pointers.
     pub gfx: Gfx,
     /// A field's right-click menu, and which field it is for.
-    pub popup: Option<(Cascade<ContextAction>, Field)>,
     /// Findings the user chose to keep as they are, this session.
     pub kept: HashSet<String>,
     /// `--demo-switch`: flip the theme once, 1.5 s after start (to watch the transition).
@@ -329,6 +335,16 @@ const TRAY_QUIT: u32 = 2;
 /// later, when a window shown again is on screen (a hidden one cannot be focused).
 const RAISE: &str = "raise";
 
+/// The fields' edit menu, in the interface's language.
+fn edit_labels() -> EditLabels {
+    EditLabels::new(
+        tl("Kes", "Cut"),
+        tl("Kopyala", "Copy"),
+        tl("Yapıştır", "Paste"),
+        tl("Tümünü seç", "Select all"),
+    )
+}
+
 /// Whether a window left open looks for a newer Sözlük now: the launch's rule holds (the switch
 /// is on and there is a settings file) and a day has passed since the last look.
 fn update_due(enabled: bool, remembers: bool, looked: u64, now: u64) -> bool {
@@ -358,20 +374,6 @@ fn dict_due(
 /// The largest file a drop is checked from: a film's subtitles are about 100 KB (twice that in
 /// UTF-16); a film, or a text so long the check page would crawl, is not read.
 const MAX_DROPPED: u64 = 1 << 20;
-
-/// A press in a field's box but outside its text (the magnifier, the padding) moved to the
-/// nearest end of the text, so it still places the caret there.
-fn nearest_in(text: Rect, (x, y): (f32, f32)) -> (f32, f32) {
-    let ok = [text.x, text.y, text.w, text.h]
-        .iter()
-        .all(|v| v.is_finite())
-        && text.w > 0.0;
-    if !ok || text.contains(x, y) {
-        return (x, y);
-    }
-    let right = (text.right() - 0.5).max(text.x);
-    (x.clamp(text.x, right), text.cy())
-}
 
 impl Sozluk {
     pub fn new() -> Sozluk {
@@ -444,9 +446,11 @@ impl Sozluk {
             search_area: Rect::new(0.0, 0.0, 0.0, 0.0),
             check_area: Rect::new(0.0, 0.0, 0.0, 0.0),
             name_area: Rect::new(0.0, 0.0, 0.0, 0.0),
-            field_pointers: std::array::from_fn(|_| Pointer::system(1.0)),
+            search_frame: Rect::new(0.0, 0.0, 0.0, 0.0),
+            check_frame: Rect::new(0.0, 0.0, 0.0, 0.0),
+            name_frame: Rect::new(0.0, 0.0, 0.0, 0.0),
+            field_inputs: std::array::from_fn(|_| FieldInput::new()),
             gfx: Gfx::new(),
-            popup: None,
             kept: HashSet::new(),
             demo_switch: false,
             demo_shot: None,
@@ -1096,7 +1100,7 @@ impl Sozluk {
             return;
         }
         self.cancel_pointers(cx);
-        self.popup = None;
+        self.close_field_menus();
         self.pressed = None;
         let full = self.prefs.full;
         self.apply_launch(&l);
@@ -1297,17 +1301,19 @@ impl Sozluk {
             .map(|(_, h)| h.clone())
     }
 
-    fn field_hit(&self, f: Field, scale: f32) -> FieldHit {
-        FieldHit {
-            area: match f {
-                Field::Search => self.search_area,
-                Field::Check => self.check_area,
-                Field::Name => self.name_area,
-            },
+    fn field_area(&self, f: Field, scale: f32) -> FieldArea {
+        let (text, frame) = match f {
+            Field::Search => (self.search_area, self.search_frame),
+            Field::Check => (self.check_area, self.check_frame),
+            Field::Name => (self.name_area, self.name_frame),
+        };
+        let hit = FieldHit {
+            area: text,
             face: Face::Ui,
             size: 14.0,
             scale,
-        }
+        };
+        FieldArea::new(frame, hit)
     }
 
     fn field_mut(&mut self, f: Field) -> &mut TextField {
@@ -1318,32 +1324,56 @@ impl Sozluk {
         }
     }
 
-    fn field_io(&mut self, f: Field) -> (&mut TextField, &mut Pointer, &mut Gfx) {
+    fn field_io(&mut self, f: Field) -> (&mut TextField, &mut FieldInput, &mut Gfx) {
         let field = match f {
             Field::Search => &mut self.search,
             Field::Check => &mut self.check_field,
             Field::Name => &mut self.name_field,
         };
-        (field, &mut self.field_pointers[f as usize], &mut self.gfx)
+        (field, &mut self.field_inputs[f as usize], &mut self.gfx)
+    }
+
+    /// The field whose edit menu is open, if one is.
+    pub fn menu_field(&self) -> Option<Field> {
+        Field::ALL
+            .into_iter()
+            .find(|f| self.field_inputs[*f as usize].menu_open())
+    }
+
+    /// Closes any field's edit menu.
+    pub fn close_field_menus(&mut self) {
+        for input in &mut self.field_inputs {
+            input.close_menu();
+        }
+    }
+
+    /// What a field's input did: draw again, and act on new text as after typing.
+    fn field_outcome(&mut self, cx: &mut Cx<'_, Msg>, f: Field, outcome: FieldOutcome) {
+        if outcome == FieldOutcome::Edited {
+            self.field_changed(f);
+        }
+        if outcome.redraw() {
+            cx.request_redraw_all();
+        }
     }
 
     fn move_field_pointers(&mut self, cx: &mut Cx<'_, Msg>, x: f32, y: f32) {
         let (now, scale) = (cx.now(), cx.scale());
         for f in Field::ALL {
-            let hit = self.field_hit(f, scale);
-            let (field, ptr, gfx) = self.field_io(f);
-            if ptr.pointer_move(field, gfx, hit, (x, y), now) {
+            let area = self.field_area(f, scale);
+            let (field, input, gfx) = self.field_io(f);
+            if input.pointer_move(field, gfx, area, (x, y), now).redraw() {
                 cx.request_redraw_all();
             }
         }
     }
 
-    /// Keeps the drag's edge scroll going while the pointer rests past a field's end.
+    /// Keeps a drag's edge scroll going while the pointer rests past a field's end.
     fn arm_field_scroll(&self, cx: &mut Cx<'_, Msg>) {
         match self
-            .field_pointers
+            .field_inputs
             .iter()
-            .filter_map(Pointer::deadline)
+            .filter_map(FieldInput::deadline)
             .min()
         {
             Some(at) => cx.timer_at(FIELD_SCROLL, at),
@@ -1353,9 +1383,10 @@ impl Sozluk {
         }
     }
 
+    /// Ends every field's drag and closes its edit menu.
     fn cancel_pointers(&mut self, cx: &mut Cx<'_, Msg>) {
-        for ptr in &mut self.field_pointers {
-            ptr.cancel();
+        for input in &mut self.field_inputs {
+            input.cancel();
         }
         self.arm_field_scroll(cx);
     }
@@ -1369,42 +1400,6 @@ impl Sozluk {
                 self.set_check_text(&t);
             }
             Field::Name => {}
-        }
-    }
-
-    fn open_field_menu(&mut self, f: Field, x: f32, y: f32) {
-        let nodes = self
-            .field_mut(f)
-            .context_menu()
-            .into_iter()
-            .map(|mut it: Item<ContextAction>| {
-                it.label = match it.id {
-                    ContextAction::Cut => tl("Kes", "Cut"),
-                    ContextAction::Copy => tl("Kopyala", "Copy"),
-                    ContextAction::Paste => tl("Yapıştır", "Paste"),
-                    ContextAction::SelectAll => tl("Tümünü seç", "Select all"),
-                }
-                .to_string();
-                it.into()
-            })
-            .collect();
-        self.popup = Some((Cascade::at(nodes, x, y), f));
-    }
-
-    fn popup_result(&mut self, outcome: Outcome<ContextAction>) {
-        match outcome {
-            Outcome::Chosen(action) => {
-                if let Some((_, f)) = self.popup.take() {
-                    let field = self.field_mut(f);
-                    let before = field.text().to_string();
-                    field.apply_context_action(action);
-                    if field.text() != before {
-                        self.field_changed(f);
-                    }
-                }
-            }
-            Outcome::Close | Outcome::Outside => self.popup = None,
-            _ => {}
         }
     }
 
@@ -2123,7 +2118,6 @@ impl App for Sozluk {
         });
         self.blink = platform::caret_blink_time();
         // The double-click distance is in device px: made for the window's real scale.
-        self.field_pointers = std::array::from_fn(|_| Pointer::system(cx.scale()));
         cx.set_dark(self.dark());
         cx.set_backdrop(self.prefs.backdrop, &Colors::of(self.dark()).pal);
         set_icons(cx);
@@ -2156,9 +2150,9 @@ impl App for Sozluk {
         if name == FIELD_SCROLL {
             let (now, scale) = (cx.now(), cx.scale());
             for f in Field::ALL {
-                let hit = self.field_hit(f, scale);
-                let (field, ptr, gfx) = self.field_io(f);
-                if ptr.tick(field, gfx, hit, now) {
+                let area = self.field_area(f, scale);
+                let (field, input, gfx) = self.field_io(f);
+                if input.tick(field, gfx, area, now).redraw() {
                     cx.request_redraw_all();
                 }
             }
@@ -2354,8 +2348,10 @@ impl App for Sozluk {
                     cx.set_cursor(mdshared_ui::cursor::Cursor::Default);
                     return;
                 }
-                if let Some((menu, _)) = &mut self.popup {
-                    if menu.pointer(x, y, cx.now()) {
+                if let Some(f) = self.menu_field() {
+                    let (now, area) = (cx.now(), self.field_area(f, cx.scale()));
+                    let (field, input, gfx) = self.field_io(f);
+                    if input.pointer_move(field, gfx, area, (x, y), now).redraw() {
                         cx.request_redraw_all();
                     }
                     cx.set_cursor(mdshared_ui::cursor::Cursor::Default);
@@ -2412,10 +2408,12 @@ impl App for Sozluk {
                 y,
                 button: Button::Left,
                 ..
-            } if self.popup.is_some() => {
-                if let Some((menu, _)) = &mut self.popup {
-                    let outcome = menu.click(x, y);
-                    self.popup_result(outcome);
+            } if self.menu_field().is_some() => {
+                if let Some(f) = self.menu_field() {
+                    let (mods, now, area) = (cx.mods(), cx.now(), self.field_area(f, cx.scale()));
+                    let (field, input, gfx) = self.field_io(f);
+                    let outcome = input.press(field, gfx, area, (x, y), mods, now);
+                    self.field_outcome(cx, f, outcome);
                 }
                 cx.request_redraw_all();
             }
@@ -2425,20 +2423,15 @@ impl App for Sozluk {
                 button: Button::Right,
                 ..
             } => {
-                self.popup = None;
                 self.pressed = None;
                 self.cancel_pointers(cx);
                 if let Some(f) = self.hit_at(x, y).as_ref().and_then(Field::from_hit) {
                     self.set_focus(Some(f));
-                    let hit = self.field_hit(f, cx.scale());
-                    let now = cx.now();
-                    let (text, ptr, gfx) = self.field_io(f);
-                    if !text.has_selection() {
-                        let at = nearest_in(hit.area, (x, y));
-                        ptr.press(text, gfx, hit, at, Default::default(), now);
-                        ptr.cancel();
-                    }
-                    self.open_field_menu(f, x, y);
+                    let (now, area) = (cx.now(), self.field_area(f, cx.scale()));
+                    let (field, input, gfx) = self.field_io(f);
+                    input.set_labels(edit_labels());
+                    let _ = input.secondary_press(field, gfx, area, (x, y), now);
+                    self.hover = None;
                 }
                 cx.set_cursor(mdshared_ui::cursor::Cursor::Default);
                 cx.request_redraw_all();
@@ -2454,15 +2447,14 @@ impl App for Sozluk {
                 // Only the pressed field keeps its run of clicks, for double and triple click.
                 for f in Field::ALL {
                     if Some(f) != field {
-                        self.field_pointers[f as usize].cancel();
+                        let _ = self.field_inputs[f as usize].other_press((x, y));
                     }
                 }
                 if let Some(f) = field {
                     self.set_focus(Some(f));
-                    let hit = self.field_hit(f, cx.scale());
-                    let (mods, now) = (cx.mods(), cx.now());
-                    let (text, ptr, gfx) = self.field_io(f);
-                    ptr.press(text, gfx, hit, nearest_in(hit.area, (x, y)), mods, now);
+                    let (mods, now, area) = (cx.mods(), cx.now(), self.field_area(f, cx.scale()));
+                    let (text, input, gfx) = self.field_io(f);
+                    let _ = input.press(text, gfx, area, (x, y), mods, now);
                 } else {
                     match h {
                         Some(Hit::Title) => {
@@ -2500,9 +2492,13 @@ impl App for Sozluk {
                 button: Button::Left,
             } => {
                 // A release where no move came still selects up to it.
-                self.move_field_pointers(cx, x, y);
-                for ptr in &mut self.field_pointers {
-                    ptr.release();
+                let (now, scale) = (cx.now(), cx.scale());
+                for f in Field::ALL {
+                    let area = self.field_area(f, scale);
+                    let (field, input, gfx) = self.field_io(f);
+                    if input.release(field, gfx, area, (x, y), now).redraw() {
+                        cx.request_redraw_all();
+                    }
                 }
                 self.arm_field_scroll(cx);
                 if let Some(p) = self.pressed.take() {
@@ -2536,9 +2532,9 @@ impl App for Sozluk {
                     cx.request_redraw_all();
                     return;
                 }
-                if let Some((menu, _)) = &mut self.popup {
-                    let (x, y) = self.pointer;
-                    if menu.wheel(x, y, -dy) {
+                if let Some(f) = self.menu_field() {
+                    let at = self.pointer;
+                    if self.field_inputs[f as usize].wheel(at, -dy).redraw() {
                         cx.request_redraw_all();
                     }
                     return;
@@ -2562,11 +2558,18 @@ impl App for Sozluk {
                     cx.request_redraw_all();
                     return;
                 }
-                if let Some((menu, _)) = &mut self.popup {
+                let shift_f10 =
+                    k.name == Some(KeyName::F(10)) && k.mods.shift && !k.mods.ctrl && !k.mods.alt;
+                let menu_keys = self.menu_field().or(self.focus.filter(|_| shift_f10));
+                if let Some(f) = menu_keys {
                     if let Some(name) = &k.name {
-                        let outcome = menu.key(name);
-                        self.popup_result(outcome);
+                        let area = self.field_area(f, cx.scale());
+                        let (field, input, gfx) = self.field_io(f);
+                        input.set_labels(edit_labels());
+                        let outcome = input.key(field, gfx, area, name, k.mods, None);
+                        self.field_outcome(cx, f, outcome);
                     }
+                    self.hover = None;
                     cx.request_redraw_all();
                     return;
                 }
@@ -2576,6 +2579,7 @@ impl App for Sozluk {
             }
             Event::Text(t) => {
                 if self.other.menu.is_none()
+                    && self.menu_field().is_none()
                     && let Some(f) = self.focus
                     && self.field_mut(f).insert(&t)
                 {
@@ -2608,7 +2612,6 @@ impl App for Sozluk {
                     cx.window().request_user_attention(None);
                 }
                 self.cancel_pointers(cx);
-                self.popup = None;
                 self.other.menu = None;
                 // A button held when the window lost the mouse does not act on a later release.
                 self.pressed = None;
@@ -2625,9 +2628,9 @@ impl App for Sozluk {
                 self.cancel_pointers(cx);
                 self.pressed = None;
             }
-            Event::Scale(scale) => {
-                self.field_pointers = std::array::from_fn(|_| Pointer::system(scale));
-                self.arm_field_scroll(cx);
+            Event::Scale(_) => {
+                // Each input makes its pointer again for the new scale; a drag ends here.
+                self.cancel_pointers(cx);
                 cx.request_redraw_all();
             }
             Event::Resize { .. } => cx.request_redraw_all(),
@@ -2735,17 +2738,6 @@ mod tests {
     }
 
     #[test]
-    fn a_press_beside_the_text_goes_to_its_nearest_end() {
-        let text = Rect::new(100.0, 10.0, 200.0, 20.0);
-        // Over the magnifier, left of the text: its start, on the text's middle line.
-        assert_eq!(nearest_in(text, (80.0, 5.0)), (100.0, 20.0));
-        // Right of the text: just inside its end.
-        assert_eq!(nearest_in(text, (320.0, 25.0)), (299.5, 20.0));
-        // Inside: unchanged.
-        assert_eq!(nearest_in(text, (150.0, 15.0)), (150.0, 15.0));
-    }
-
-    #[test]
     fn the_dictionary_is_checked_once_a_day() {
         let day = 86_400;
         let now = 10 * day;
@@ -2804,14 +2796,6 @@ mod tests {
         assert!(!dict_due(now, now - 3600, 0, true, false, true, true));
         assert!(!dict_due(now, now - 3600, 0, true, true, false, true));
         assert!(!dict_due(now, now - 3600, 0, false, false, false, true));
-    }
-
-    #[test]
-    fn a_text_rectangle_not_drawn_yet_leaves_the_press_alone() {
-        let none = Rect::new(0.0, 0.0, 0.0, 0.0);
-        assert_eq!(nearest_in(none, (5.0, 6.0)), (5.0, 6.0));
-        let nan = Rect::new(f32::NAN, 0.0, 10.0, 10.0);
-        assert_eq!(nearest_in(nan, (5.0, 6.0)), (5.0, 6.0));
     }
 
     #[test]

@@ -476,10 +476,9 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
         &tf!("TDK'de ara  ({})", "Search TDK  ({})", label("Ctrl+K")),
         search_focus,
     );
-    g.hit(
-        Rect::new(field.x, field.y, field.w - 32.0 - scope_w, field.h),
-        Hit::Search,
-    );
+    let frame = Rect::new(field.x, field.y, field.w - 32.0 - scope_w, field.h);
+    s.search_frame = g.screen_rect(frame);
+    g.hit(frame, Hit::Search);
     if !s.search.is_empty() {
         let x = Rect::new(field.right() - 32.0 - scope_w, field.y + 3.0, 28.0, 28.0);
         g.icon_btn(p, x, glyph::CLOSE, Hit::ClearSearch, false);
@@ -666,8 +665,8 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
         other::suggestions(s, &mut g, p, field);
     }
     // ---- a field's right-click menu, over everything ----
-    if let Some((menu, _)) = &mut s.popup {
-        menu.draw_in(p, &pal, win);
+    for input in &mut s.field_inputs {
+        input.draw_menu(p, &pal, win);
     }
     s.hits = g.hits;
     cx.set_maximize_button((full && !chrome::NATIVE_FRAME).then_some(max));
@@ -1987,10 +1986,9 @@ fn draw_check(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) -> f3
         ),
         check_focus,
     );
-    g.hit(
-        Rect::new(field.x, field.y, field.w - 30.0, field.h),
-        Hit::CheckField,
-    );
+    let frame = Rect::new(field.x, field.y, field.w - 30.0, field.h);
+    s.check_frame = g.screen_rect(frame);
+    g.hit(frame, Hit::CheckField);
     if !s.check_text.is_empty() {
         g.icon_btn(
             p,
@@ -3164,7 +3162,8 @@ fn draw_saved_names(
     let editing = s.name_editing.as_deref();
     let name_focus = focused && s.focus == Some(Field::Name);
     if editing.is_none() {
-        s.name_area = draw_name_editor(&mut s.name_field, s.blink, g, p, add, false, name_focus);
+        (s.name_area, s.name_frame) =
+            draw_name_editor(&mut s.name_field, s.blink, g, p, add, false, name_focus);
     }
     if s.prefs.ignore.is_empty() {
         p.text(
@@ -3180,7 +3179,8 @@ fn draw_saved_names(
     for (i, name) in s.prefs.ignore.iter().enumerate() {
         let row = Rect::new(x, y + 90.0 + 38.0 * i as f32, width, 32.0);
         if Some(name.as_str()) == editing {
-            s.name_area = draw_name_editor(&mut s.name_field, s.blink, g, p, row, true, name_focus);
+            (s.name_area, s.name_frame) =
+                draw_name_editor(&mut s.name_field, s.blink, g, p, row, true, name_focus);
             continue;
         }
         let delete = tl("Sil", "Delete");
@@ -3204,7 +3204,7 @@ fn draw_name_editor(
     row: Rect,
     editing: bool,
     focused: bool,
-) -> Rect {
+) -> (Rect, Rect) {
     let pal = g.c.pal;
     let mut right = row.right();
     if editing {
@@ -3260,7 +3260,7 @@ fn draw_name_editor(
         focused,
     );
     g.hit(outer, Hit::NameField);
-    g.screen_rect(inner)
+    (g.screen_rect(inner), g.screen_rect(outer))
 }
 
 /// The note beside a spelling fix, in the interface language.

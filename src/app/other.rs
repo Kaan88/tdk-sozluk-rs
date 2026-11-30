@@ -509,7 +509,7 @@ impl Sozluk {
         if !self.prefs.ozel {
             return;
         }
-        self.popup = None;
+        self.close_field_menus();
         self.hover = None;
         let selected = self.scope();
         let items = [

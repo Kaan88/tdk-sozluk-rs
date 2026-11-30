@@ -836,7 +836,7 @@ pub(super) fn settings(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, mut card: Re
     } else {
         &[]
     };
-    let seed_space = if seeds.is_empty() { 0.0 } else { 21.0 };
+    let seed_space = 21.0 * seeds.len() as f32;
     let status_space = seed_space
         + if failed
             || on
@@ -849,7 +849,7 @@ pub(super) fn settings(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, mut card: Re
         } else {
             0.0
         };
-    let mut y_chip = card.y + 174.0 + status_space;
+    let mut y_chip = card.y + 146.0 + status_space;
     let mut chips = Vec::new();
     for d in Dict::ALL {
         let label = d.setting();
@@ -871,7 +871,7 @@ pub(super) fn settings(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, mut card: Re
         p.paragraph_height(Face::Ui, 12.0, width, foot) + 12.0
     };
     card.h = y_chip + 76.0 + foot_h - card.y;
-    p.frame(card, 8.0, pal.popup, pal.line);
+    w::card(p, &g.c, card);
     p.text(
         Face::Semibold,
         14.0,
@@ -881,25 +881,12 @@ pub(super) fn settings(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, mut card: Re
         pal.text,
         width,
     );
-    let toggle = Rect::new(card.right() - 52.0, card.y + 36.0, 38.0, 20.0);
-    w::toggle(p, g.anim, &g.c, toggle, on, "ozel");
-    p.text(
-        Face::Ui,
-        13.5,
-        x,
-        toggle.cy(),
-        tl(
-            "İndir ve maddelerin altında göster",
-            "Download and show below entries",
-        ),
-        pal.text,
-        width - 50.0,
-    );
-    g.hit(Rect::new(x, card.y + 33.0, width, 26.0), Hit::OzelToggle);
+    // Its switch is in the Arama group of the switches card above.
 
-    let data_y = card.y + 86.0;
+    let data_y = card.y + 58.0;
     let line = |p: &mut Painter, y: f32, label: &str, value: &str| {
         let ink = if on { pal.text } else { pal.faint };
+        let label_w = width - p.measure(Face::Ui, 12.5, value).min(width * 0.63) - 16.0;
         p.text(
             Face::Ui,
             12.5,
@@ -907,12 +894,12 @@ pub(super) fn settings(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, mut card: Re
             y,
             label,
             if on { pal.muted } else { pal.faint },
-            width * 0.41,
+            label_w,
         );
         let capped = p.elide(Face::Ui, 12.5, value, width * 0.63);
         p.text_right(Face::Ui, 12.5, x + width, y, &capped, ink);
     };
-    let bar = Rect::new(x, card.y + 65.0, width, 4.0);
+    let bar = Rect::new(x, card.y + 37.0, width, 4.0);
     let mb = |n: u64| crate::lang::decimal(n as f64 / 1_048_576.0, 1);
     if on {
         let status = match &s.other.update {
@@ -977,23 +964,18 @@ pub(super) fn settings(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, mut card: Re
                 counts
             }
         });
-        if !seeds.is_empty() {
-            let ready = seeds
-                .iter()
-                .map(|(d, n)| {
-                    format!(
-                        "{} {}",
-                        if *d == Dict::Ads {
-                            d.name()
-                        } else {
-                            d.setting()
-                        },
-                        fmt_n(*n)
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(" · ");
-            line(p, data_y, tl("Hazır", "Ready"), &ready);
+        for (k, (d, n)) in seeds.iter().enumerate() {
+            let name = if *d == Dict::Ads {
+                d.name()
+            } else {
+                d.setting()
+            };
+            line(
+                p,
+                data_y + 21.0 * k as f32,
+                &tf!("Hazır: {}", "Ready: {}", name),
+                &fmt_n(*n),
+            );
         }
         let data_y = data_y + seed_space;
         line(
@@ -1064,7 +1046,7 @@ pub(super) fn settings(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, mut card: Re
         Face::Ui,
         12.5,
         x,
-        card.y + 162.0 + status_space,
+        card.y + 134.0 + status_space,
         tl("Gösterilecek sözlükler", "Dictionaries to show"),
         if on { pal.muted } else { pal.faint },
         width,
@@ -1105,28 +1087,14 @@ pub(super) fn settings(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, mut card: Re
             g.hit(r, h);
         }
     }
-    let mut bx = x;
-    for (label, hit, enabled) in [
-        (
-            tl("Şimdi denetle", "Check now"),
-            Hit::OzelCheck,
-            on && s.other.can_check(),
-        ),
-        (
-            tl("Dosyayı sil", "Delete file"),
-            Hit::OzelDelete,
-            s.other.can_delete(),
-        ),
-    ] {
-        let bw = w::text_button_w(p, label);
-        let r = Rect::new(bx, y_chip + 36.0, bw, 26.0);
-        if enabled {
-            g.btn(p, r, label, hit, false);
-        } else {
-            p.frame(r, 5.0, pal.field, pal.line);
-            p.text_center(Face::Ui, 13.0, r, label, pal.faint);
-        }
-        bx += bw + 8.0;
+    let label = tl("Dosyayı sil", "Delete file");
+    let bw = w::text_button_w(p, label);
+    let r = Rect::new(x, y_chip + 36.0, bw, 26.0);
+    if s.other.can_delete() {
+        g.btn(p, r, label, Hit::OzelDelete, false);
+    } else {
+        p.frame(r, 5.0, pal.field, pal.line);
+        p.text_center(Face::Ui, 13.0, r, label, pal.faint);
     }
     if !on {
         p.paragraph(Face::Ui, 12.0, x, y_chip + 70.0, width, foot, pal.muted);

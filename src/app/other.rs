@@ -675,7 +675,6 @@ impl Sozluk {
                 }
                 self.prefs.save();
             }
-            Hit::OzelCheck => self.start_ozel_check(cx),
             Hit::OzelDelete if self.other.can_delete() => {
                 self.other.request_delete();
                 if !self.finish_ozel_delete() && self.showing_results() {

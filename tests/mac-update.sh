@@ -267,8 +267,10 @@ for w in list where (w[kCGWindowOwnerPID as String] as? Int32) == pid && (w[kCGW
 # the flag that lets the window read the manifest from the variable; empty, it is not given.
 trial=--update-manifest-env
 open_settings() {
+    # 330 px brings the switches card's Güncellemeler group (the app update's state, its switch and
+    # buttons) to the top of the page on macOS, which has no backdrop row.
     # shellcheck disable=SC2086
-    SOZLUK_UPDATE_MANIFEST="$base/$1" "$exe" $trial --tab settings --scroll 380 > "$out/$2.log" 2>&1 &
+    SOZLUK_UPDATE_MANIFEST="$base/$1" "$exe" $trial --tab settings --scroll 330 > "$out/$2.log" 2>&1 &
     running=$!
     sleep 8
     kill -0 "$running" 2>/dev/null || { cat "$out/$2.log"; fail "$2: the window did not stay up"; }

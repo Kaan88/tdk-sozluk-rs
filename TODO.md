@@ -22,11 +22,6 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
   the StatusNotifierWatcher restarts (both in the toolkit, roadmap W10).
 - The AppImage has only run on the CI runner (Ubuntu 22.04 under Xvfb), not on a desktop.
 
-## Kaydırma çubuğu / Scrollbar
-
-- The scrollbar can't be clicked or dragged; only the wheel and the keys scroll. The owner
-  asked for it to be clickable (2026-11-30); not started.
-
 ## Paketler / Packages
 
 - The `.dmg` is not notarised or signed with a Developer ID (that needs a paid Apple developer
@@ -93,6 +88,11 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
   `heceleme` and `fonemik`.
 
 ## Belki / Maybe
+
+- Sıkışık görünümde eş anlamlı yongalarının üstündeki "Anlamlarındaki eş anlamlılar" başlığı
+  kaldırıldı (2026-11-30): ne işe yaradığını söylemiyordu. Yongalar başlıksız kaldı; sahibi bunu
+  sonra gözden geçirecek. / The compact view's "Anlamlarındaki eş anlamlılar" heading over the
+  synonym chips was removed (2026-11-30); the owner will review it later.
 
 - "Alt yazı için" bölmesine "Eş ve karşıt anlamlılar" adı verilip harf farkları kaldırılabilir;
   sahibi henüz karar vermedi. / Maybe rename the "Alt yazı için" pane to "Eş ve karşıt

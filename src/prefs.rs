@@ -31,6 +31,8 @@ pub struct Prefs {
     pub watch_clipboard: bool,
     /// Check for a newer offline dictionary once a day, and download it.
     pub auto_dict: bool,
+    /// Search TDK's other dictionaries too (on unless turned off; off in `--demo`, whose
+    /// screenshots ask for it with their own flag).
     pub ozel: bool,
     pub ozel_mask: u16,
     /// Show how an entry used to read (needs `history.sqlite`).
@@ -67,7 +69,7 @@ impl Default for Prefs {
             live: true,
             watch_clipboard: false,
             auto_dict: true,
-            ozel: false,
+            ozel: true,
             ozel_mask: crate::ozel::Dict::DEFAULT,
             history_notes: true,
             update_check: true,
@@ -117,6 +119,10 @@ impl Prefs {
     pub fn load() -> Prefs {
         match Prefs::path().and_then(|path| settings::read(&path).ok().flatten()) {
             Some(text) => Prefs::parse(&text),
+            None if DEMO.load(std::sync::atomic::Ordering::Relaxed) => Prefs {
+                ozel: false,
+                ..Prefs::default()
+            },
             None => Prefs::default(),
         }
     }
@@ -302,18 +308,18 @@ mod tests {
     }
 
     #[test]
-    fn the_special_dictionaries_are_opt_in_and_recent_scope_is_not_the_start_scope() {
+    fn the_special_dictionaries_are_on_by_default_and_recent_scope_is_not_the_start_scope() {
         use crate::ozel::{Dict, Scope, recent};
         let mut p = Prefs::parse("theme=dark\n");
-        assert!(!p.ozel);
+        assert!(p.ozel);
         assert_eq!(p.ozel_mask, Dict::DEFAULT);
         assert!(p.ozel_mask & Dict::Osmanlica.bit() == 0);
-        p.ozel = true;
+        p.ozel = false;
         p.ozel_mask ^= Dict::Osmanlica.bit();
         p.visited("kalem");
         p.visited_in("kalem", Scope::One(Dict::Ads));
         let loaded = Prefs::parse(&p.render());
-        assert!(loaded.ozel);
+        assert!(!loaded.ozel);
         assert!(loaded.ozel_mask & Dict::Osmanlica.bit() != 0);
         assert_eq!(recent(&loaded.history[0]), ("kalem", Scope::One(Dict::Ads)));
         assert_eq!(recent(&loaded.history[1]), ("kalem", Scope::All));

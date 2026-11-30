@@ -23,7 +23,6 @@ use crate::dict::{Entry, Lookup, word_types};
 use crate::download::Event;
 use crate::theme::{self, Colors, Mode};
 use crate::turkish::{letters, lower};
-use crate::update::Updater;
 use crate::widgets::{self as w, RADIUS};
 
 mod other;
@@ -529,7 +528,13 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
     let clip = p.clip(page);
     let snap = p.snapshot(page);
     let i = s.tab.index();
-    let scroll: f32 = g.anim.value(("scroll", i), s.scroll[i], w::slide());
+    // A dragged scrollbar moves the page with the pointer, not after it.
+    let motion = if s.scroll_grab.is_some() {
+        mdshared_ui::anim::Motion::SNAP
+    } else {
+        w::slide()
+    };
+    let scroll: f32 = g.anim.value(("scroll", i), s.scroll[i], motion);
     let (dx, rise) = if s.page_dir == 0.0 {
         (0.0, 10.0 * (1.0 - t))
     } else {
@@ -561,12 +566,28 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
     if s.scroll[i] > max_scroll {
         s.scroll[i] = max_scroll;
     }
-    // The overlay scrollbar while there is more than a page.
+    // The overlay scrollbar while there is more than a page; it widens under the pointer and
+    // while dragged, and can be pressed and dragged (`Hit::Scrollbar`).
+    s.scroll_track = None;
+    let mut bar = None;
     if content_h > page.h + 1.0 {
         let frac = page.h / content_h;
         let th = (page.h * frac).max(28.0);
         let ty = page.y + (page.h - th) * (scroll / max_scroll.max(1.0)).clamp(0.0, 1.0);
-        p.rbox_a(Rect::new(ww - 6.0, ty, 3.0, th), 1.5, pal.thumb, 0.7);
+        let wide = g.anim.toggle(
+            "scrollbar-wide",
+            s.scroll_grab.is_some() || g.hovered(&Hit::Scrollbar),
+            w::slide(),
+        );
+        let bw = 3.0 + 3.0 * wide;
+        p.rbox_a(
+            Rect::new(ww - 3.0 - bw, ty, bw, th),
+            bw / 2.0,
+            pal.thumb,
+            0.7 + 0.2 * wide,
+        );
+        s.scroll_track = Some((page.y, page.h, th));
+        bar = Some(Rect::new(ww - 14.0, page.y, 14.0, page.h));
     }
     p.restore(clip);
     g.dx = 0.0;
@@ -574,6 +595,9 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
     g.clip = win;
     // Clicks on the empty page take the keyboard from the fields.
     g.hits.insert(0, (page, Hit::Content));
+    if let Some(bar) = bar {
+        g.hits.push((bar, Hit::Scrollbar));
+    }
 
     // ---- status strip ----
     let st = Rect::new(0.0, wh - STATUS_H, ww, STATUS_H);
@@ -804,18 +828,13 @@ fn draw_lookup(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect, full
     {
         let syn = synonyms(&s.ix, es);
         let ant = antonyms(es, &syn);
+        // The synonyms' chips without a heading in the compact view (removed 2026-11-30;
+        // TODO.md asks for a review).
         if !syn.is_empty() {
             let y = area.y + h + 6.0;
-            w::label(
-                p,
-                &g.c,
-                area.x,
-                y,
-                tl("Anlamlarındaki eş anlamlılar", "Synonyms in its meanings"),
-            );
             let labels: Vec<String> = syn.iter().map(|x| diff_label(x, &cur)).collect();
-            let ch = chips_open_as(g, p, area.x, y + 22.0, area.w, &labels, &syn, "syn");
-            h += 28.0 + ch + 6.0;
+            let ch = chips_open_as(g, p, area.x, y, area.w, &labels, &syn, "syn");
+            h += ch + 12.0;
         }
         if !ant.is_empty() {
             let y = area.y + h + 6.0;
@@ -878,10 +897,12 @@ fn chips_open_as(
     words: &[String],
     id: &str,
 ) -> f32 {
-    let hov = words.iter().position(|l| g.hovered(&Hit::Open(l.clone())));
+    let hov = words
+        .iter()
+        .position(|l| g.hovered(&Hit::Alt(Box::new(Hit::Open(l.clone())))));
     let (rects, h) = w::chip_rows(p, g.anim, &g.c, x, y, width, labels, hov, id);
     for (r, wd) in rects.into_iter().zip(words) {
-        g.hit(r, Hit::Open(wd.clone()));
+        g.hit(r, Hit::Alt(Box::new(Hit::Open(wd.clone()))));
     }
     h
 }
@@ -1154,7 +1175,7 @@ fn draw_side_tools(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect) 
     }
     for x in &syn {
         let r = Rect::new(card.x + 4.0, ry, card.w - 8.0, 28.0);
-        g.row(p, r, Hit::Open(x.clone()));
+        g.row(p, r, Hit::Alt(Box::new(Hit::Open(x.clone()))));
         p.text(Face::Ui, 13.0, r.x + 8.0, r.cy(), x, pal.text, r.w - 80.0);
         let d = letters(x) as i64 - letters(&cur) as i64;
         let (txt, ink) = (
@@ -1179,7 +1200,7 @@ fn draw_side_tools(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect) 
         ry += 30.0;
         for x in &ant {
             let r = Rect::new(card.x + 4.0, ry, card.w - 8.0, 28.0);
-            g.row(p, r, Hit::Open(x.clone()));
+            g.row(p, r, Hit::Alt(Box::new(Hit::Open(x.clone()))));
             p.text(Face::Ui, 13.0, r.x + 8.0, r.cy(), x, pal.text, r.w - 100.0);
             let d = letters(x) as i64 - letters(&cur) as i64;
             let txt = tf!("karşıt · {} · {d:+}", "opposite · {} · {d:+}", letters(x));
@@ -1235,7 +1256,7 @@ fn draw_side_tools(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect) 
             "Kopyala: \u{201c}{cur}\u{201d}",
             "Copy \u{201c}{cur}\u{201d}"
         ),
-        Hit::CopyHead,
+        Hit::Alt(Box::new(Hit::CopyHead)),
         false,
     );
 }
@@ -2479,6 +2500,9 @@ fn draw_database(
     let mut y = page.y + 12.0;
     let n = s.ix.len() as u64;
 
+    // ---- Ayarlar: everything that can be set ----
+    y += section(p, &g.c, x, y, tl("AYARLAR", "SETTINGS"));
+
     // Appearance. Without a backdrop its row and its note go, and the language row moves up.
     let (card_h, lang_up) = appearance_card(HAS_BACKDROP);
     let card = Rect::new(x, y, wid, card_h);
@@ -2562,6 +2586,7 @@ fn draw_database(
     }
     y += card.h + 12.0;
 
+    y += draw_switches(s, g, p, x, y, wid) + 12.0;
     y += draw_saved_names(s, g, p, x, y, wid, focused) + 12.0;
 
     if let Some(until) = s.live_blocked_until
@@ -2585,108 +2610,463 @@ fn draw_database(
         ) + 10.0;
     }
 
-    // Full entries.
+    // ---- Dosyalar: what is downloaded, numbers only ----
+    y += 8.0;
+    y += section(p, &g.c, x, y, tl("DOSYALAR", "FILES"));
+    y += draw_files_update(s, g, p, x, y, wid) + 12.0;
+
+    // Güncel Türkçe Sözlük.
     // While the old file still answers the words the new one lacks, the new one has a row too.
     let gtsy = s
         .store
         .gtsy_counts()
         .filter(|_| s.store.crawl_path.is_some());
-    let card_h = if gtsy.is_some() { 172.0 } else { 150.0 };
-    let card = Rect::new(x, y, wid, card_h);
-    w::card(p, &g.c, card);
-    p.text(
-        Face::Semibold,
-        13.5,
-        card.x + 14.0,
-        card.y + 20.0,
-        tl("Tam maddeler", "Full entries"),
-        pal.text,
-        wid,
-    );
     let (ok, nf, err) = s.counts.unwrap_or((0, 0, 0));
     let done = (ok + nf) as f32 / n.max(1) as f32;
-    let bar = Rect::new(card.x + 14.0, card.y + 40.0, card.w - 28.0, 4.0);
-    p.rbox(bar, 2.0, pal.hover);
-    let shown: f32 = g.anim.value("db-progress", done, fluent::MOVE_LARGE);
-    p.rbox(
-        Rect::new(bar.x, bar.y, bar.w * shown.clamp(0.0, 1.0), 4.0),
-        2.0,
-        pal.accent,
-    );
-    let line = |p: &mut Painter, y: f32, k: &str, v: &str| {
-        p.text(
-            Face::Ui,
-            12.5,
-            card.x + 14.0,
-            y,
-            k,
-            pal.muted,
-            card.w * 0.55,
-        );
-        p.text_right(Face::Ui, 12.5, card.right() - 14.0, y, v, pal.text);
-    };
+    let installed = s
+        .dict_installed
+        .as_ref()
+        .map_or_else(|| "—".to_string(), |snap| snap.written.clone());
+    let mut rows: Vec<(String, String)> = Vec::new();
     if s.store.has_crawl() {
-        line(
-            p,
-            card.y + 62.0,
-            tl("İndirilen", "Downloaded"),
-            &tf!(
+        rows.push((
+            tl("İndirilen", "Downloaded").into(),
+            tf!(
                 "{} / {} (%{})",
                 "{} of {} ({}%)",
                 fmt_n(ok + nf),
                 fmt_n(n),
                 crate::lang::decimal(f64::from(done) * 100.0, 1)
             ),
-        );
-        line(p, card.y + 84.0, tl("Bulunan", "Found"), &fmt_n(ok));
-        line(
-            p,
-            card.y + 106.0,
-            tl("Bu biçimde bulunmayan", "Not found under that form"),
-            &fmt_n(nf),
-        );
-        line(
-            p,
-            card.y + 128.0,
-            tl("Yeniden denenecek", "To retry"),
-            &fmt_n(err),
-        );
+        ));
+        rows.push((tl("Bulunan", "Found").into(), fmt_n(ok)));
+    }
+    rows.push((
+        tl("Çok sözcüklü", "Multiword").into(),
+        fmt_n(s.ix.multiword as u64),
+    ));
+    if s.store.has_crawl() {
+        rows.push((
+            tl("Bu biçimde bulunmayan", "Not found under that form").into(),
+            fmt_n(nf),
+        ));
+        rows.push((tl("Yeniden denenecek", "To retry").into(), fmt_n(err)));
         if let Some((found, _, _)) = gtsy {
-            line(
-                p,
-                card.y + 150.0,
-                tl(
-                    "gts-yeni (gtsy.sqlite) bulunan",
-                    "gts-yeni (gtsy.sqlite) found",
-                ),
-                &fmt_n(found),
-            );
+            rows.push((
+                tl("gts-yeni'de bulunan", "Found in gts-yeni").into(),
+                fmt_n(found),
+            ));
         }
-    } else {
+    }
+    rows.push((
+        tl("Saklanan canlı yanıtlar", "Live answers kept").into(),
+        fmt_n(s.cache_n),
+    ));
+    rows.push((
+        tl("Madde listesi", "Headword list").into(),
+        s.ix.fetched.clone(),
+    ));
+    rows.push((tl("Kurulu", "Installed").into(), installed));
+    let bar = s.store.has_crawl().then_some(done);
+    let empty = (!s.store.has_crawl()).then(no_db_text);
+    y += stat_card(
+        g,
+        p,
+        Rect::new(x, y, wid, 0.0),
+        tl("Güncel Türkçe Sözlük", "Current Turkish Dictionary"),
+        bar,
+        empty,
+        &rows,
+    ) + 12.0;
+
+    // TDK's other dictionaries: numbers, the dictionaries to show and the file's delete.
+    y += other::settings(s, g, p, Rect::new(x, y, wid, 0.0)) + 12.0;
+
+    // The history notes.
+    let rows: Vec<(String, String)> = match s.history.as_ref() {
+        Some(h) => vec![
+            (
+                tl("Geçmişi olan söz", "Words with a history").into(),
+                fmt_n(h.words),
+            ),
+            (
+                tl("Yazımı değişen söz", "Words respelled").into(),
+                fmt_n(h.spellings),
+            ),
+            (tl("Kaynaklar", "Sources").into(), h.sources_text()),
+            (
+                tl("Dosya", "File").into(),
+                format!("history.sqlite · {}", file_size(h.size)),
+            ),
+            (
+                tl("Son güncelleme", "Last updated").into(),
+                if h.built.is_empty() {
+                    "—".into()
+                } else {
+                    h.built.clone()
+                },
+            ),
+        ],
+        None => Vec::new(),
+    };
+    let status = crate::history::status_text(s.history.as_ref(), s.prefs.auto_dict);
+    let empty = s.history.is_none().then_some(status.as_str());
+    y += stat_card(
+        g,
+        p,
+        Rect::new(x, y, wid, 0.0),
+        tl("Geçmiş notları", "History notes"),
+        None,
+        empty,
+        &rows,
+    ) + 12.0;
+
+    let b1 = w::text_button_w(p, tl("Yeniden oku", "Read again"));
+    g.btn(
+        p,
+        Rect::new(x, y, b1, 28.0),
+        tl("Yeniden oku", "Read again"),
+        Hit::DbRefresh,
+        false,
+    );
+    let b2 = w::text_button_w(p, tl("Klasörü göster", "Show folder"));
+    g.btn(
+        p,
+        Rect::new(x + 8.0 + b1, y, b2, 28.0),
+        tl("Klasörü göster", "Show folder"),
+        Hit::DbFolder,
+        false,
+    );
+    y += 40.0;
+
+    if let Some(path) = s.store.crawl_file() {
+        let dir = path
+            .parent()
+            .map_or_else(|| path.clone(), |d| d.to_path_buf());
         p.paragraph(
             Face::Ui,
-            12.5,
-            card.x + 14.0,
-            card.y + 54.0,
-            card.w - 28.0,
-            no_db_text(),
+            11.5,
+            x + 2.0,
+            y,
+            wid,
+            &dir.display().to_string(),
             pal.muted,
         );
+        y += 20.0;
     }
-    y += card_h + 12.0;
+    let _ = Mode::ALL;
+    y + 12.0 - page.y
+}
 
-    // Offline dictionary: the crawl server's snapshot.
-    let card = Rect::new(x, y, wid, 128.0);
+/// A section's small capitals title over its cards. Returns the height taken.
+fn section(p: &mut Painter, c: &Colors, x: f32, y: f32, text: &str) -> f32 {
+    p.text(
+        Face::Semibold,
+        11.5,
+        x + 4.0,
+        y + 8.0,
+        text,
+        c.pal.muted,
+        300.0,
+    );
+    22.0
+}
+
+/// A size in bytes as Settings shows it: KiB under a megabyte, else MB with one decimal.
+pub(super) fn file_size(n: u64) -> String {
+    if n < 1 << 20 {
+        format!("{} KiB", fmt_n(n.div_ceil(1024)))
+    } else {
+        format!("{} MB", crate::lang::decimal(n as f64 / 1_048_576.0, 1))
+    }
+}
+
+/// A card of numbers: a title, an optional progress bar, then a key on the left and its value
+/// on the right per row (or `empty`, a paragraph, when there is nothing to count). `card.h` is
+/// ignored. Returns the height.
+fn stat_card(
+    g: &mut Pg<'_>,
+    p: &mut Painter,
+    card: Rect,
+    title: &str,
+    bar: Option<f32>,
+    empty: Option<&str>,
+    rows: &[(String, String)],
+) -> f32 {
+    let pal = g.c.pal;
+    let inner = card.w - 28.0;
+    let top = if bar.is_some() { 52.0 } else { 40.0 };
+    let empty_h = empty.map_or(0.0, |t| p.paragraph_height(Face::Ui, 12.5, inner, t) + 10.0);
+    let h = top + empty_h + 22.0 * rows.len() as f32;
+    let card = Rect::new(card.x, card.y, card.w, h);
     w::card(p, &g.c, card);
     p.text(
         Face::Semibold,
         13.5,
         card.x + 14.0,
         card.y + 20.0,
-        tl("Çevrim dışı sözlük", "Offline dictionary"),
+        title,
         pal.text,
-        wid,
+        inner,
     );
+    if let Some(done) = bar {
+        let r = Rect::new(card.x + 14.0, card.y + 38.0, inner, 4.0);
+        p.rbox(r, 2.0, pal.hover);
+        let shown: f32 = g.anim.value(("stat-bar", title), done, fluent::MOVE_LARGE);
+        p.rbox(
+            Rect::new(r.x, r.y, r.w * shown.clamp(0.0, 1.0), 4.0),
+            2.0,
+            pal.accent,
+        );
+    }
+    if let Some(text) = empty {
+        p.paragraph(
+            Face::Ui,
+            12.5,
+            card.x + 14.0,
+            card.y + top - 4.0,
+            inner,
+            text,
+            pal.muted,
+        );
+    }
+    let mut ry = card.y + top + empty_h + 8.0;
+    for (k, v) in rows {
+        // The value gets what the key leaves, the key at least a third.
+        let kw = p.measure(Face::Ui, 12.5, k).min(inner / 3.0);
+        let v = p.elide(Face::Ui, 12.5, v, inner - kw - 16.0);
+        let vw = p.measure(Face::Ui, 12.5, &v);
+        p.text(
+            Face::Ui,
+            12.5,
+            card.x + 14.0,
+            ry,
+            k,
+            pal.muted,
+            inner - vw - 16.0,
+        );
+        p.text_right(Face::Ui, 12.5, card.right() - 14.0, ry, &v, pal.text);
+        ry += 22.0;
+    }
+    h
+}
+
+/// A switch row: the label on the left, the switch on the right, the whole row a hit. A row
+/// that is not `live` is greyed and cannot be pressed.
+#[allow(clippy::too_many_arguments)]
+fn switch_row(
+    g: &mut Pg<'_>,
+    p: &mut Painter,
+    card: Rect,
+    y: f32,
+    label: &str,
+    (on, live): (bool, bool),
+    hit: Hit,
+    id: &'static str,
+) {
+    let pal = g.c.pal;
+    let tr = Rect::new(card.right() - 52.0, y + 12.0, 38.0, 20.0);
+    w::toggle(p, g.anim, &g.c, tr, on, id);
+    p.text(
+        Face::Ui,
+        13.0,
+        card.x + 14.0,
+        tr.cy(),
+        label,
+        if live { pal.text } else { pal.faint },
+        card.w - 80.0,
+    );
+    if live {
+        g.hit(Rect::new(card.x, y, card.w, 44.0), hit);
+    }
+}
+
+/// The card of switches in three groups: the tray, search, and updates (with the app's own
+/// update state and buttons where it can be updated). Returns the height.
+fn draw_switches(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, x: f32, y: f32, wid: f32) -> f32 {
+    let pal = g.c.pal;
+    let text_w = wid - 28.0;
+    let no_tray = s.tray_unavailable;
+    let update = s.updater.as_ref().map(|u| {
+        let (state, warn) = u.status();
+        (
+            state,
+            warn,
+            u.files().is_some(),
+            u.can_install(),
+            u.can_check(),
+        )
+    });
+    // A head is 30 high, a row 44.
+    let mut h = 6.0 + 3.0 * 30.0 + 6.0 * 44.0 + 8.0;
+    if no_tray {
+        h += 22.0;
+    }
+    let state_h = update.as_ref().map_or(0.0, |(state, ..)| {
+        p.paragraph_height(Face::Ui, 12.5, text_w, state) + 6.0
+    });
+    if let Some((_, _, usable, ..)) = &update {
+        h += state_h;
+        if *usable {
+            h += 44.0 + 34.0;
+        }
+    }
+    let card = Rect::new(x, y, wid, h);
+    w::card(p, &g.c, card);
+    let mut ry = card.y + 6.0;
+    let head = |p: &mut Painter, ry: &mut f32, text: &str| {
+        p.text(
+            Face::Semibold,
+            13.5,
+            card.x + 14.0,
+            *ry + 18.0,
+            text,
+            pal.text,
+            text_w,
+        );
+        *ry += 30.0;
+    };
+
+    head(p, &mut ry, tl("Tepsi", "Tray"));
+    for (label, on, hit, id) in [
+        (
+            tl("Kapatınca tepsiye gönder", "Close to tray"),
+            s.prefs.tray_close,
+            Hit::TrayClose,
+            "tray-close",
+        ),
+        (
+            tl("Küçültünce tepsiye gönder", "Minimise to tray"),
+            s.prefs.tray_min,
+            Hit::TrayMin,
+            "tray-min",
+        ),
+    ] {
+        // Without a tray, a switch that is on can still be turned off.
+        switch_row(g, p, card, ry, label, (on, !no_tray || on), hit, id);
+        ry += 44.0;
+    }
+    if no_tray {
+        p.text(
+            Face::Ui,
+            12.0,
+            card.x + 14.0,
+            ry + 6.0,
+            tl(
+                "Bu sistemde tepsi simgesi yok.",
+                "No tray icon on this system.",
+            ),
+            pal.muted,
+            text_w,
+        );
+        ry += 22.0;
+    }
+
+    head(p, &mut ry, tl("Arama", "Search"));
+    for (label, on, hit, id) in [
+        (
+            tl(
+                "Eksik madde için sozluk.gov.tr'ye sor",
+                "Ask sozluk.gov.tr when an entry is missing",
+            ),
+            s.prefs.live,
+            Hit::DbLive,
+            "live",
+        ),
+        (
+            tl("Geçmiş notlarını göster", "Show history notes"),
+            s.prefs.history_notes,
+            Hit::DbHistory,
+            "history-notes",
+        ),
+        (
+            tl(
+                "TDK'nin öbür sözlüklerini maddelerin altında göster",
+                "Show TDK's other dictionaries below entries",
+            ),
+            s.prefs.ozel,
+            Hit::OzelToggle,
+            "ozel",
+        ),
+    ] {
+        switch_row(g, p, card, ry, label, (on, true), hit, id);
+        ry += 44.0;
+    }
+
+    head(p, &mut ry, tl("Güncellemeler", "Updates"));
+    switch_row(
+        g,
+        p,
+        card,
+        ry,
+        tl(
+            "Sözlüğü günde bir kez denetle, yenisi varsa indir",
+            "Check the dictionary daily, download a newer one",
+        ),
+        (s.prefs.auto_dict, true),
+        Hit::DictAuto,
+        "auto-dict",
+    );
+    ry += 44.0;
+    if let Some((state, warn, usable, install, check)) = update {
+        p.paragraph(
+            Face::Ui,
+            12.5,
+            card.x + 14.0,
+            ry,
+            text_w,
+            &state,
+            if warn { pal.warn } else { pal.muted },
+        );
+        ry += state_h;
+        if usable {
+            switch_row(
+                g,
+                p,
+                card,
+                ry,
+                tl(
+                    "Yeni sürümü günde bir kez denetle",
+                    "Look for a new version once a day",
+                ),
+                (s.prefs.update_check, true),
+                Hit::UpdateAuto,
+                "update-auto",
+            );
+            ry += 44.0;
+            let mut bx = card.x + 14.0;
+            for (shown, label, hit, primary) in [
+                (install, tl("Güncelle", "Update"), Hit::UpdateGo, true),
+                (
+                    check,
+                    tl("Uygulamayı güncelle", "Update the app"),
+                    Hit::UpdateCheck,
+                    false,
+                ),
+            ] {
+                if shown {
+                    let bw = w::text_button_w(p, label);
+                    g.btn(p, Rect::new(bx, ry, bw, 26.0), label, hit, primary);
+                    bx += bw + 8.0;
+                }
+            }
+        }
+    }
+    h
+}
+
+/// The row at the top of Dosyalar: how the dictionary files stand, and one button that checks
+/// and downloads all of them (the dictionary, the other dictionaries and the history file).
+/// Returns the height.
+fn draw_files_update(
+    s: &mut Sozluk,
+    g: &mut Pg<'_>,
+    p: &mut Painter,
+    x: f32,
+    y: f32,
+    wid: f32,
+) -> f32 {
+    let pal = g.c.pal;
     let mb = |n: u64| crate::lang::decimal(n as f64 / 1_048_576.0, 1);
     let (state, warn, part) = match &s.dict {
         Some(Event::Checking) => (tl("Denetleniyor…", "Checking…").to_string(), false, None),
@@ -2705,8 +3085,12 @@ fn draw_database(
             false,
             None,
         ),
-        Some(Event::UpToDate(snap)) => (
-            tf!("Güncel ({})", "Up to date ({})", snap.written),
+        Some(Event::UpToDate(_)) => (
+            tl(
+                "Tüm sözlük dosyaları güncel",
+                "All dictionary files are up to date",
+            )
+            .into(),
             false,
             None,
         ),
@@ -2722,18 +3106,16 @@ fn draw_database(
         ),
         // Told apart (`gtsy_error`), not as the state.
         Some(Event::GtsyFailed(_)) => (String::new(), false, None),
-        None => match &s.dict_installed {
-            Some(snap) => (
-                tf!("Kurulu: {}", "Installed: {}", snap.written),
-                false,
-                None,
-            ),
-            None => (
-                tl("Henüz indirilmedi", "Not downloaded yet").to_string(),
-                false,
-                None,
-            ),
-        },
+        None if s.dict_installed.is_some() => (
+            tl("Sözlük dosyaları kurulu", "Dictionary files installed").into(),
+            false,
+            None,
+        ),
+        None => (
+            tl("Henüz indirilmedi", "Not downloaded yet").to_string(),
+            false,
+            None,
+        ),
     };
     // The new dictionary that could not be fetched is told before anything else.
     let (state, warn) = match &s.gtsy_error {
@@ -2747,15 +3129,40 @@ fn draw_database(
         ),
         None => (state, warn),
     };
+    let checked = (s.prefs.dict_checked > 0).then(|| {
+        let ago = crate::app::unix_now().saturating_sub(s.prefs.dict_checked);
+        tf!("Son denetim: {}", "Last checked: {}", ago_text(ago))
+    });
+    let label = tl("Şimdi güncelle", "Update now");
+    let bw = w::text_button_w(p, label).max(110.0);
+    let card = Rect::new(x, y, wid, if part.is_some() { 72.0 } else { 62.0 });
+    w::card(p, &g.c, card);
+    let text_w = card.w - 28.0 - bw - 12.0;
+    let line1 = if checked.is_some() {
+        card.y + 22.0
+    } else {
+        card.y + 31.0
+    };
     p.text(
         Face::Ui,
-        12.5,
+        13.0,
         card.x + 14.0,
-        card.y + 46.0,
+        line1,
         &state,
-        if warn { pal.warn } else { pal.muted },
-        card.w - 28.0,
+        if warn { pal.warn } else { pal.text },
+        text_w,
     );
+    if let Some(checked) = &checked {
+        p.text(
+            Face::Ui,
+            12.0,
+            card.x + 14.0,
+            card.y + 42.0,
+            checked,
+            pal.muted,
+            text_w,
+        );
+    }
     if let Some(t) = part {
         let bar = Rect::new(card.x + 14.0, card.y + 60.0, card.w - 28.0, 4.0);
         p.rbox(bar, 2.0, pal.hover);
@@ -2765,221 +3172,24 @@ fn draw_database(
             pal.accent,
         );
     }
-    let tr = Rect::new(card.right() - 52.0, card.y + 72.0, 38.0, 20.0);
-    w::toggle(p, g.anim, &g.c, tr, s.prefs.auto_dict, "auto-dict");
-    p.text(
-        Face::Ui,
-        13.0,
-        card.x + 14.0,
-        tr.cy(),
-        tl(
-            "Günde bir kez denetle, yenisi varsa indir",
-            "Check once a day and download a newer one",
-        ),
-        pal.text,
-        card.w - 80.0,
-    );
-    g.hit(
-        Rect::new(card.x, card.y + 66.0, card.w, 32.0),
-        Hit::DictAuto,
-    );
-    if !s.dict_busy {
-        let label = tl("Şimdi denetle", "Check now");
-        let bw = w::text_button_w(p, label);
-        g.btn(
-            p,
-            Rect::new(card.x + 14.0, card.y + 96.0, bw, 26.0),
-            label,
-            Hit::DictCheck,
-            false,
-        );
+    let r = Rect::new(card.right() - 14.0 - bw, card.y + 14.0, bw, 34.0);
+    if s.dict_busy {
+        p.frame(r, 5.0, pal.field, pal.line);
+        p.text_center(Face::Ui, 13.0, r, label, pal.faint);
+    } else {
+        g.btn(p, r, label, Hit::DictCheck, true);
     }
-    y += card.h + 12.0;
+    card.h
+}
 
-    // The application's own update (macOS).
-    y += other::settings(s, g, p, Rect::new(x, y, wid, 0.0)) + 12.0;
-    if let Some(u) = &s.updater {
-        y += draw_update(u, s.prefs.update_check, g, p, x, y, wid) + 12.0;
+/// How long ago, in words: "az önce", "12 dk önce", "3 saat önce", "2 gün önce".
+fn ago_text(secs: u64) -> String {
+    match secs {
+        0..60 => tl("az önce", "just now").into(),
+        60..3600 => tf!("{} dk önce", "{} min ago", secs / 60),
+        3600..86_400 => tf!("{} saat önce", "{} h ago", secs / 3600),
+        _ => tf!("{} gün önce", "{} days ago", secs / 86_400),
     }
-
-    // Headword list.
-    let card = Rect::new(x, y, wid, 112.0);
-    w::card(p, &g.c, card);
-    p.text(
-        Face::Semibold,
-        13.5,
-        card.x + 14.0,
-        card.y + 20.0,
-        tl("Madde listesi (yerleşik)", "Headword list (built in)"),
-        pal.text,
-        wid,
-    );
-    let line = |p: &mut Painter, y: f32, k: &str, v: &str| {
-        p.text(Face::Ui, 12.5, card.x + 14.0, y, k, pal.muted, card.w * 0.5);
-        p.text_right(Face::Ui, 12.5, card.right() - 14.0, y, v, pal.text);
-    };
-    line(
-        p,
-        card.y + 46.0,
-        tl("Sözcük", "Words"),
-        &tf!(
-            "{} ({} çok sözcüklü)",
-            "{} ({} multiword)",
-            fmt_n(n),
-            fmt_n(s.ix.multiword as u64)
-        ),
-    );
-    line(
-        p,
-        card.y + 68.0,
-        tl("Alındığı gün", "Fetched"),
-        &s.ix.fetched,
-    );
-    line(
-        p,
-        card.y + 90.0,
-        tl("Saklanan canlı yanıtlar", "Live answers kept"),
-        &fmt_n(s.cache_n),
-    );
-    y += card.h + 12.0;
-
-    // The tray's two switches.
-    let off = s.tray_unavailable;
-    let card = Rect::new(x, y, wid, if off { 128.0 } else { 100.0 });
-    w::card(p, &g.c, card);
-    let rows = [
-        (
-            tl("Kapatınca tepsiye gönder", "Close to tray"),
-            s.prefs.tray_close,
-            Hit::TrayClose,
-            "tray-close",
-        ),
-        (
-            tl("Küçültünce tepsiye gönder", "Minimise to tray"),
-            s.prefs.tray_min,
-            Hit::TrayMin,
-            "tray-min",
-        ),
-    ];
-    for (i, (label, on, hit, id)) in rows.into_iter().enumerate() {
-        let ry = card.y + 8.0 + 40.0 * i as f32;
-        let tr = Rect::new(card.right() - 52.0, ry + 10.0, 38.0, 20.0);
-        w::toggle(p, g.anim, &g.c, tr, on, id);
-        // Without a tray, a switch that is on can still be turned off.
-        let live = !off || on;
-        let ink = if live { pal.text } else { pal.faint };
-        p.text(
-            Face::Ui,
-            13.0,
-            card.x + 14.0,
-            tr.cy(),
-            label,
-            ink,
-            card.w - 80.0,
-        );
-        if live {
-            g.hit(Rect::new(card.x, ry, card.w, 40.0), hit);
-        }
-    }
-    if off {
-        p.text(
-            Face::Ui,
-            12.0,
-            card.x + 14.0,
-            card.y + 100.0,
-            tl(
-                "Bu sistemde tepsi simgesi yok.",
-                "No tray icon on this system.",
-            ),
-            pal.muted,
-            card.w - 28.0,
-        );
-    }
-    y += card.h + 12.0;
-
-    // Switches and buttons.
-    let card = Rect::new(x, y, wid, 92.0);
-    w::card(p, &g.c, card);
-    let tr = Rect::new(card.right() - 52.0, card.y + 16.0, 38.0, 20.0);
-    w::toggle(p, g.anim, &g.c, tr, s.prefs.live, "live");
-    p.text(
-        Face::Ui,
-        13.0,
-        card.x + 14.0,
-        tr.cy(),
-        tl(
-            "Eksik madde için sozluk.gov.tr'ye sor",
-            "Ask sozluk.gov.tr when an entry is missing",
-        ),
-        pal.text,
-        card.w - 80.0,
-    );
-    g.hit(Rect::new(card.x, card.y + 6.0, card.w, 40.0), Hit::DbLive);
-    let by = card.y + 52.0;
-    let b1 = w::text_button_w(p, tl("Yeniden oku", "Read again"));
-    g.btn(
-        p,
-        Rect::new(card.x + 14.0, by, b1, 28.0),
-        tl("Yeniden oku", "Read again"),
-        Hit::DbRefresh,
-        false,
-    );
-    let b2 = w::text_button_w(p, tl("Dosyayı göster", "Show file"));
-    g.btn(
-        p,
-        Rect::new(card.x + 22.0 + b1, by, b2, 28.0),
-        tl("Dosyayı göster", "Show file"),
-        Hit::DbFolder,
-        false,
-    );
-    y += card.h + 12.0;
-
-    // The history notes.
-    let text_w = wid - 28.0;
-    let status = crate::history::status_text(s.history.as_ref(), s.prefs.auto_dict);
-    let note_h = p.paragraph_height(Face::Ui, 12.0, text_w, &status) + 8.0;
-    let card = Rect::new(x, y, wid, 52.0 + note_h);
-    w::card(p, &g.c, card);
-    let tr = Rect::new(card.right() - 52.0, card.y + 16.0, 38.0, 20.0);
-    w::toggle(p, g.anim, &g.c, tr, s.prefs.history_notes, "history-notes");
-    p.text(
-        Face::Ui,
-        13.0,
-        card.x + 14.0,
-        tr.cy(),
-        tl("Geçmiş notları", "History notes"),
-        pal.text,
-        card.w - 80.0,
-    );
-    g.hit(
-        Rect::new(card.x, card.y + 6.0, card.w, 40.0),
-        Hit::DbHistory,
-    );
-    p.paragraph(
-        Face::Ui,
-        12.0,
-        card.x + 14.0,
-        card.y + 48.0,
-        text_w,
-        &status,
-        pal.muted,
-    );
-    y += card.h + 12.0;
-
-    if let Some(path) = s.store.crawl_file() {
-        p.paragraph(
-            Face::Ui,
-            11.5,
-            x + 2.0,
-            y,
-            wid,
-            &path.display().to_string(),
-            pal.muted,
-        );
-        y += 20.0;
-    }
-    let _ = Mode::ALL;
-    y + 12.0 - page.y
 }
 
 /// The height of the appearance card and how far up its language row moves, with the backdrop
@@ -3035,87 +3245,6 @@ fn draw_backdrop_row(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, card: Rect
         pal.muted,
         card.w - 28.0,
     );
-}
-
-/// The card of the application's own update: where it stands, the look at launch, and the
-/// buttons. A copy that cannot be updated where it is only says why. Returns the height.
-fn draw_update(
-    u: &Updater,
-    at_launch: bool,
-    g: &mut Pg<'_>,
-    p: &mut Painter,
-    x: f32,
-    y: f32,
-    wid: f32,
-) -> f32 {
-    let pal = g.c.pal;
-    let (state, warn) = u.status();
-    let text_w = wid - 28.0;
-    let state_h = p.paragraph_height(Face::Ui, 12.5, text_w, &state);
-    let usable = u.files().is_some();
-    let h = 38.0 + state_h + if usable { 76.0 } else { 12.0 };
-    let card = Rect::new(x, y, wid, h);
-    w::card(p, &g.c, card);
-    p.text(
-        Face::Semibold,
-        13.5,
-        card.x + 14.0,
-        card.y + 20.0,
-        tl("Uygulama güncellemesi", "App update"),
-        pal.text,
-        wid,
-    );
-    p.paragraph(
-        Face::Ui,
-        12.5,
-        card.x + 14.0,
-        card.y + 36.0,
-        text_w,
-        &state,
-        if warn { pal.warn } else { pal.muted },
-    );
-    if !usable {
-        return h;
-    }
-    let row = card.y + 42.0 + state_h;
-    let tr = Rect::new(card.right() - 52.0, row + 6.0, 38.0, 20.0);
-    w::toggle(p, g.anim, &g.c, tr, at_launch, "update-auto");
-    p.text(
-        Face::Ui,
-        13.0,
-        card.x + 14.0,
-        tr.cy(),
-        tl(
-            "Açılışta yeni sürümü denetle",
-            "Look for a new version at launch",
-        ),
-        pal.text,
-        card.w - 80.0,
-    );
-    g.hit(Rect::new(card.x, row, card.w, 32.0), Hit::UpdateAuto);
-    let by = row + 36.0;
-    let mut bx = card.x + 14.0;
-    for (shown, label, hit, primary) in [
-        (
-            u.can_install(),
-            tl("Güncelle", "Update"),
-            Hit::UpdateGo,
-            true,
-        ),
-        (
-            u.can_check(),
-            tl("Güncellemeleri denetle", "Check for updates"),
-            Hit::UpdateCheck,
-            false,
-        ),
-    ] {
-        if shown {
-            let bw = w::text_button_w(p, label);
-            g.btn(p, Rect::new(bx, by, bw, 26.0), label, hit, primary);
-            bx += bw + 8.0;
-        }
-    }
-    h
 }
 
 fn draw_saved_names(

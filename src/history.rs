@@ -412,12 +412,40 @@ pub struct History {
     /// How many headwords it has, and when it was built (`meta`), for the Settings tab.
     pub words: u64,
     pub built: String,
+    /// How many spellings changed (`spellings` rows).
+    pub spellings: u64,
+    /// The dated copies it was built from (`meta` `copies`), and whether the web archive was.
+    pub copies: String,
+    pub wayback: bool,
+    /// The file's size in bytes.
+    pub size: u64,
 }
 
 impl History {
     pub fn open(data_dir: Option<&Path>) -> Option<History> {
         let path = find_history_db(data_dir)?;
-        Self::open_path(&path)
+        let mut h = Self::open_path(&path)?;
+        h.size = std::fs::metadata(&path).map_or(0, |m| m.len());
+        Some(h)
+    }
+
+    /// The sources for Settings: the copies' years, and the web archive when it was used.
+    pub fn sources_text(&self) -> String {
+        let years: Vec<&str> = self
+            .copies
+            .split(',')
+            .map(|c| c.trim().split('-').next().unwrap_or(""))
+            .filter(|y| !y.is_empty())
+            .collect();
+        let mut out = if years.is_empty() {
+            "—".to_string()
+        } else {
+            tf!("{} kopyaları", "{} copies", years.join(", "))
+        };
+        if self.wayback {
+            out.push_str(tl(" + web arşivi", " + web archive"));
+        }
+        out
     }
 
     fn open_path(path: &Path) -> Option<History> {
@@ -462,7 +490,26 @@ impl History {
             })
             .map(|b| day(&b))
             .unwrap_or_default();
-        Some(History { conn, words, built })
+        let meta = |key: &str| {
+            conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap_or_default()
+        };
+        let copies = meta("copies");
+        let wayback = meta("wayback") == "yes";
+        let spellings = conn
+            .query_row("SELECT COUNT(*) FROM spellings", [], |r| r.get::<_, i64>(0))
+            .map_or(0, |n| n.max(0) as u64);
+        Some(History {
+            conn,
+            words,
+            built,
+            spellings,
+            copies,
+            wayback,
+            size: 0,
+        })
     }
 
     fn versions(&self, word: &str) -> Vec<Version> {

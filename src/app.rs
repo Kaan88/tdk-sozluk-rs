@@ -115,7 +115,6 @@ pub enum Hit {
     /// Check for a newer offline dictionary now.
     DictCheck,
     OzelToggle,
-    OzelCheck,
     OzelDelete,
     OzelShow(Dict),
     OzelRow(Dict),
@@ -136,6 +135,12 @@ pub enum Hit {
     UpdateGo,
     /// Close hides the window to the tray, on or off.
     TrayClose,
+    /// A second control for the same action as the hit inside, so that hovering one does not
+    /// light up the other (a synonym chip and the meaning that links the same word, the pane's
+    /// copy button and the copy icon).
+    Alt(Box<Hit>),
+    /// The page's scrollbar: a press jumps there, a drag moves the page.
+    Scrollbar,
     /// Minimise hides the window to the tray, on or off.
     TrayMin,
     Retry,
@@ -235,6 +240,10 @@ pub struct Sozluk {
     pub scroll: [f32; 4],
     pub content_h: f32,
     pub view_h: f32,
+    /// The scrollbar's track and thumb height as last drawn, while there is more than a page.
+    pub scroll_track: Option<(f32, f32, f32)>,
+    /// While the scrollbar is dragged: where in the thumb it was taken.
+    pub scroll_grab: Option<f32>,
 
     pub toast: Option<Toast>,
     /// The fields' text rectangles in window coordinates, from the last frame.
@@ -442,6 +451,8 @@ impl Sozluk {
             scroll: [0.0; 4],
             content_h: 0.0,
             view_h: 0.0,
+            scroll_track: None,
+            scroll_grab: None,
             toast: None,
             search_area: Rect::new(0.0, 0.0, 0.0, 0.0),
             check_area: Rect::new(0.0, 0.0, 0.0, 0.0),
@@ -1418,6 +1429,10 @@ impl Sozluk {
     }
 
     fn activate(&mut self, cx: &mut Cx<'_, Msg>, h: Hit) {
+        let h = match h {
+            Hit::Alt(h) => *h,
+            h => h,
+        };
         match h {
             Hit::Close => return self.close(cx),
             Hit::Min => {
@@ -1480,7 +1495,6 @@ impl Sozluk {
             Hit::ScopeMenu
             | Hit::ScopeClear
             | Hit::OzelToggle
-            | Hit::OzelCheck
             | Hit::OzelDelete
             | Hit::OzelShow(_)
             | Hit::OzelRow(_)
@@ -1641,7 +1655,7 @@ impl Sozluk {
             Hit::Search => self.focus_search(),
             Hit::CheckField => self.set_focus(Some(Field::Check)),
             Hit::NameField => self.set_focus(Some(Field::Name)),
-            Hit::Title | Hit::Content | Hit::Suggestions => {}
+            Hit::Title | Hit::Content | Hit::Suggestions | Hit::Scrollbar | Hit::Alt(_) => {}
         }
         cx.request_redraw_all();
     }
@@ -2024,6 +2038,18 @@ impl Sozluk {
         }
     }
 
+    /// The scrollbar is pressed or dragged at `y`: the thumb follows it, held where it was
+    /// taken (a press off the thumb takes it by its middle).
+    fn scroll_to_pointer(&mut self, y: f32) {
+        let (Some((top, h, th)), Some(grab)) = (self.scroll_track, self.scroll_grab) else {
+            return;
+        };
+        let i = self.tab.index();
+        let max = (self.content_h - self.view_h).max(0.0);
+        let frac = ((y - grab - top) / (h - th).max(1.0)).clamp(0.0, 1.0);
+        self.scroll[i] = frac * max;
+    }
+
     pub fn scroll_by(&mut self, dy: f32) {
         let i = self.tab.index();
         let max = (self.content_h - self.view_h).max(0.0);
@@ -2075,7 +2101,7 @@ fn rate_limit_block(error: &str, now: Instant) -> Option<Instant> {
     error.contains("429").then(|| now + Duration::from_secs(90))
 }
 
-fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -2357,6 +2383,11 @@ impl App for Sozluk {
                     cx.set_cursor(mdshared_ui::cursor::Cursor::Default);
                     return;
                 }
+                if self.scroll_grab.is_some() {
+                    self.scroll_to_pointer(y);
+                    cx.request_redraw_all();
+                    return;
+                }
                 // A held drag extends the selection, inside the field or past its ends.
                 self.move_field_pointers(cx, x, y);
                 self.arm_field_scroll(cx);
@@ -2368,7 +2399,10 @@ impl App for Sozluk {
                 let text = self.hover.as_ref().and_then(Field::from_hit).is_some();
                 cx.set_cursor(if text {
                     mdshared_ui::cursor::Cursor::Text
-                } else if matches!(self.hover, None | Some(Hit::Title | Hit::Content)) {
+                } else if matches!(
+                    self.hover,
+                    None | Some(Hit::Title | Hit::Content | Hit::Scrollbar)
+                ) {
                     mdshared_ui::cursor::Cursor::Default
                 } else {
                     mdshared_ui::cursor::Cursor::Hand
@@ -2465,6 +2499,15 @@ impl App for Sozluk {
                             }
                         }
                         Some(Hit::Content) => self.set_focus(None),
+                        Some(Hit::Scrollbar) => {
+                            if let Some((top, h, th)) = self.scroll_track {
+                                let max = (self.content_h - self.view_h).max(1.0);
+                                let ty = top + (h - th) * (self.scroll[self.tab.index()] / max);
+                                let on_thumb = y >= ty && y <= ty + th;
+                                self.scroll_grab = Some(if on_thumb { y - ty } else { th / 2.0 });
+                                self.scroll_to_pointer(y);
+                            }
+                        }
                         Some(h) => self.pressed = Some(h),
                         None => {}
                     }
@@ -2491,6 +2534,9 @@ impl App for Sozluk {
                 y,
                 button: Button::Left,
             } => {
+                if self.scroll_grab.take().is_some() {
+                    cx.request_redraw_all();
+                }
                 // A release where no move came still selects up to it.
                 let (now, scale) = (cx.now(), cx.scale());
                 for f in Field::ALL {
@@ -2625,6 +2671,7 @@ impl App for Sozluk {
                 cx.request_redraw_all();
             }
             Event::PressLost { .. } => {
+                self.scroll_grab = None;
                 self.cancel_pointers(cx);
                 self.pressed = None;
             }

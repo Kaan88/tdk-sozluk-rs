@@ -3015,4 +3015,43 @@ mod tests {
             }
         )));
     }
+
+    #[test]
+    fn a_gloss_that_moved_to_a_homograph_in_another_case_is_not_told_as_gone() {
+        // manav / Manav: “Genellikle Romanya ve Bulgaristan'dan göç etmiş kimse” went to the proper name.
+        let _lang = english();
+        let (a, b, c) = (
+            "Meyve ve sebze satan yer",
+            "Meyve ve sebze satan kimse",
+            "Genellikle Romanya ve Bulgaristan'dan göç etmiş kimse",
+        );
+        let h = db(
+            &[
+                ("manav", "2007", "2007", "copy 2007", &[a, b, c]),
+                ("manav", "2019-06-06", "2024-03-29", "copy 2019", &[a, b]),
+                (
+                    "Manav",
+                    "2019-06-06",
+                    "2024-03-29",
+                    "copy 2019",
+                    &["Balkanlardan göç etmiş, genellikle Marmara bölgesinde yaşayan bir topluluk"],
+                ),
+            ],
+            &[],
+        );
+        let es = [entry("manav", &[a, b])];
+        let got = super::notes(
+            Some(&h),
+            None,
+            "manav",
+            &es,
+            Current {
+                fetched: "2026-11-29",
+                is_headword: &|_| false,
+                sibling_names: &|_| vec!["Manav".to_string()],
+                lookup: &|_| Vec::new(),
+            },
+        );
+        assert!(removed(&got).is_empty(), "{got:?}");
+    }
 }

@@ -603,6 +603,11 @@ pub(super) fn meaning_notes(
         .iter()
         .flat_map(|p| senses_terms(p, &head))
         .collect();
+    let sibling_terms: HashSet<&str> = siblings
+        .iter()
+        .filter(|s| s.last.is_empty() || s.last > chain[0].last)
+        .flat_map(|s| s.core.iter().flat_map(|p| terms(p)))
+        .collect();
     let mut told = HashSet::new();
     for (k, step) in steps
         .iter()
@@ -636,6 +641,8 @@ pub(super) fn meaning_notes(
                 || p.starts_with("bu ")
                 // A short gloss against a lone “X'in yaptığı iş” survivor is that sense folded in.
                 || (terms(p).len() <= 5 && now.plain.iter().all(|q| generic(q)))
+                // It may have moved to a homograph spelled in another case (manav, Manav).
+                || ts.iter().filter(|t| sibling_terms.contains(*t)).count() >= 2
                 || target(&a.texts[i]).is_some()
                 || ["karşıtı", "eş anlamlısı"].contains(&p.as_str())
                 || a.texts[i].ends_with('…')

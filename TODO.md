@@ -112,3 +112,24 @@ runner. Unverified:
 
 - Notes that rest on Wayback Machine pages are unverified until the full archive build (running
   on the crawl server) is published.
+
+## Öbür sözlükler / Other dictionaries
+
+- The publisher has not shipped `ozel.sqlite.gz` or its `status.json` stanza yet. Verification
+  used local schema fixtures only: distribution, real size (including whether the 1 GiB unpacked
+  cap suffices), indexing time and seed scan latency on the full corpus are unverified.
+- No test called TDK or the crawl server. The actual endpoint response/timeout behavior, WAV
+  playback (Linux uses `pw-play`, `paplay` or `aplay`), and Windows/macOS/Linux audio behavior have
+  not been exercised. The Linux and macOS UI has not been run.
+- Windows screenshots were taken from the application's renderer with scripted demo states;
+  physical mouse and keyboard interaction, including the OS's Alt+Down delivery, was not checked.
+- Confirm whether `ozel.word` is always Turkish-lowercased; what `ozel_seed.search_text` contains,
+  whether it can match individual records or only the entire row, and whether ADS `anahtar`
+  supplies a bare keyword for inflected forms. The app treats the seed text as a searchable field,
+  also checks the headword, and displays the matching row's records. It doesn't search definitions
+  in live ADS answers.
+- Confirm the trial dictionaries' field names, the remaining Lehçeler language prefixes, the
+  encoding/reference under Tarama `resim` (currently shown as text), and the format of `seskod`
+  and the WAV it resolves to. Until confirmed, trial entries use a generic text layout.
+- There is no 451,973-word list or published denominator in the contract. Suggestions use known
+  snapshot/seed headwords; the settings and status strip show the published `entries` count.

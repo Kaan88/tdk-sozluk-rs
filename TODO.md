@@ -43,9 +43,6 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
 
 ## Bellek / Memory
 
-- The headword index takes about 33 MB of private bytes in every state and about 0.1 s to build
-  (measured 2026-11-29, Windows 11, release build). Making it smaller would help every state;
-  nobody has tried.
 - Releasing memory while minimised or in the tray has only been measured on Windows at 100%
   scale. On Linux less goes (the toolkit's `Config::release_when_hidden` says what), macOS has
   only been compiled.

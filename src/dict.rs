@@ -18,18 +18,33 @@ use crate::turkish::{fold, lower, search_key};
 const HEADWORDS: &str = include_str!("../data/gts-headwords.txt");
 
 /// Every headword of the Güncel Türkçe Sözlük and the ways to find one.
+///
+/// The words are borrowed from the list built into the program, and each way to find one is
+/// only the words' numbers sorted by that key: the keys are made again from the word while a
+/// lookup searches, instead of kept, which held about 33 MB for three maps of copies.
 pub struct Index {
-    pub words: Vec<String>,
-    /// (search key, word index), sorted by key: prefix search by binary search.
-    by_key: Vec<(String, u32)>,
-    /// Lowercase form → indices (`Olimpiyat` finds `olimpiyat`).
-    by_lower: HashMap<String, Vec<u32>>,
-    /// Folded form → indices (`kağıt` finds `kâğıt`, `yeraltı` finds `yer altı` too).
-    by_fold: HashMap<String, Vec<u32>>,
+    pub words: Vec<&'static str>,
+    /// Word numbers sorted by [`search_key`]: prefix search by binary search.
+    by_key: Vec<u32>,
+    /// Word numbers sorted by [`lower`] (`Olimpiyat` finds `olimpiyat`).
+    by_lower: Vec<u32>,
+    /// Word numbers sorted by [`fold`] (`kağıt` finds `kâğıt`, `yeraltı` finds `yer altı` too).
+    by_fold: Vec<u32>,
     /// Verb stems (`görün` for `görünmek`), for the line check's stem search.
     stems: HashSet<String>,
     pub fetched: String,
     pub multiword: usize,
+}
+
+/// The numbers of `words` sorted by `key` (and by number within a key).
+fn sorted_by(words: &[&str], key: fn(&str) -> String) -> Vec<u32> {
+    let mut keyed: Vec<(String, u32)> = words
+        .iter()
+        .enumerate()
+        .map(|(i, w)| (key(w), i as u32))
+        .collect();
+    keyed.sort_unstable();
+    keyed.into_iter().map(|(_, i)| i).collect()
 }
 
 impl Index {
@@ -48,20 +63,14 @@ impl Index {
                 }
                 continue;
             }
-            if !line.trim().is_empty() {
-                words.push(line.trim().to_string());
+            let w = line.trim();
+            if !w.is_empty() {
+                words.push(w);
             }
         }
-        let mut by_key = Vec::with_capacity(words.len());
-        let mut by_lower: HashMap<String, Vec<u32>> = HashMap::with_capacity(words.len());
-        let mut by_fold: HashMap<String, Vec<u32>> = HashMap::with_capacity(words.len());
         let mut stems = HashSet::new();
         let mut multiword = 0;
-        for (i, w) in words.iter().enumerate() {
-            let i = i as u32;
-            by_key.push((search_key(w), i));
-            by_lower.entry(lower(w)).or_default().push(i);
-            by_fold.entry(fold(w)).or_default().push(i);
+        for w in &words {
             if w.contains(' ') {
                 multiword += 1;
             } else if let Some(s) = w.strip_suffix("mek").or_else(|| w.strip_suffix("mak"))
@@ -70,12 +79,11 @@ impl Index {
                 stems.insert(lower(s));
             }
         }
-        by_key.sort();
         Index {
+            by_key: sorted_by(&words, search_key),
+            by_lower: sorted_by(&words, lower),
+            by_fold: sorted_by(&words, fold),
             words,
-            by_key,
-            by_lower,
-            by_fold,
             stems,
             fetched,
             multiword,
@@ -86,16 +94,26 @@ impl Index {
         self.words.len()
     }
 
+    /// The numbers in `by` (sorted by `key`) whose key is `k`, in number order.
+    fn equal<'a>(&self, by: &'a [u32], key: fn(&str) -> String, k: &str) -> &'a [u32] {
+        let start = by.partition_point(|&i| key(self.words[i as usize]).as_str() < k);
+        let n = by[start..]
+            .iter()
+            .take_while(|&&i| key(self.words[i as usize]) == k)
+            .count();
+        &by[start..start + n]
+    }
+
     /// The headwords spelled exactly so, ignoring case.
     pub fn exact(&self, w: &str) -> Vec<&str> {
-        self.by_lower
-            .get(&lower(w))
-            .map(|v| v.iter().map(|&i| self.words[i as usize].as_str()).collect())
-            .unwrap_or_default()
+        self.equal(&self.by_lower, lower, &lower(w))
+            .iter()
+            .map(|&i| self.words[i as usize])
+            .collect()
     }
 
     pub fn contains(&self, w: &str) -> bool {
-        self.by_lower.contains_key(&lower(w))
+        !self.equal(&self.by_lower, lower, &lower(w)).is_empty()
     }
 
     pub fn contains_spelling(&self, w: &str) -> bool {
@@ -110,15 +128,11 @@ impl Index {
     /// out).
     pub fn variants(&self, w: &str) -> Vec<&str> {
         let l = lower(w);
-        self.by_fold
-            .get(&fold(w))
-            .map(|v| {
-                v.iter()
-                    .map(|&i| self.words[i as usize].as_str())
-                    .filter(|x| lower(x) != l)
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.equal(&self.by_fold, fold, &fold(w))
+            .iter()
+            .map(|&i| self.words[i as usize])
+            .filter(|x| lower(x) != l)
+            .collect()
     }
 
     /// Search: the words whose folded form is the query's first, then those that start with it,
@@ -130,11 +144,12 @@ impl Index {
         }
         let mut out: Vec<u32> = Vec::new();
         let mut seen = HashSet::new();
-        if let Some(v) = self.by_fold.get(&fold(query.trim())) {
+        let same = self.equal(&self.by_fold, fold, &fold(query.trim()));
+        if !same.is_empty() {
             // The spelling typed first, then the other spellings.
             let typed = lower(query.trim());
-            let mut v = v.clone();
-            v.sort_by_key(|&i| (lower(&self.words[i as usize]) != typed, i));
+            let mut v = same.to_vec();
+            v.sort_by_key(|&i| (lower(self.words[i as usize]) != typed, i));
             for &i in &v {
                 if seen.insert(i) {
                     out.push(i);
@@ -143,20 +158,18 @@ impl Index {
         }
         let start = self
             .by_key
-            .partition_point(|(k, _)| k.as_str() < q.as_str());
+            .partition_point(|&i| search_key(self.words[i as usize]).as_str() < q.as_str());
         let mut prefixed: Vec<u32> = self.by_key[start..]
             .iter()
-            .take_while(|(k, _)| k.starts_with(&q))
+            .take_while(|&&i| search_key(self.words[i as usize]).starts_with(&q))
             .take(2000)
-            .map(|&(_, i)| i)
+            .copied()
             .filter(|i| !seen.contains(i))
             .collect();
         prefixed.sort_by_key(|&i| (self.words[i as usize].chars().count(), i));
         out.extend(prefixed);
         out.truncate(limit);
-        out.into_iter()
-            .map(|i| self.words[i as usize].as_str())
-            .collect()
+        out.into_iter().map(|i| self.words[i as usize]).collect()
     }
 }
 

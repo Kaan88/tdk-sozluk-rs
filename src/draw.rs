@@ -861,6 +861,23 @@ fn draw_results(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect) -> 
     s.results.len() as f32 * row_h
 }
 
+fn recent_items(history: &[String], scoped: bool, limit: usize) -> Vec<(String, Hit)> {
+    let mut seen = std::collections::HashSet::new();
+    history
+        .iter()
+        .filter_map(|key| {
+            let (word, scope) = crate::ozel::recent(key);
+            if scoped {
+                Some((scope.label_word(word), Hit::Recent(word.into(), scope)))
+            } else {
+                seen.insert(word)
+                    .then(|| (word.into(), Hit::Open(word.into())))
+            }
+        })
+        .take(limit)
+        .collect()
+}
+
 fn draw_side_list(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect) {
     let pal = g.c.pal;
     let mut y = area.y + 4.0;
@@ -945,61 +962,44 @@ fn draw_side_list(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect) {
             cur.as_deref(),
         );
     }
-    let hist: Vec<String> = if s.prefs.ozel {
-        s.prefs.history.iter().take(30).cloned().collect()
-    } else {
-        let mut seen = std::collections::HashSet::new();
-        s.prefs
-            .history
-            .iter()
-            .map(|key| crate::ozel::recent(key).0)
-            .filter(|word| seen.insert(*word))
-            .take(30)
-            .map(str::to_string)
-            .collect()
-    };
+    let hist = recent_items(&s.prefs.history, s.prefs.ozel, 30);
     if !hist.is_empty() {
-        if s.prefs.ozel {
-            w::label(
-                p,
-                &g.c,
-                area.x + 8.0,
-                y + 4.0,
-                tl("Son bakılanlar", "Recent"),
-            );
-            y += 26.0;
-            for key in &hist {
-                if y + row_h > area.bottom() {
-                    break;
-                }
-                let (word, scope) = crate::ozel::recent(key);
-                let active = Some(word) == cur.as_deref() && scope == s.other.shown_in;
-                let r = Rect::new(area.x, y, area.w, row_h - 2.0);
-                if active {
-                    p.rbox(r, RADIUS, pal.on);
-                }
-                g.row(p, r, Hit::Recent(word.to_string(), scope));
-                p.text(
-                    if active { Face::Semibold } else { Face::Ui },
-                    13.0,
-                    r.x + 10.0,
-                    r.cy(),
-                    &scope.label_word(word),
-                    pal.text,
-                    r.w - 20.0,
-                );
-                y += row_h;
+        w::label(
+            p,
+            &g.c,
+            area.x + 8.0,
+            y + 4.0,
+            tl("Son bakılanlar", "Recent"),
+        );
+        y += 26.0;
+        for (label, hit) in &hist {
+            if y + row_h > area.bottom() {
+                break;
             }
-        } else {
-            section(
-                p,
-                g,
-                &mut y,
-                tl("Son bakılanlar", "Recent"),
-                &hist,
-                cur.as_deref(),
+            let active = match hit {
+                Hit::Open(word) => cur.as_ref() == Some(word),
+                Hit::Recent(word, scope) => {
+                    cur.as_ref() == Some(word) && *scope == s.other.shown_in
+                }
+                _ => false,
+            };
+            let r = Rect::new(area.x, y, area.w, row_h - 2.0);
+            if active {
+                p.rbox(r, RADIUS, pal.on);
+            }
+            g.row(p, r, hit.clone());
+            p.text(
+                if active { Face::Semibold } else { Face::Ui },
+                13.0,
+                r.x + 10.0,
+                r.cy(),
+                label,
+                pal.text,
+                r.w - 20.0,
             );
+            y += row_h;
         }
+        y += 8.0;
     }
     if pinned.is_empty() && hist.is_empty() {
         p.paragraph(
@@ -2230,11 +2230,17 @@ fn draw_pinned(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) -> f
         y += 36.0;
     }
     y += 12.0;
-    let hist: Vec<String> = s.prefs.history.iter().take(20).cloned().collect();
+    let hist = recent_items(&s.prefs.history, s.prefs.ozel, 20);
     if !hist.is_empty() {
         w::label(p, &g.c, x + 4.0, y, tl("Son bakılanlar", "Recent"));
         y += 24.0;
-        y += g.chips(p, x, y, wid, &hist, "recent", true) + 12.0;
+        let (labels, hits): (Vec<_>, Vec<_>) = hist.into_iter().unzip();
+        let hovered = hits.iter().position(|hit| g.hovered(hit));
+        let (rects, height) = w::chip_rows(p, g.anim, &g.c, x, y, wid, &labels, hovered, "recent");
+        for (r, hit) in rects.into_iter().zip(hits) {
+            g.hit(r, hit);
+        }
+        y += height + 12.0;
     }
     y - page.y
 }
@@ -3015,6 +3021,24 @@ fn why_text(why: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinned_recent_chips_open_words_not_storage_keys() {
+        use crate::ozel::{Dict, Scope};
+        let history =
+            ["kalem\tads", "kalem", "elma\tetms", "elma\tads", "deniz"].map(str::to_string);
+        assert_eq!(
+            recent_items(&history, false, 3),
+            ["kalem", "elma", "deniz"].map(|word| (word.into(), Hit::Open(word.into())))
+        );
+        let ads = Scope::One(Dict::Ads);
+        let etms = Scope::One(Dict::Etms);
+        assert_eq!(
+            recent_items(&history, true, 3),
+            [("kalem", ads), ("kalem", Scope::All), ("elma", etms)]
+                .map(|(word, scope)| (scope.label_word(word), Hit::Recent(word.into(), scope)))
+        );
+    }
 
     #[test]
     fn the_title_row_leaves_the_system_frame_its_buttons() {

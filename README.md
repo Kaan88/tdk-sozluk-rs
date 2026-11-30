@@ -92,16 +92,19 @@ yazmadığı için tek sözlük kapsamında yalnızca o sözlükte bulunduğu bi
 kapsamında öneri seçmeden Enter'a basmak yazılan sözü arar. Ayarlar'da hangi sözlüklerin
 gösterileceğini seçebilirsiniz; Osmanlıca başta gizlidir. Aynı kartta **Önbellekteki söz** satırı,
 sunucunun bildirdiği önbellekteki ve toplam söz sayılarını gösterir. İndirme sırasında ilerleme
-çubuğu indirilen baytları gösterir. **Şimdi denetle** yalnızca bu dosyayı denetler; **Dosyayı sil**
-başka bir sözlüğü ya da saklanan canlı yanıtları silmez.
+çubuğu indirilen baytları gösterir. **Şimdi denetle** yalnızca bu dosyayı denetler. **Dosyayı sil**,
+özellik kapalıyken de `ozel.sqlite` ve ona ait indirme dosyalarını temizler; başka bir sözlüğü
+ya da saklanan canlı yanıtları silmez.
 
 İstenen söz önce indirilen dosyada, başlıkta göründüğü yazımla aranır. Dosyada “bulunamadı” kaydı
 varsa o sözlük için hiçbir şey gösterilmez ve TDK'ye tekrar sorulmaz. Kayıt yoksa Atasözleri ve
 Deyimler ya da Kişi Adları'nın eski derlemesine bakılır: Türkçe küçük harfe indirgenen ve düzeltme
 işaretleri katlanan sorgu, `search_text` alanındaki tam sözcüklerle karşılaştırılır; anlamlar
-aranmaz. Sonra saklanan canlı yanıtlara bakılır. Canlı sorgu Türkçe küçük harfle gider, yanıt
-başlıktaki yazımla saklanır. Boş canlı yanıtlar bir gün, öteki canlı yanıtlar yenileriyle
-değiştirilene kadar saklanır. TDK yanıt vermezse **ozel.sozluk.gov.tr'de aç** bağlantısı çıkar.
+aranmaz. Bu tam sözcük kuralı yalnızca eski derleme için geçerlidir; indirilen ve canlı TDK
+yanıtlarındaki kayıtlar ayıklanmaz. Sonra saklanan canlı yanıtlara bakılır. Canlı sorgu Türkçe
+küçük harfle gider, yanıt başlıktaki yazımla saklanır. Boş canlı yanıtlar bir gün, öteki canlı
+yanıtlar yenileriyle değiştirilene kadar saklanır. TDK yanıt vermezse **ozel.sozluk.gov.tr'de aç**
+bağlantısı çıkar.
 Anahtar kapalıyken bu özelliğin hiçbir isteği yapılmaz.
 
 ### Dar ve geniş görünüm

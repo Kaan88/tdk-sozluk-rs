@@ -75,11 +75,14 @@ pub struct Other {
     pub installed: Option<download::OzelSnapshot>,
     pub file_size: Option<u64>,
     pub update: Option<download::OzelEvent>,
-    pub queued_check: bool,
-    pub busy: bool,
+    has_files: bool,
+    queued_check: bool,
+    check: Option<Arc<AtomicBool>>,
     pub enabled: Arc<AtomicBool>,
     generation: Arc<AtomicU64>,
     index_generation: u64,
+    index_jobs: usize,
+    delete_pending: bool,
     store: Option<ozel::Store>,
     index: ozel::Index,
     proxy: Option<Proxy<Msg>>,
@@ -89,12 +92,20 @@ pub struct Other {
 }
 
 impl Other {
-    pub fn load(&mut self, dir: Option<&Path>) {
-        self.store = dir.map(ozel::Store::open);
+    pub fn read_snapshot_files(&mut self, dir: Option<&Path>) {
+        self.has_files = dir.is_some_and(download::has_ozel_files);
         self.installed = dir.and_then(download::ozel_installed);
         self.file_size = dir
             .and_then(|d| d.join(download::OZEL.file).metadata().ok())
             .map(|m| m.len());
+    }
+
+    pub fn load(&mut self, dir: Option<&Path>) {
+        if self.delete_pending {
+            return;
+        }
+        self.store = dir.map(ozel::Store::open);
+        self.read_snapshot_files(dir);
         self.index = ozel::Index::default();
         self.index_generation += 1;
         if self.file_size.is_some()
@@ -102,11 +113,82 @@ impl Other {
         {
             let path = dir.join(download::OZEL.file);
             let id = self.index_generation;
+            self.index_jobs += 1;
             std::thread::spawn(move || {
+                // Index::load's SQLite handle is closed before sending completion.
                 let index = ozel::Index::load(&path).unwrap_or_default();
                 proxy.send(Msg::OzelIndex(id, index));
             });
         }
+    }
+
+    pub fn busy(&self) -> bool {
+        self.check.is_some()
+    }
+
+    pub fn can_delete(&self) -> bool {
+        self.has_files && !self.busy() && !self.delete_pending
+    }
+
+    pub fn can_check(&self) -> bool {
+        !self.busy() && !self.delete_pending
+    }
+
+    pub fn begin_check(&mut self) -> Option<Arc<AtomicBool>> {
+        if !self.can_check() {
+            return None;
+        }
+        let check = Arc::new(AtomicBool::new(true));
+        self.check = Some(check.clone());
+        self.queued_check = false;
+        self.update = Some(download::OzelEvent::Checking);
+        Some(check)
+    }
+
+    fn cancel_check(&mut self) {
+        if let Some(check) = &self.check {
+            check.store(false, Ordering::Relaxed);
+        }
+        self.queued_check = false;
+    }
+
+    fn download_event(&mut self, event: download::OzelEvent) -> Option<download::OzelEvent> {
+        use download::OzelEvent as E;
+        let cancelled = self
+            .check
+            .as_ref()
+            .is_some_and(|c| !c.load(Ordering::Relaxed));
+        if matches!(event, E::Checking | E::Progress(..)) {
+            return (!cancelled).then_some(event);
+        }
+        self.check = None;
+        if cancelled || matches!(event, E::Cancelled) {
+            self.queued_check = self.enabled.load(Ordering::Relaxed);
+            return Some(E::Cancelled);
+        }
+        Some(event)
+    }
+
+    fn request_delete(&mut self) {
+        self.delete_pending = true;
+        self.queued_check = false;
+        self.store = None;
+        self.index = ozel::Index::default();
+        self.index_generation += 1;
+        self.rows.clear();
+        self.generation.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn finish_delete(&mut self, dir: Option<&Path>) -> bool {
+        if !self.delete_pending || self.index_jobs != 0 {
+            return false;
+        }
+        self.delete_pending = false;
+        self.update = dir
+            .and_then(|dir| download::delete_ozel(dir).err())
+            .map(|err| download::OzelEvent::Failed(err.to_string()));
+        self.read_snapshot_files(dir);
+        true
     }
 
     pub fn release_memory(&self) {
@@ -239,7 +321,7 @@ impl Other {
             // The snapshot might have arrived while TDK was replying. A definitive local answer
             // will have already replaced this pending row.
             row.state = match answer {
-                Ok(records) => State::Found(Answer::new(d, word, records, String::new(), false)),
+                Ok(records) => State::Found(Answer::new(records, String::new(), false)),
                 Err(_) => State::Failed,
             };
             row.prepare();
@@ -247,6 +329,7 @@ impl Other {
     }
 
     pub fn accept_index(&mut self, id: u64, index: ozel::Index) -> bool {
+        self.index_jobs -= 1;
         if self.enabled.load(Ordering::Relaxed) && id == self.index_generation {
             self.index = index;
             true
@@ -444,8 +527,11 @@ impl Sozluk {
 
     pub fn ozel_event(&mut self, cx: &mut Cx<'_, Msg>, event: download::OzelEvent) {
         use download::OzelEvent as E;
-        if !matches!(event, E::Checking | E::Progress(..)) {
-            self.other.busy = false;
+        let Some(event) = self.other.download_event(event) else {
+            return;
+        };
+        if !self.other.busy() {
+            self.other.read_snapshot_files(self.data_dir.as_deref());
         }
         if self.prefs.ozel {
             self.other.update = Some(if matches!(event, E::Ready) {
@@ -459,9 +545,6 @@ impl Sozluk {
                     Some(Err(e)) => E::Failed(e),
                     _ => event,
                 }
-            } else if matches!(event, E::Current) {
-                self.other.installed = self.data_dir.as_deref().and_then(download::ozel_installed);
-                event
             } else {
                 event
             });
@@ -471,7 +554,7 @@ impl Sozluk {
     }
 
     pub fn maybe_ozel_check(&mut self, cx: &mut Cx<'_, Msg>) {
-        if self.other.queued_check && !self.other.busy && !self.dict_busy {
+        if self.other.queued_check && self.other.can_check() && !self.dict_busy {
             self.other.queued_check = false;
             self.start_ozel_check(cx);
         }
@@ -482,19 +565,28 @@ impl Sozluk {
             return;
         }
         if self.dict_busy {
-            self.other.queued_check = !self.other.busy;
+            self.other.queued_check = self.other.can_check();
             return;
         }
-        if !self.other.busy
-            && let Some(dir) = self.data_dir.clone()
+        if let Some(dir) = self.data_dir.clone()
+            && let Some(check) = self.other.begin_check()
         {
-            self.other.busy = true;
-            self.other.update = Some(download::OzelEvent::Checking);
-            let (proxy, enabled) = (cx.proxy(), self.other.enabled.clone());
+            let proxy = cx.proxy();
             std::thread::spawn(move || {
-                download::run_ozel(&dir, &enabled, None, &|e| proxy.send(Msg::OzelDownload(e)))
+                download::run_ozel(&dir, &check, None, &|e| proxy.send(Msg::OzelDownload(e)))
             });
         }
+    }
+
+    pub fn finish_ozel_delete(&mut self) -> bool {
+        if !self.other.finish_delete(self.data_dir.as_deref()) {
+            return false;
+        }
+        self.reload_ozel();
+        if self.showing_results() {
+            self.rebuild_results();
+        }
+        true
     }
 
     pub fn activate_ozel(&mut self, cx: &mut Cx<'_, Msg>, hit: Hit) {
@@ -508,7 +600,8 @@ impl Sozluk {
                 self.other.previews.clear();
                 if self.prefs.ozel {
                     if let Some(dir) = &self.data_dir
-                        && !self.other.busy
+                        && self.other.can_check()
+                        && self.other.index_jobs == 0
                     {
                         download::install_extra_pending(dir, &download::OZEL);
                     }
@@ -518,7 +611,7 @@ impl Sozluk {
                     self.other.store = None;
                     self.other.index = ozel::Index::default();
                     self.other.update = None;
-                    self.other.queued_check = false;
+                    self.other.cancel_check();
                     if let Some(word) = self.current.clone() {
                         self.lookup = self.store.lookup(&word);
                         self.refresh_notes();
@@ -532,19 +625,9 @@ impl Sozluk {
                 self.prefs.save();
             }
             Hit::OzelCheck => self.start_ozel_check(cx),
-            Hit::OzelDelete if self.prefs.ozel && !self.other.busy => {
-                self.other.store = None;
-                self.other.rows.clear();
-                self.other.generation.fetch_add(1, Ordering::Relaxed);
-                if let Some(dir) = &self.data_dir
-                    && let Err(why) = download::delete_ozel(dir)
-                {
-                    self.other.update = Some(download::OzelEvent::Failed(why));
-                } else {
-                    self.other.update = None;
-                }
-                self.reload_ozel();
-                if self.showing_results() {
+            Hit::OzelDelete if self.other.can_delete() => {
+                self.other.request_delete();
+                if !self.finish_ozel_delete() && self.showing_results() {
                     self.rebuild_results();
                 }
             }
@@ -604,6 +687,83 @@ impl Sozluk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_back_on_requeues_a_check_after_its_old_worker_stops() {
+        use download::OzelEvent as E;
+        let mut other = Other::default();
+        other.enabled.store(true, Ordering::Relaxed);
+        let old = other.begin_check().unwrap();
+        other.enabled.store(false, Ordering::Relaxed);
+        other.cancel_check();
+        other.enabled.store(true, Ordering::Relaxed);
+        assert!(!old.load(Ordering::Relaxed), "the old worker cannot resume");
+        assert!(other.begin_check().is_none(), "no overlapping download");
+        assert!(other.download_event(E::Progress(42, None)).is_none());
+        assert!(matches!(
+            other.download_event(E::Cancelled),
+            Some(E::Cancelled)
+        ));
+        assert!(other.queued_check);
+        assert!(other.can_check());
+        let retry = other.begin_check().unwrap();
+        assert!(retry.load(Ordering::Relaxed));
+        assert!(!other.queued_check);
+        other.enabled.store(false, Ordering::Relaxed);
+        other.cancel_check();
+        // A terminal message already queued before the toggle is also stale.
+        assert!(matches!(other.download_event(E::Ready), Some(E::Cancelled)));
+        assert!(!other.queued_check);
+    }
+
+    #[test]
+    fn delete_is_available_off_for_a_sidecar_and_waits_for_all_index_jobs() {
+        let dir = std::env::temp_dir().join(format!("sozluk-ozel-delete-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let stale = dir.join("ozel.sqlite.download");
+        std::fs::write(&stale, b"partial download").unwrap();
+        let mut other = Other::default();
+        other.read_snapshot_files(Some(&dir));
+        assert!(!other.enabled.load(Ordering::Relaxed));
+        assert_eq!(other.file_size, None);
+        assert!(other.can_delete());
+
+        let path = dir.join("ozel.sqlite");
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute("CREATE TABLE fixture(dummy)", [])
+            .unwrap();
+        let index_handle = ozel::open_file(&path).unwrap();
+        #[cfg(windows)]
+        assert!(
+            download::delete_ozel(&dir).is_err(),
+            "SQLite locks deletion on Windows"
+        );
+        other.index_jobs = 2;
+        other.request_delete();
+        assert!(!other.can_delete());
+        assert!(!other.finish_delete(Some(&dir)));
+        assert!(!other.accept_index(0, ozel::Index::default()));
+        assert!(!other.finish_delete(Some(&dir)));
+        assert!(path.exists() && stale.exists());
+        drop(index_handle); // the last worker releases SQLite before sending completion
+        assert!(!other.accept_index(0, ozel::Index::default()));
+        assert!(other.finish_delete(Some(&dir)));
+        assert!(!path.exists() && !stale.exists());
+        assert!(!other.can_delete());
+        assert!(other.update.is_none());
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn a_live_ads_answer_keeps_records_outside_the_searched_whole_word() {
+        let mut other = Other::default();
+        other.enabled.store(true, Ordering::Relaxed);
+        other.rows.push(Row::new(Dict::Ads, State::Pending, true));
+        let records = vec![serde_json::json!({"sozum":"bukalemun gibi"})];
+        other.answer(0, "kalem", Dict::Ads, Ok(records.clone()));
+        assert!(matches!(&other.rows[0].state, State::Found(answer) if answer.records == records));
+    }
 
     #[test]
     fn a_scoped_enter_lists_matches_unless_a_suggestion_was_picked() {

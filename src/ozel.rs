@@ -12,7 +12,9 @@ use crate::dict::encode;
 use crate::lang::tl;
 use crate::turkish::{lower, search_key};
 
+mod audio;
 mod entries;
+pub use audio::play;
 pub use entries::{Entry, Group, render};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -277,15 +279,7 @@ pub struct Answer {
 }
 
 impl Answer {
-    pub fn new(d: Dict, w: &str, mut records: Vec<Value>, fetched: String, seed: bool) -> Self {
-        if d == Dict::Ads && !seed {
-            let key = seed_key(w);
-            records.retain(|r| {
-                ["sozum", "anahtar"]
-                    .iter()
-                    .any(|k| contains_tokens(&seed_key(&entries::text(r, k)), &key))
-            });
-        }
+    pub fn new(records: Vec<Value>, fetched: String, seed: bool) -> Self {
         Self {
             records,
             historical: seed || fetched.starts_with("seed"),
@@ -354,13 +348,7 @@ impl Store {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .ok()?;
-        Some(Answer::new(
-            d,
-            word,
-            parse(json.as_bytes()).ok()?,
-            fetched,
-            false,
-        ))
+        Some(Answer::new(parse(json.as_bytes()).ok()?, fetched, false))
     }
 
     pub fn remember(&self, word: &str, d: Dict, records: &[Value]) {
@@ -427,7 +415,7 @@ fn published(c: &Connection, word: &str, d: Dict) -> Result<Option<Answer>, Stri
         )?)?,
         _ => return Err(format!("unknown status: {status}")),
     };
-    Ok(Some(Answer::new(d, word, records, fetched, false)))
+    Ok(Some(Answer::new(records, fetched, false)))
 }
 
 fn first_preview(d: Dict, record: &Value) -> Option<String> {
@@ -484,7 +472,7 @@ fn seed(c: &Connection, word: &str, d: Dict) -> rusqlite::Result<Option<Answer>>
             }
         }
     }
-    Ok((!records.is_empty()).then(|| Answer::new(d, word, records, fetched, true)))
+    Ok((!records.is_empty()).then(|| Answer::new(records, fetched, true)))
 }
 
 #[derive(Debug)]
@@ -685,92 +673,5 @@ fn audio_url(code: &str) -> Option<String> {
     .then(|| format!("{API}/ses/{code}.wav"))
 }
 
-pub fn play(code: &str) -> Result<(), String> {
-    let url = audio_url(code).ok_or("invalid audio code")?;
-    let reply = request(&url).call().map_err(|e| e.to_string())?;
-    let bytes = read_limited(reply.into_reader(), MAX_REPLY)?;
-    if !valid_wav(&bytes) {
-        return Err("not WAV audio".into());
-    }
-    play_wav(&bytes)
-}
-
-fn valid_wav(bytes: &[u8]) -> bool {
-    if bytes.len() < 12
-        || &bytes[..4] != b"RIFF"
-        || &bytes[8..12] != b"WAVE"
-        || u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize != bytes.len() - 8
-    {
-        return false;
-    }
-    let mut chunks = &bytes[12..];
-    let (mut fmt, mut data) = (false, false);
-    while let Some((head, rest)) = chunks.split_first_chunk::<8>() {
-        let n = u32::from_le_bytes(head[4..].try_into().unwrap()) as usize;
-        let Some((body, tail)) = rest.split_at_checked(n.saturating_add(n % 2)) else {
-            return false;
-        };
-        match &head[..4] {
-            b"fmt " if n >= 16 => {
-                // Standard PCM only: no legacy native codecs for remote data.
-                fmt = body[..2] == [1, 0];
-            }
-            b"data" => data = n > 0,
-            _ => {}
-        }
-        chunks = tail;
-    }
-    chunks.is_empty() && fmt && data
-}
-
-#[cfg(windows)]
-fn play_wav(bytes: &[u8]) -> Result<(), String> {
-    #[link(name = "winmm")]
-    unsafe extern "system" {
-        fn PlaySoundW(sound: *const u16, module: *const std::ffi::c_void, flags: u32) -> i32;
-    }
-    // SND_MEMORY | SND_NODEFAULT, synchronous: the buffer outlives playback.
-    let ok = unsafe { PlaySoundW(bytes.as_ptr().cast(), std::ptr::null(), 0x0006) };
-    (ok != 0)
-        .then_some(())
-        .ok_or_else(|| "could not play WAV audio".into())
-}
-
 #[cfg(test)]
 mod tests;
-
-#[cfg(not(windows))]
-fn play_wav(bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    // afplay needs a path; aplay accepts one too. create_new keeps an existing file untouched.
-    let name = format!(
-        "sozluk-audio-{}-{}.wav",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    );
-    let path = std::env::temp_dir().join(name);
-    let mut file = std::fs::File::create_new(&path).map_err(|e| e.to_string())?;
-    let written = file.write_all(bytes);
-    drop(file);
-    let result = written.map(|()| {
-        let commands: &[&str] = if cfg!(target_os = "macos") {
-            &["afplay"]
-        } else {
-            &["pw-play", "paplay", "aplay"]
-        };
-        commands.iter().any(|command| {
-            std::process::Command::new(command)
-                .arg(&path)
-                .status()
-                .is_ok_and(|s| s.success())
-        })
-    });
-    let _ = std::fs::remove_file(path);
-    if result.unwrap_or(false) {
-        Ok(())
-    } else {
-        Err("could not play WAV audio".into())
-    }
-}

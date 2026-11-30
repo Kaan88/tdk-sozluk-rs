@@ -552,19 +552,57 @@ fn refresh_ozel_record(
     Ok(())
 }
 
-pub fn delete_ozel(dir: &Path) -> Result<(), String> {
-    for path in ["", ".new", ".new.json", ".download", ".prev"]
-        .map(|suffix| OZEL.path(dir, suffix))
-        .into_iter()
-        .chain([dir.join("ozel-snapshot.json")])
-    {
-        match std::fs::remove_file(path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.to_string()),
-        }
+fn remove_if_present(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
     }
-    Ok(())
+}
+
+/// Called once before opening the snapshot, even when the dictionaries are switched off.
+pub fn clean_ozel_startup(dir: &Path) {
+    let _ = remove_if_present(&OZEL.path(dir, ".download"));
+    if OZEL.path(dir, "").is_file() {
+        let _ = remove_if_present(&OZEL.path(dir, ".prev"));
+    }
+}
+
+fn ozel_files(dir: &Path) -> std::io::Result<impl Iterator<Item = std::io::Result<PathBuf>>> {
+    Ok(std::fs::read_dir(dir)?.filter_map(|entry| match entry {
+        Ok(entry)
+            if entry
+                .file_name()
+                .as_encoded_bytes()
+                .starts_with(OZEL.file.as_bytes()) =>
+        {
+            match entry.file_type() {
+                Ok(kind) if kind.is_file() || kind.is_symlink() => Some(Ok(entry.path())),
+                Ok(_) => None,
+                Err(e) => Some(Err(e)),
+            }
+        }
+        Ok(_) => None,
+        Err(e) => Some(Err(e)),
+    }))
+}
+
+pub fn has_ozel_files(dir: &Path) -> bool {
+    ozel_files(dir).is_ok_and(|mut files| files.any(|file| file.is_ok()))
+}
+
+pub fn delete_ozel(dir: &Path) -> std::io::Result<()> {
+    // Don't remove SQLite sidecars if the database itself is still locked.
+    remove_if_present(&OZEL.path(dir, ""))?;
+    match ozel_files(dir) {
+        Ok(files) => {
+            for file in files {
+                remove_if_present(&file?)?;
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    remove_if_present(&dir.join("ozel-snapshot.json"))
 }
 
 /// Run last, with the status from the main worker, or by itself for the specialised card.
@@ -651,7 +689,10 @@ fn fetch_ozel<R: Read>(
     };
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let part = OZEL.path(dir, ".download");
-    let result = stream_ozel(gz, &part, &snap.sha256, MAX_OZEL, allowed).and_then(|()| {
+    let result = stream_ozel(gz, &part, &snap.sha256, MAX_OZEL, allowed).and_then(|complete| {
+        if !complete {
+            return Ok(OzelEvent::Cancelled);
+        }
         check_extra(&part, &OZEL)?;
         if !allowed() {
             return Ok(OzelEvent::Cancelled);
@@ -669,13 +710,14 @@ fn fetch_ozel<R: Read>(
     result
 }
 
+/// Returns false for cancellation, separately from I/O or validation failures.
 fn stream_ozel(
     gz: impl Read,
     path: &Path,
     hex: &str,
     max: u64,
     allowed: &dyn Fn() -> bool,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     use std::io::{BufWriter, Write};
     let mut out = BufWriter::new(std::fs::File::create(path).map_err(|e| e.to_string())?);
     let mut gz = flate2::read::MultiGzDecoder::new(gz);
@@ -699,6 +741,7 @@ fn stream_ozel(
                 .into_inner()
                 .map_err(|e| e.to_string())?
                 .sync_all()
+                .map(|()| true)
                 .map_err(|e| e.to_string());
         }
         size += n as u64;
@@ -708,7 +751,7 @@ fn stream_ozel(
         hash.update(&buf[..n]);
         out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
     }
-    Err("download cancelled".into())
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -727,6 +770,56 @@ mod tests {
         let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         e.write_all(data).unwrap();
         e.finish().unwrap()
+    }
+
+    #[test]
+    fn ozel_startup_cleans_partials_but_keeps_a_lone_previous_file() {
+        let dir = temp("ozel-startup");
+        let path = |suffix| OZEL.path(&dir, suffix);
+        let write = |suffix| std::fs::write(path(suffix), b"fixture").unwrap();
+        for suffix in [".download", ".prev", ".new", ".new.json"] {
+            write(suffix);
+        }
+        clean_ozel_startup(&dir);
+        assert!(!path(".download").exists());
+        assert!(path(".prev").exists());
+        write("");
+        write(".download");
+        clean_ozel_startup(&dir);
+        assert!(!path(".download").exists());
+        assert!(!path(".prev").exists());
+        for suffix in ["", ".new", ".new.json"] {
+            assert!(path(suffix).exists());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ozel_cancellation_stays_cancelled_even_if_the_switch_is_back_on() {
+        let dir = temp("ozel-cancel");
+        let bytes = gz(b"never installed");
+        let status = serde_json::json!({
+            "written": "2026-11-30 12:30:00",
+            "ozel": {"sha256": sha(b"never installed")}
+        });
+        let switched_off = std::cell::Cell::new(false);
+        let result = fetch_ozel(
+            &dir,
+            &status.to_string(),
+            &|| !switched_off.replace(false),
+            |event| {
+                assert!(matches!(event, OzelEvent::Progress(0, _)));
+                switched_off.set(true);
+            },
+            || Ok((&bytes[..], None)),
+        );
+        assert!(
+            !switched_off.get(),
+            "stream observed the switch turning off"
+        );
+        assert!(matches!(result, Ok(OzelEvent::Cancelled)));
+        assert!(!has_ozel_files(&dir));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -837,14 +930,16 @@ mod tests {
         let out = d.join("large.sqlite.download");
         #[cfg(windows)]
         let before = working_set();
-        stream_ozel(
-            std::fs::File::open(&gz_path).unwrap(),
-            &out,
-            &hex,
-            MAX_OZEL,
-            &|| true,
-        )
-        .unwrap();
+        assert!(
+            stream_ozel(
+                std::fs::File::open(&gz_path).unwrap(),
+                &out,
+                &hex,
+                MAX_OZEL,
+                &|| true,
+            )
+            .unwrap()
+        );
         assert_eq!(std::fs::metadata(&out).unwrap().len(), SIZE);
         #[cfg(windows)]
         {

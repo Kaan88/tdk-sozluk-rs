@@ -119,18 +119,19 @@ runner. Unverified:
   all eight positive answers, 24,289 seed records, and 451,973 public-list words. The sample
   did not ship a `status.json`; screenshot coverage was derived from its counts. A synthetic
   170 MiB stream tested unpacking, not index performance on a full production snapshot.
-- No test called TDK or the crawl server. The actual endpoint response/timeout behavior, WAV
-  playback (Linux uses `pw-play`, `paplay` or `aplay`), and Windows/macOS/Linux audio behavior have
-  not been exercised. The Linux and macOS UI has not been run.
+- No automated test calls TDK or the crawl server. MP3 decoding and PCM WAV validation are covered
+  with a generated fixture. A manual check fetched only `k0682.wav`: it was MP3 despite the
+  `audio/wav` header, and Windows PlaySound accepted the decoded PCM. Audible output, the in-app
+  click path with real data, and other live endpoint/timeout behavior are unverified. macOS uses
+  `afplay`; Linux needs `pw-play`, `paplay` or `aplay`. Neither platform was run.
 - Windows screenshots were taken from the application's renderer with scripted demo states;
   physical mouse and keyboard interaction, including the OS's Alt+Down delivery, was not checked.
 - The public list has no dictionary membership and contains `Aba` but not `aba`, the exact key
   of the positive Tarama row. Known snapshot and seed headwords supplement the list; a single
   scope uses only locally known headwords for that dictionary. The list includes mixed Latin/Arabic
-  strings as well
-  as entirely Arabic words; neither is offered as a suggestion.
-- Of the 17 raw ADS records for `kalem`, `bukalemun` is a substring match and `kâğıt kaleme
-  sarılmak` has `anahtar: kâğıt`, not the whole word `kalem`. Neither is shown for that lookup.
+  strings as well as entirely Arabic words; neither is offered as a suggestion.
+- The `kalem` ADS snapshot shows all 17 records, including `bukalemun` and `kâğıt kaleme sarılmak`.
+  Live ADS answers also keep every record; only historical seed searches use whole-word matching.
 - Köken Bilgisi and Osmanlıca have no positive sample rows, so their generic rendering remains.
   Tarama `resim` is a reference (`1_1` in the sample), not an image URL; its resolution and
-  `seskod`/WAV formats remain unverified.
+  which dictionaries actually return `seskod` remain unverified.

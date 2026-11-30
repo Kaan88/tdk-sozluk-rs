@@ -473,16 +473,13 @@ fn plain(mut s: &str) -> String {
             }
         }
         if let Some(after) = s.strip_prefix('&')
-            && let Some((name, tail)) = after
-                .get(..after.len().min(16))
-                .unwrap_or(after)
-                .split_once(';')
-            && let Some(c) = entity(name)
+            && let Some(end) = after.as_bytes().iter().take(16).position(|&b| b == b';')
+            && let Some(c) = entity(&after[..end])
         {
             if skip.is_none() {
                 out.push(c);
             }
-            s = tail;
+            s = &after[end + 1..];
             continue;
         }
         let c = s.chars().next().unwrap();
@@ -496,4 +493,27 @@ fn plain(mut s: &str) -> String {
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain;
+
+    #[test]
+    fn entities_do_not_truncate_the_rest_of_the_text() {
+        let tail = "b and the rest of the sentence, including Türkçe.";
+        for (entity, decoded) in [
+            ("&amp;", "&"),
+            ("&nbsp;", " "),
+            ("&#231;", "ç"),
+            ("&#x15F;", "ş"),
+        ] {
+            assert_eq!(
+                plain(&format!("a{entity}{tail}")),
+                format!("a{decoded}{tail}")
+            );
+        }
+        assert_eq!(plain("a&amp;b123456789ş son"), "a&b123456789ş son");
+        assert_eq!(plain("a&unknown; and the rest"), "a&unknown; and the rest");
+    }
 }

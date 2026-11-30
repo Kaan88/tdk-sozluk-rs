@@ -830,16 +830,13 @@ pub(super) fn settings(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, mut card: Re
     let x = card.x + 14.0;
     let width = card.w - 28.0;
     let mut x_chip = x;
-    let status_space = if on
-        && matches!(
-            s.other.update,
-            Some(
-                OzelEvent::Checking
-                    | OzelEvent::Progress(..)
-                    | OzelEvent::Failed(_)
-                    | OzelEvent::Unpublished
-            )
-        ) {
+    let failed = matches!(s.other.update, Some(OzelEvent::Failed(_)));
+    let status_space = if failed
+        || on
+            && matches!(
+                s.other.update,
+                Some(OzelEvent::Checking | OzelEvent::Progress(..) | OzelEvent::Unpublished)
+            ) {
         9.0
     } else {
         0.0
@@ -1006,11 +1003,7 @@ pub(super) fn settings(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, mut card: Re
                 x,
                 data_y + 63.0,
                 &status,
-                if matches!(s.other.update, Some(OzelEvent::Failed(_))) {
-                    pal.warn
-                } else {
-                    pal.muted
-                },
+                if failed { pal.warn } else { pal.muted },
                 width,
             );
         }
@@ -1019,6 +1012,17 @@ pub(super) fn settings(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, mut card: Re
         line(p, data_y, tl("Önbellekteki söz", "Cached words"), "—");
         line(p, data_y + 21.0, tl("Dosya", "File"), "ozel.sqlite");
         line(p, data_y + 42.0, tl("Son güncelleme", "Last updated"), "—");
+        if let Some(OzelEvent::Failed(why)) = &s.other.update {
+            p.text(
+                Face::Ui,
+                11.5,
+                x,
+                data_y + 63.0,
+                &tf!("Olmadı: {why}", "Failed: {why}"),
+                pal.warn,
+                width,
+            );
+        }
     }
     p.text(
         Face::Ui,
@@ -1070,12 +1074,12 @@ pub(super) fn settings(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, mut card: Re
         (
             tl("Şimdi denetle", "Check now"),
             Hit::OzelCheck,
-            on && !s.other.busy,
+            on && s.other.can_check(),
         ),
         (
             tl("Dosyayı sil", "Delete file"),
             Hit::OzelDelete,
-            on && !s.other.busy && s.other.file_size.is_some(),
+            s.other.can_delete(),
         ),
     ] {
         let bw = w::text_button_w(p, label);

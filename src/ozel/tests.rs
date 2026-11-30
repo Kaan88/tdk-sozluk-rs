@@ -65,10 +65,13 @@ fn published_positive_and_negative_then_seed_then_live_and_expiry() {
     let a = Dict::Ads;
     let st = Store::open(&f.0);
     let get = |word, d| st.lookup(word, d).unwrap().unwrap();
-    let live = json!([{"sozum":"kalem tutmak","anlami":"live"}]);
+    let live = json!([
+        {"sozum":"kalem tutmak","anlami":"live"},
+        {"sozum":"bukalemun gibi olmak","anlami":"also live"},
+    ]);
     assert!(st.lookup("kalem", a).unwrap().is_none());
     st.remember("kalem", a, live.as_array().unwrap());
-    assert_eq!(get("kalem", a).records[0]["anlami"], "live");
+    assert_eq!(&get("kalem", a).records, live.as_array().unwrap());
     f.seed(
         a,
         "eli kalem tutmak",
@@ -102,8 +105,9 @@ fn published_positive_and_negative_then_seed_then_live_and_expiry() {
     );
     let published = get("kalem", a);
     assert!(published.historical);
-    assert_eq!(published.records.len(), 1);
-    assert_eq!(published.records[0]["anlami"], "published");
+    assert_eq!(published.records.len(), 2);
+    assert_eq!(published.records[0]["anlami"], "substring");
+    assert_eq!(published.records[1]["anlami"], "published");
 
     f.seed(Dict::Kisi, "Âlim", Some("kağıt"), json!([{"ad":"Âlim"}]));
     assert_eq!(get("kağıt", Dict::Kisi).records[0]["ad"], "Âlim");
@@ -468,10 +472,11 @@ fn real_payloads_keep_dictionary_specific_fields_and_layout_content() {
             .collect::<Vec<_>>()
     };
     let ads = rendered("kalem", Dict::Ads);
-    assert_eq!(ads.len(), 15);
+    assert_eq!(ads.len(), 17);
     assert_eq!(ads[0].group, Group::Proverb);
     assert_eq!(ads[1].group, Group::Idiom);
-    assert!(!ads.iter().any(|r| r.head.starts_with("bukalemun")));
+    assert!(ads.iter().any(|r| r.head.starts_with("bukalemun")));
+    assert!(ads.iter().any(|r| r.head == "kâğıt kaleme sarılmak"));
     assert!(ads[1].lines[1].quote && ads[1].lines[1].text.ends_with("— H. Taner."));
     let plays = ads.iter().find(|e| e.head == "kalem oynatmak").unwrap();
     assert!(plays.lines[1].quote && plays.lines[1].text.ends_with("— N. Cumalı."));

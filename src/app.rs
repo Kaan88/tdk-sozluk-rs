@@ -359,6 +359,7 @@ impl Sozluk {
             download::install_pending(d);
             download::install_extra_pending(d, &download::REPLACED);
             download::install_extra_pending(d, &download::HISTORY);
+            download::clean_ozel_startup(d);
             if prefs.ozel {
                 download::install_extra_pending(d, &download::OZEL);
             }
@@ -436,6 +437,8 @@ impl Sozluk {
         if s.prefs.ozel {
             s.other.enabled.store(true, Ordering::Relaxed);
             s.other.load(s.data_dir.as_deref());
+        } else {
+            s.other.read_snapshot_files(s.data_dir.as_deref());
         }
         if let Some(w) = s.prefs.last.clone() {
             s.open_word(&w, false);
@@ -505,11 +508,7 @@ impl Sozluk {
         }
         self.dict_busy = true;
         self.dict = Some(download::Event::Checking);
-        let ozel = (self.prefs.ozel && !self.other.busy).then(|| self.other.enabled.clone());
-        if ozel.is_some() {
-            self.other.busy = true;
-            self.other.update = Some(download::OzelEvent::Checking);
-        }
+        let ozel = self.prefs.ozel.then(|| self.other.begin_check()).flatten();
         let proxy = cx.proxy();
         std::thread::spawn(move || {
             let status = download::run(&dir, &|e| proxy.send(Msg::Dict(e)));
@@ -2091,6 +2090,9 @@ impl App for Sozluk {
             Msg::OzelIndex(id, index) => {
                 if self.other.accept_index(id, index) && self.showing_results() {
                     self.rebuild_results();
+                    cx.request_redraw_all();
+                }
+                if self.finish_ozel_delete() {
                     cx.request_redraw_all();
                 }
                 return;

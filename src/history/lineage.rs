@@ -397,17 +397,34 @@ pub(super) fn meaning_notes(
         })
         .collect();
 
+    if !steps.iter().any(|s| !s.gained && !s.lost.is_empty()) {
+        return out;
+    }
+    // A generic action gloss can still cover an old, narrower sense. An unresolved pointer
+    // likewise cannot establish an absence. Err on the side of not reporting a removal.
+    if now.plain.iter().any(|p| {
+        [" işi", " olma durumu"].iter().any(|tail| {
+            p.split_once(tail)
+                .is_some_and(|(what, _)| what.split_whitespace().count() <= 2)
+        })
+    }) {
+        return out;
+    }
+    let mut redirected = Vec::new();
+    for word in now.texts.iter().filter_map(|t| target(t)) {
+        let resolved: Vec<_> = lookup(&word)
+            .into_iter()
+            .flat_map(|e| e.meanings)
+            .filter(|m| target(&m.text).is_none())
+            .map(|m| plain(&m.text))
+            .filter(|p| !p.is_empty())
+            .collect();
+        if resolved.is_empty() {
+            return out;
+        }
+        redirected.extend(resolved);
+    }
     let current: Terms<'_> = now.plain.iter().flat_map(|p| terms(p)).collect();
-    let redirected = if steps.iter().any(|s| !s.gained && !s.lost.is_empty()) {
-        now.texts
-            .iter()
-            .filter_map(|t| target(t))
-            .flat_map(|word| lookup(&word))
-            .flat_map(|e| e.meanings.into_iter().map(|m| plain(&m.text)))
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
     let redirected: Terms<'_> = redirected.iter().flat_map(|p| terms(p)).collect();
     let mut told = HashSet::new();
     for (k, step) in steps
@@ -424,19 +441,12 @@ pub(super) fn meaning_notes(
             let p = &a.plain[i];
             let ts = terms(p);
             if p.is_empty()
-                || ts.is_empty()
+                || ts.len() < 2
                 || target(&a.texts[i]).is_some()
                 || ["karşıtı", "eş anlamlısı"].contains(&p.as_str())
-                || ts.len() <= 2
-                    && ts
-                        .iter()
-                        .any(|t| current.contains(t) || redirected.contains(t))
-                || ts
-                    .iter()
-                    .filter(|t| current.contains(*t) || redirected.contains(*t))
-                    .count()
-                    * 5
-                    >= ts.len() * 3
+                // Overlap below the proposed 60% threshold can still carry the entire sense:
+                // e.g. “Bir evin en geniş bölümü” vs. the modern guest room gloss under salon.
+                || ts.iter().any(|t| current.contains(t) || redirected.contains(t))
                 || a.texts[i].ends_with('…')
                 || chain[k + 1..]
                     .iter()

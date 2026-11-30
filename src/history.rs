@@ -1632,6 +1632,34 @@ mod tests {
     }
 
     #[test]
+    fn salon_and_son_nefes_are_not_removed_even_with_little_word_overlap() {
+        let _lang = english();
+        for (w, old, new, other) in [
+            (
+                "salon",
+                "Bir evin en geniş bölümü",
+                "Bir evde konukları ağırlamakta kullanılan en geniş oda",
+                "Dükkân, mağaza",
+            ),
+            (
+                "son nefes",
+                "Ölümden önceki son anda alınan nefes",
+                "Ölümden önce alınıp verilen soluk",
+                "Hayatın sonu",
+            ),
+        ] {
+            let h = db(
+                &[
+                    (w, "2007", "2007", "copy 2007", &[new, other, old]),
+                    (w, "2019", "2019", "copy 2019", &[new, other]),
+                ],
+                &[],
+            );
+            assert!(lines(&h, w, &[entry(w, &[new, other])]).is_empty());
+        }
+    }
+
+    #[test]
     fn two_headwords_are_each_compared_with_their_own_forms() {
         let _lang = english();
         let h = db(

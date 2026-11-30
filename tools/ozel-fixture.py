@@ -3,6 +3,8 @@
 import argparse
 import hashlib
 import json
+import re
+import shutil
 import sqlite3
 import zlib
 from pathlib import Path
@@ -23,7 +25,26 @@ def packed(rows):
     return zlib.compress(raw(rows).encode())
 
 
-def build(profile):
+def sha(path):
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def coverage(dir_, written=None):
+    path = dir_ / "ozel.sqlite"
+    with sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True) as db:
+        note = {
+            "sha256": sha(path),
+            "entries": db.execute("SELECT count(*) FROM ozel WHERE status='ok'").fetchone()[0],
+            "words_cached": db.execute("SELECT count(DISTINCT word) FROM ozel").fetchone()[0],
+            "words_total": db.execute("SELECT count(*) FROM ozel_words").fetchone()[0],
+            "seed": dict(db.execute("SELECT dictionary, count(*) FROM ozel_seed GROUP BY dictionary")),
+            "written": written or db.execute("SELECT max(fetched) FROM ozel").fetchone()[0] or "",
+        }
+    (dir_ / "ozel-snapshot.json").write_text(raw(note), encoding="utf-8")
+
+
+def build(profile, sample=None):
     dest = profile / "sozluk"
     dest.mkdir(parents=True, exist_ok=False)
     words = ["kalem", "ḳalemtıraş", "akım", "havaalanı", "hala", "kâğıt"]
@@ -55,18 +76,30 @@ def build(profile):
         gts.execute("INSERT INTO gts VALUES (?,?,?,?)", ("defter", "ok", packed([{
             "madde": "defter", "anlamlarListe": [{"anlam": "Yazı yazmak için bir araya getirilmiş kâğıt yaprakları."}],
         }]), DATE))
+        gts.execute("INSERT INTO gts VALUES (?,?,?,?)", ("cetvel", "ok", packed([{
+            "madde": "cetvel", "anlamlarListe": [{"anlam": "Düz çizgi çizmeye yarayan araç."}],
+        }]), DATE))
+        gts.execute("INSERT INTO gts VALUES (?,?,?,?)", ("Işıl", "notfound", packed([]), DATE))
     gts.close()
     (dest / "gts-snapshot.json").write_text(raw({
-        "sha256": hashlib.sha256((dest / "gts.sqlite").read_bytes()).hexdigest(),
+        "sha256": sha(dest / "gts.sqlite"),
         "written": DATE,
     }), encoding="utf-8")
+
+    if sample is not None:
+        # The sample has no status.json. For the demo only, derive matching metadata from
+        # the copied database. Never open the original with write access.
+        shutil.copyfile(sample, dest / "ozel.sqlite")
+        coverage(dest)
+        return
 
     db = sqlite3.connect(dest / "ozel.sqlite")
     with db:
         db.executescript("""
             CREATE TABLE ozel(word TEXT, dictionary TEXT, status TEXT, data BLOB, fetched TEXT,
                               PRIMARY KEY(word,dictionary));
-            CREATE TABLE ozel_seed(dictionary, headword, search_text, data, fetched);
+            CREATE TABLE ozel_seed(dictionary TEXT, headword TEXT, search_text TEXT, data TEXT, fetched TEXT);
+            CREATE TABLE ozel_words(word TEXT PRIMARY KEY);
         """)
         sayings = [
             ("âlim unutmuş, kalem unutmamış", "İnsan ne kadar bilgili olursa olsun her şeyi aklında tutamayacağı için unutulmaması istenilen şey mutlaka yazılmalıdır."),
@@ -111,21 +144,24 @@ def build(profile):
                     word, dictionary, "ok" if entries else "notfound", packed(entries), DATE,
                 ))
         for entry in ads:
+            folded = entry["sozum"].translate(str.maketrans("Iİ", "ıi")).lower().translate(str.maketrans("âîûô", "aiuo"))
+            folded = re.sub(r"[^a-zçğıöşü]+", " ", folded).strip()
             db.execute("INSERT INTO ozel_seed VALUES (?,?,?,?,'seed 2017-01-01')",
-                       ("ads", entry["sozum"], entry["anahtar"], raw([entry])))
+                       ("ads", entry["sozum"], folded, raw([entry])))
         db.execute("INSERT INTO ozel_seed VALUES (?,?,?,?,'seed 2017-01-01')", (
-            "kisi-ad", "Işıl", "Işıl", raw([{"ad": "Işıl", "cins": 2, "soyleyis": None,
-                                            "anlamlar": [{"koken": "Türkçe", "anlam": "Parıltı", "cins": 2}]}]),
+            "kisi-ad", "Işıl", "ışıl", raw([{"ad": "Işıl", "cins": 2, "soyleyis": None,
+                                             "anlamlar": [{"koken": "Türkçe", "anlam": "Parıltı", "cins": 2}]}]),
         ))
+        db.executemany("INSERT INTO ozel_words VALUES (?)", [(w,) for w in sorted(set(
+            words + ["Işıl", "kalem balığı", "قلم"] + [e["sozum"] for e in ads]
+        ))])
     db.close()
-    (dest / "ozel-snapshot.json").write_text(raw({
-        "sha256": hashlib.sha256((dest / "ozel.sqlite").read_bytes()).hexdigest(),
-        "entries": sum(map(len, rows.values())) + len(ads) + 1,
-        "written": DATE,
-    }), encoding="utf-8")
+    coverage(dest, DATE)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profile", type=Path, help="temporary LOCALAPPDATA root; its sozluk directory must not exist")
-    build(parser.parse_args().profile)
+    parser.add_argument("--sample", type=Path, help="copy this real ozel.sqlite into the temporary profile")
+    args = parser.parse_args()
+    build(args.profile, args.sample)

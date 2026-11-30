@@ -85,18 +85,24 @@ görünümünde, örneğin, atasözleri ve deyimler ayrı başlıklar altında t
 **Son bakılanlar**'a `kalem · ADS` biçiminde eklenir. **✕** veya **Tümünde ara** kapsamı kaldırır;
 uygulama yeniden açıldığında kapsam yine **Tümü**'dür.
 
-Önerilerde yalnızca dosyadaki başlıklar vardır; yayımlanmamış TDK listesinden sözcük eklenmez.
-Öneriyi tıklamak veya oklarla seçmek onu açar. Daraltılmış öbür sözlük aramasında öneri seçmeden
-Enter'a basmak yazılan sözü arar. Ayarlar'da hangi sözlüklerin gösterileceğini seçebilirsiniz;
-Osmanlıca başta gizlidir. Aynı kartta indirme ilerlemesi, sunucunun bildirdiği madde sayısı,
-**Şimdi denetle** ve **Dosyayı sil** bulunur. Dosyayı silmek başka bir sözlüğü ya da saklanan canlı
-yanıtları silmez. Bu karttaki elle denetim yalnızca öbür sözlüklerin dosyasını denetler.
+**Tümü** ve **Öbür sözlükler** önerilerinde `ozel_words`, yani dosyadaki TDK ortak sözcük listesi
+de kullanılır. Arap harfli sözcükler önerilmez. Bu listede hangi sözcüğün hangi sözlüğe ait olduğu
+yazmadığı için tek sözlük kapsamında yalnızca o sözlükte bulunduğu bilinen başlıklar önerilir.
+Öneriyi tıklamak veya oklarla seçip Enter'a basmak onu açar. Tek sözlükte veya **Öbür sözlükler**
+kapsamında öneri seçmeden Enter'a basmak yazılan sözü arar. Ayarlar'da hangi sözlüklerin
+gösterileceğini seçebilirsiniz; Osmanlıca başta gizlidir. Aynı kartta **Önbellekteki söz** satırı,
+sunucunun bildirdiği önbellekteki ve toplam söz sayılarını gösterir. İndirme sırasında ilerleme
+çubuğu indirilen baytları gösterir. **Şimdi denetle** yalnızca bu dosyayı denetler; **Dosyayı sil**
+başka bir sözlüğü ya da saklanan canlı yanıtları silmez.
 
-İstenen söz önce indirilen dosyada, ardından Atasözleri ve Deyimler ya da Kişi Adları'nın eski
-derlemesinde ve son olarak saklanan canlı yanıtlarda aranır. Bunlarda bir yanıt yoksa Sözlük
-yalnızca o arama için TDK'nin özel sözlüklerine sorar. Boş canlı yanıtlar bir gün, öteki canlı
-yanıtlar yenileriyle değiştirilene kadar saklanır. TDK yanıt vermezse **ozel.sozluk.gov.tr'de aç**
-bağlantısı çıkar. Anahtar kapalıyken bu özelliğin hiçbir isteği yapılmaz.
+İstenen söz önce indirilen dosyada, başlıkta göründüğü yazımla aranır. Dosyada “bulunamadı” kaydı
+varsa o sözlük için hiçbir şey gösterilmez ve TDK'ye tekrar sorulmaz. Kayıt yoksa Atasözleri ve
+Deyimler ya da Kişi Adları'nın eski derlemesine bakılır: Türkçe küçük harfe indirgenen ve düzeltme
+işaretleri katlanan sorgu, `search_text` alanındaki tam sözcüklerle karşılaştırılır; anlamlar
+aranmaz. Sonra saklanan canlı yanıtlara bakılır. Canlı sorgu Türkçe küçük harfle gider, yanıt
+başlıktaki yazımla saklanır. Boş canlı yanıtlar bir gün, öteki canlı yanıtlar yenileriyle
+değiştirilene kadar saklanır. TDK yanıt vermezse **ozel.sozluk.gov.tr'de aç** bağlantısı çıkar.
+Anahtar kapalıyken bu özelliğin hiçbir isteği yapılmaz.
 
 ### Dar ve geniş görünüm
 
@@ -378,7 +384,8 @@ açılıştan 1,5 sn sonra değiştirir. Aynı seçenekler `--demo` olmadan da g
 ona devredilir.
 
 Öbür sözlüklerin çevrimdışı demosu için `python tools/ozel-fixture.py <geçici-klasör>` ile örnek
-dosyaları üretin. Windows'ta `LOCALAPPDATA`'yı bu klasöre, `SOZLUK_DB`'yi altındaki
+dosyaları üretin. `--sample <ozel.sqlite>` verirseniz gerçek örnek dosya geçici klasöre kopyalanır;
+asıl dosya değişmez. Windows'ta `LOCALAPPDATA`'yı bu klasöre, `SOZLUK_DB`'yi altındaki
 `sozluk/gts.sqlite` dosyasına yöneltin ve `sozluk --demo --demo-ozel --full --word kalem` çalıştırın.
 `--demo-ozel-pending` eksik bir söz için beklemeyi, `--demo-ozel-progress` Ayarlar'daki örnek
 indirme ilerlemesini ağsız gösterir. Yalnızca demoda, `--demo-shot <yol.png>` açılan pencerenin

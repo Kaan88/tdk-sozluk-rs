@@ -115,21 +115,22 @@ runner. Unverified:
 
 ## Öbür sözlükler / Other dictionaries
 
-- The publisher has not shipped `ozel.sqlite.gz` or its `status.json` stanza yet. Verification
-  used local schema fixtures only: distribution, real size (including whether the 1 GiB unpacked
-  cap suffices), indexing time and seed scan latency on the full corpus are unverified.
+- Distribution from the real server is unverified. The 28 MB sample was checked locally with
+  all eight positive answers, 24,289 seed records, and 451,973 public-list words. The sample
+  did not ship a `status.json`; screenshot coverage was derived from its counts. A synthetic
+  170 MiB stream tested unpacking, not index performance on a full production snapshot.
 - No test called TDK or the crawl server. The actual endpoint response/timeout behavior, WAV
   playback (Linux uses `pw-play`, `paplay` or `aplay`), and Windows/macOS/Linux audio behavior have
   not been exercised. The Linux and macOS UI has not been run.
 - Windows screenshots were taken from the application's renderer with scripted demo states;
   physical mouse and keyboard interaction, including the OS's Alt+Down delivery, was not checked.
-- Confirm whether `ozel.word` is always Turkish-lowercased; what `ozel_seed.search_text` contains,
-  whether it can match individual records or only the entire row, and whether ADS `anahtar`
-  supplies a bare keyword for inflected forms. The app treats the seed text as a searchable field,
-  also checks the headword, and displays the matching row's records. It doesn't search definitions
-  in live ADS answers.
-- Confirm the trial dictionaries' field names, the remaining Lehçeler language prefixes, the
-  encoding/reference under Tarama `resim` (currently shown as text), and the format of `seskod`
-  and the WAV it resolves to. Until confirmed, trial entries use a generic text layout.
-- There is no 451,973-word list or published denominator in the contract. Suggestions use known
-  snapshot/seed headwords; the settings and status strip show the published `entries` count.
+- The public list has no dictionary membership and contains `Aba` but not `aba`, the exact key
+  of the positive Tarama row. Known snapshot and seed headwords supplement the list; a single
+  scope uses only locally known headwords for that dictionary. The list includes mixed Latin/Arabic
+  strings as well
+  as entirely Arabic words; neither is offered as a suggestion.
+- Of the 17 raw ADS records for `kalem`, `bukalemun` is a substring match and `kâğıt kaleme
+  sarılmak` has `anahtar: kâğıt`, not the whole word `kalem`. Neither is shown for that lookup.
+- Köken Bilgisi and Osmanlıca have no positive sample rows, so their generic rendering remains.
+  Tarama `resim` is a reference (`1_1` in the sample), not an image URL; its resolution and
+  `seskod`/WAV formats remain unverified.

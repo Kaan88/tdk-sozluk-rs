@@ -228,6 +228,7 @@ impl Updater {
                 false,
             ),
             (Stage::None, Note::CheckFailed(why)) => {
+                let why = crate::lang::plain_error(why);
                 (tf!("Denetlenemedi: {why}", "Could not check: {why}"), true)
             }
             (Stage::None, _) => (

@@ -23,6 +23,8 @@ pub struct Row {
     pub open: bool,
     pub display: Option<Vec<ozel::Entry>>,
     pub more: bool,
+    /// Open by itself, because the Güncel Türkçe Sözlük has no entry; not by the reader.
+    auto: bool,
 }
 
 impl Row {
@@ -33,6 +35,7 @@ impl Row {
             open,
             display: None,
             more: false,
+            auto: false,
         };
         row.prepare();
         row
@@ -74,6 +77,8 @@ pub struct Other {
     pub suggestion_count: usize,
     pub installed: Option<download::OzelSnapshot>,
     pub file_size: Option<u64>,
+    /// The ready-made seed of the installed file, per dictionary.
+    pub seed_counts: Vec<(Dict, u64)>,
     pub update: Option<download::OzelEvent>,
     has_files: bool,
     queued_check: bool,
@@ -89,6 +94,8 @@ pub struct Other {
     explicit: bool,
     /// A demo-only pending sample does not issue requests.
     pub demo_pending: bool,
+    /// The Güncel Türkçe Sözlük has no entry under the open word.
+    gts_none: bool,
 }
 
 impl Other {
@@ -98,6 +105,10 @@ impl Other {
         self.file_size = dir
             .and_then(|d| d.join(download::OZEL.file).metadata().ok())
             .map(|m| m.len());
+        self.seed_counts = dir
+            .filter(|_| self.file_size.is_some())
+            .map(|d| ozel::seed_counts(&d.join(download::OZEL.file)))
+            .unwrap_or_default();
     }
 
     pub fn load(&mut self, dir: Option<&Path>) {
@@ -216,9 +227,47 @@ impl Other {
                 Ok(_) => State::Missing,
                 Err(_) => State::Failed,
             };
-            self.rows.push(Row::new(d, state, !self.shown_in.gts()));
+            self.rows
+                .push(self.new_row_open(d, state, self.opens_by_itself()));
         }
         self.ask(id, word);
+    }
+
+    fn opens_by_itself(&self) -> bool {
+        !self.shown_in.gts() || self.gts_none
+    }
+
+    fn new_row_open(&self, d: Dict, state: State, open: bool) -> Row {
+        let mut row = Row::new(d, state, open);
+        row.auto = open && self.shown_in.gts();
+        row
+    }
+
+    /// Whether some dictionary has an answer for the open word (in the scope of all).
+    pub fn has_matches(&self) -> bool {
+        self.shown_in == Scope::All && self.rows.iter().any(|r| r.count() > 0)
+    }
+
+    /// The Güncel Türkçe Sözlük has no entry (`true`) or has one (`false`) under the open word.
+    /// The rows opened by themselves follow it; the rows the reader opened stay.
+    pub fn set_gts_none(&mut self, none: bool) {
+        if self.gts_none == none {
+            return;
+        }
+        self.gts_none = none;
+        if !self.shown_in.gts() {
+            return;
+        }
+        for row in &mut self.rows {
+            if none && !row.open {
+                row.open = true;
+                row.auto = true;
+                row.prepare();
+            } else if !none && row.auto {
+                row.open = false;
+                row.auto = false;
+            }
+        }
     }
 
     pub fn refresh_local(&mut self, word: Option<&str>, mask: u16) {
@@ -230,12 +279,14 @@ impl Other {
                 .position(|r| r.dict == d)
                 .map(|i| previous.swap_remove(i));
             let local = self.store.as_ref().map(|s| s.lookup(word, d)).transpose();
-            let open = prev.as_ref().map_or(!self.shown_in.gts(), |r| r.open);
+            let open = prev
+                .as_ref()
+                .map_or_else(|| self.opens_by_itself(), |r| r.open);
             let more = prev.as_ref().is_some_and(|r| r.more);
             let mut row = match local {
-                Ok(Some(Some(answer))) => Row::new(d, State::Found(answer), open),
-                Err(_) => Row::new(d, State::Failed, open),
-                _ => prev.unwrap_or_else(|| Row::new(d, State::Missing, open)),
+                Ok(Some(Some(answer))) => self.new_row_open(d, State::Found(answer), open),
+                Err(_) => self.new_row_open(d, State::Failed, open),
+                _ => prev.unwrap_or_else(|| self.new_row_open(d, State::Missing, open)),
             };
             row.more = more;
             self.rows.push(row);
@@ -655,6 +706,7 @@ impl Sozluk {
                 if let Some(row) = self.other.rows.iter_mut().find(|r| r.dict == d) {
                     if hit == Hit::OzelRow(d) {
                         row.open = !row.open;
+                        row.auto = false;
                         row.prepare();
                     } else {
                         row.more = true;
@@ -686,6 +738,39 @@ impl Sozluk {
 
 #[cfg(test)]
 mod tests {
+    fn found(d: Dict) -> Row {
+        let answer = Answer::new(vec![serde_json::json!({"madde": "x"})], "seed".into(), true);
+        Row::new(d, State::Found(answer), false)
+    }
+
+    #[test]
+    fn rows_with_matches_open_when_gts_has_nothing_and_close_when_it_has_an_entry() {
+        let mut other = Other {
+            shown_in: Scope::All,
+            rows: vec![
+                found(Dict::Ads),
+                Row::new(Dict::Kisi, State::Missing, false),
+            ],
+            ..Other::default()
+        };
+        assert!(other.has_matches());
+        assert!(other.rows.iter().all(|r| !r.open));
+        other.set_gts_none(true);
+        assert!(other.rows.iter().all(|r| r.open));
+        assert!(other.rows[0].display.is_some());
+        // A later live lookup finds the entry: back to the collapsed rows.
+        other.set_gts_none(false);
+        assert!(other.rows.iter().all(|r| !r.open));
+        // A row the reader opened stays open.
+        other.rows[0].open = true;
+        other.set_gts_none(true);
+        other.set_gts_none(false);
+        assert!(other.rows[0].open);
+        // A new word reads the state when its rows are made.
+        other.set_gts_none(true);
+        assert!(other.opens_by_itself());
+    }
+
     use super::*;
 
     #[test]

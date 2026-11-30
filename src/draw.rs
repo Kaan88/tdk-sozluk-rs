@@ -1604,6 +1604,24 @@ fn draw_entry(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect, big: 
                 }
             }
         }
+        Lookup::NotFound | Lookup::Missing if s.prefs.ozel && s.other.has_matches() => {
+            // Only the other dictionaries know the word: say so, and let their rows speak.
+            y += w::infobar(
+                p,
+                &g.c,
+                x,
+                y,
+                wid,
+                glyph::INFO,
+                pal.accent,
+                g.c.info_bg,
+                g.c.info_line,
+                only_in_others(),
+            ) + 10.0;
+            if matches!(s.shown(), Lookup::Missing) && s.prefs.live {
+                y += quiet_live_line(s, g, p, x, y, wid);
+            }
+        }
         Lookup::NotFound => {
             y += w::infobar(
                 p,
@@ -1630,14 +1648,8 @@ fn draw_entry(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect, big: 
                     glyph::GLOBE,
                     tl("sozluk.gov.tr'ye soruluyor…", "Asking sozluk.gov.tr…").to_string(),
                 )
-            } else if let Some(e) = &s.live_error {
-                (
-                    glyph::WARN,
-                    tf!(
-                        "sozluk.gov.tr'ye ulaşılamadı: {e}",
-                        "Could not reach sozluk.gov.tr: {e}"
-                    ),
-                )
+            } else if s.live_error.is_some() {
+                (glyph::WARN, live_unreachable().to_string())
             } else {
                 (
                     glyph::GLOBE,
@@ -1687,11 +1699,89 @@ fn draw_entry(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect, big: 
             } else if s.live_error.is_some() {
                 let b = Rect::new(x, y, 90.0, 30.0);
                 g.btn(p, b, tl("Yeniden dene", "Try again"), Hit::Retry, false);
+                let more = Rect::new(b.right() + 12.0, y + 4.0, 70.0, 22.0);
+                detail_link(g, p, more);
                 y += 40.0;
+                if s.live_detail
+                    && let Some(e) = &s.live_error
+                {
+                    y += p.paragraph(Face::Ui, 11.5, x, y, wid, e, pal.muted) + 8.0;
+                }
             }
         }
     }
     y - area.y
+}
+
+fn detail_link(g: &mut Pg<'_>, p: &mut Painter, r: Rect) {
+    mdshared_ui::link::draw_link(
+        p,
+        &g.c.pal,
+        r,
+        tl("Ayrıntı", "Detail"),
+        mdshared_ui::link::Look {
+            hovered: g.hovered(&Hit::LiveDetail),
+            pressed: g.pressed(&Hit::LiveDetail),
+            ..Default::default()
+        },
+    );
+    g.hit(r, Hit::LiveDetail);
+}
+
+fn only_in_others() -> &'static str {
+    tl(
+        "Bu söz Güncel Türkçe Sözlük'te yok. Aşağıdakiler TDK'nin öbür sözlüklerinden.",
+        "This word is not in the Güncel Türkçe Sözlük. The entries below are from TDK's other dictionaries.",
+    )
+}
+
+fn live_unreachable() -> &'static str {
+    tl(
+        "TDK'ye şu an ulaşılamıyor.",
+        "TDK cannot be reached right now.",
+    )
+}
+
+/// One quiet line (no box) about the live lookup of a word that the other dictionaries answer:
+/// it is being asked, or it failed, with the button to try again.
+fn quiet_live_line(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, x: f32, y: f32, wid: f32) -> f32 {
+    let pal = g.c.pal;
+    let Some(cur) = &s.current else { return 0.0 };
+    if s.live_pending.contains(cur) {
+        p.text(
+            Face::Ui,
+            12.5,
+            x,
+            y + 13.0,
+            tl("sozluk.gov.tr'ye soruluyor…", "Asking sozluk.gov.tr…"),
+            pal.muted,
+            wid,
+        );
+        return 30.0;
+    }
+    if s.live_error.is_none() {
+        return 0.0;
+    }
+    let tw = p.text(
+        Face::Ui,
+        12.5,
+        x,
+        y + 13.0,
+        live_unreachable(),
+        pal.muted,
+        wid,
+    );
+    let b = Rect::new(x + tw + 12.0, y, 90.0, 26.0);
+    g.btn(p, b, tl("Yeniden dene", "Try again"), Hit::Retry, false);
+    let more = Rect::new(b.right() + 12.0, y + 2.0, 70.0, 22.0);
+    detail_link(g, p, more);
+    let mut h = 34.0;
+    if s.live_detail
+        && let Some(e) = &s.live_error
+    {
+        h += p.paragraph(Face::Ui, 11.5, x, y + h, wid, e, pal.muted) + 8.0;
+    }
+    h
 }
 
 /// How the entry used to read: a quiet box of one-line notes at the foot of the page, with a
@@ -2621,7 +2711,11 @@ fn draw_database(
             false,
             None,
         ),
-        Some(Event::Failed(why)) => (tf!("Olmadı: {}", "Failed: {}", why), true, None),
+        Some(Event::Failed(why)) => (
+            tf!("Olmadı: {}", "Failed: {}", crate::lang::plain_error(why)),
+            true,
+            None,
+        ),
         // Told apart (`gtsy_error`), not as the state.
         Some(Event::GtsyFailed(_)) => (String::new(), false, None),
         None => match &s.dict_installed {
@@ -2643,7 +2737,7 @@ fn draw_database(
             tf!(
                 "gts-yeni indirilemedi: {}",
                 "Could not fetch gts-yeni: {}",
-                why
+                crate::lang::plain_error(why)
             ),
             true,
         ),

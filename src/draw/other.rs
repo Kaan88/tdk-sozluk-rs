@@ -263,10 +263,10 @@ fn live_status(g: &mut Pg<'_>, p: &mut Painter, r: Rect, pending: bool, failed: 
             y,
             r.w,
             tl(
-                "TDK'nin yanıtı alınamadı.",
-                "Could not get an answer from TDK.",
+                "TDK'ye şu an ulaşılamıyor.",
+                "TDK cannot be reached right now.",
             ),
-            pal.warn,
+            pal.muted,
         ) + 4.0;
     }
     action(g, p, r.x, y, r.w, site, Hit::OzelSite);
@@ -296,8 +296,8 @@ fn live_height(p: &mut Painter, width: f32, pending: bool, failed: bool) -> f32 
             12.5,
             width,
             tl(
-                "TDK'nin yanıtı alınamadı.",
-                "Could not get an answer from TDK.",
+                "TDK'ye şu an ulaşılamıyor.",
+                "TDK cannot be reached right now.",
             ),
         ) + 4.0;
     }
@@ -831,16 +831,24 @@ pub(super) fn settings(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, mut card: Re
     let width = card.w - 28.0;
     let mut x_chip = x;
     let failed = matches!(s.other.update, Some(OzelEvent::Failed(_)));
-    let status_space = if failed
-        || on
-            && matches!(
-                s.other.update,
-                Some(OzelEvent::Checking | OzelEvent::Progress(..) | OzelEvent::Unpublished)
-            ) {
-        9.0
+    let seeds = if on {
+        s.other.seed_counts.as_slice()
     } else {
-        0.0
+        &[]
     };
+    let seed_space = if seeds.is_empty() { 0.0 } else { 21.0 };
+    let status_space = seed_space
+        + if failed
+            || on
+                && matches!(
+                    s.other.update,
+                    Some(OzelEvent::Checking | OzelEvent::Progress(..) | OzelEvent::Unpublished)
+                )
+        {
+            9.0
+        } else {
+            0.0
+        };
     let mut y_chip = card.y + 174.0 + status_space;
     let mut chips = Vec::new();
     for d in Dict::ALL {
@@ -921,7 +929,11 @@ pub(super) fn settings(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, mut card: Re
             Some(OzelEvent::Progress(n, None)) => {
                 Some(tf!("İndiriliyor: {} MB", "Downloading: {} MB", mb(*n)))
             }
-            Some(OzelEvent::Failed(why)) => Some(tf!("Olmadı: {why}", "Failed: {why}")),
+            Some(OzelEvent::Failed(why)) => Some(tf!(
+                "Olmadı: {}",
+                "Failed: {}",
+                crate::lang::plain_error(why)
+            )),
             Some(OzelEvent::Unpublished) => Some(
                 tl(
                     "Dosya henüz yayımlanmadı.",
@@ -965,10 +977,29 @@ pub(super) fn settings(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, mut card: Re
                 counts
             }
         });
+        if !seeds.is_empty() {
+            let ready = seeds
+                .iter()
+                .map(|(d, n)| {
+                    format!(
+                        "{} {}",
+                        if *d == Dict::Ads {
+                            d.name()
+                        } else {
+                            d.setting()
+                        },
+                        fmt_n(*n)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" · ");
+            line(p, data_y, tl("Hazır", "Ready"), &ready);
+        }
+        let data_y = data_y + seed_space;
         line(
             p,
             data_y,
-            tl("Önbellekteki söz", "Cached words"),
+            tl("TDK'den alınan söz", "Words fetched from TDK"),
             coverage.as_deref().unwrap_or("—"),
         );
         line(
@@ -1009,7 +1040,12 @@ pub(super) fn settings(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, mut card: Re
         }
     } else {
         p.rbox(bar, 2.0, pal.line);
-        line(p, data_y, tl("Önbellekteki söz", "Cached words"), "—");
+        line(
+            p,
+            data_y,
+            tl("TDK'den alınan söz", "Words fetched from TDK"),
+            "—",
+        );
         line(p, data_y + 21.0, tl("Dosya", "File"), "ozel.sqlite");
         line(p, data_y + 42.0, tl("Son güncelleme", "Last updated"), "—");
         if let Some(OzelEvent::Failed(why)) = &s.other.update {
@@ -1018,7 +1054,7 @@ pub(super) fn settings(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, mut card: Re
                 11.5,
                 x,
                 data_y + 63.0,
-                &tf!("Olmadı: {why}", "Failed: {why}"),
+                &tf!("Olmadı: {}", "Failed: {}", crate::lang::plain_error(why)),
                 pal.warn,
                 width,
             );

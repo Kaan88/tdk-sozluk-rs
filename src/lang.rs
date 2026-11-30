@@ -103,9 +103,43 @@ pub fn decimal(x: f64, places: usize) -> String {
     if en() { s } else { s.replace('.', ",") }
 }
 
+/// A transport error for the screen. What the HTTP client says (a URL, "Connection Failed",
+/// "os error 10060") is no sentence for a reader, so a failure to reach the server becomes a
+/// short line; any other message is kept as it is.
+pub fn plain_error(e: &str) -> String {
+    let low = e.to_lowercase();
+    let network = [
+        "connection",
+        "connect error",
+        "os error",
+        "timed out",
+        "dns",
+        "tls",
+        "transport",
+        "http://",
+        "https://",
+        "network",
+    ]
+    .iter()
+    .any(|k| low.contains(k));
+    if network {
+        tl("sunucuya ulaşılamıyor", "the server cannot be reached").to_string()
+    } else {
+        e.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_transport_error_is_a_short_line_and_other_errors_are_kept() {
+        let _lang = hold(Lang::Tr);
+        let raw = "https://sozluk.gov.tr/gts?ara=x: Connection Failed: Connect error: A connection attempt failed (os error 10060)";
+        assert_eq!(plain_error(raw), "sunucuya ulaşılamıyor");
+        assert_eq!(plain_error("checksum mismatch"), "checksum mismatch");
+    }
 
     #[test]
     fn particle_follows_the_last_vowel() {

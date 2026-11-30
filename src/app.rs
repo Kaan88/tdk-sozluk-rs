@@ -137,6 +137,8 @@ pub enum Hit {
     /// Minimise hides the window to the tray, on or off.
     TrayMin,
     Retry,
+    /// Shows or hides the technical detail of a failed lookup.
+    LiveDetail,
     Content,
 }
 
@@ -207,6 +209,8 @@ pub struct Sozluk {
     pub live_tx: Option<Sender<String>>,
     pub live_pending: HashSet<String>,
     pub live_error: Option<String>,
+    /// Whether the technical detail of `live_error` is shown.
+    pub live_detail: bool,
     pub live_blocked_until: Option<Instant>,
     /// The speakers: the codes known and the request awaited.
     pub audio: crate::dict::AudioDesk,
@@ -407,6 +411,7 @@ impl Sozluk {
             live_tx: None,
             live_pending: HashSet::new(),
             live_error: None,
+            live_detail: false,
             live_blocked_until: None,
             audio: crate::dict::AudioDesk::default(),
             gtsy_error: None,
@@ -713,6 +718,8 @@ impl Sozluk {
         self.lookup = self.store.lookup(w);
         self.refresh_notes();
         self.live_error = None;
+        self.live_detail = false;
+        self.sync_gts_none();
         if scope == Scope::All {
             self.prefs.visited(w);
         } else {
@@ -729,6 +736,14 @@ impl Sozluk {
             self.other.reload(Some(w), self.prefs.ozel_mask, explicit);
         }
         self.ask_live_if_missing();
+    }
+
+    /// Tells the other dictionaries whether the Güncel Türkçe Sözlük has nothing under the open
+    /// word: then their rows with matches open by themselves, and close again when an entry
+    /// turns up.
+    pub fn sync_gts_none(&mut self) {
+        let none = matches!(self.shown(), Lookup::Missing | Lookup::NotFound);
+        self.other.set_gts_none(none);
     }
 
     /// What the page shows for the open word: TDK's entry, or, for a word TDK no longer has, the
@@ -895,7 +910,7 @@ impl Sozluk {
             return;
         }
         if self.live_blocked_until.is_some_and(|t| t > Instant::now()) {
-            self.live_error = Some("sozluk.gov.tr asked us to wait (rate limit)".into());
+            self.live_error = Some("429 rate limit".into());
             return;
         }
         if let Some(tx) = &self.live_tx
@@ -1441,6 +1456,7 @@ impl Sozluk {
             | Hit::OzelAudio(_) => {
                 self.activate_ozel(cx, h);
             }
+            Hit::LiveDetail => self.live_detail = !self.live_detail,
             Hit::GtsAudio(i) => self.gts_audio(cx, i),
             Hit::CopyHead => {
                 if let Some(w) = self.current.clone() {
@@ -2167,6 +2183,12 @@ impl App for Sozluk {
                         self.activate(cx, Hit::OzelRow(dict));
                     }
                 }
+                Some("live-fail") => {
+                    self.prefs.live = true;
+                    self.live_error = Some(
+                        "https://sozluk.gov.tr/gts?ara=x: Connection Failed: Connect error: A connection attempt failed because the connected party did not properly respond (os error 10060)".into(),
+                    );
+                }
                 Some("scope-menu") => self.activate(cx, Hit::ScopeMenu),
                 Some("scope-ads") => self.choose_scope(Scope::One(Dict::Ads)),
                 Some("scope-typing") => {
@@ -2265,6 +2287,7 @@ impl App for Sozluk {
                 self.store.remember(&w, json.as_deref());
                 if self.other.shown_in.gts() && self.current.as_deref() == Some(w.as_str()) {
                     self.lookup = self.store.lookup(&w);
+                    self.sync_gts_none();
                     self.refresh_notes();
                     self.page_epoch += 1;
                 }

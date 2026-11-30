@@ -496,6 +496,30 @@ fn arabic_script(word: &str) -> bool {
     })
 }
 
+/// How many entries the ready-made seed of an installed `ozel.sqlite` holds for each dictionary,
+/// in [`Dict::ALL`] order; the dictionaries without a seed are left out. Read once, when the
+/// file is installed or the settings are opened, never per frame.
+pub fn seed_counts(path: &Path) -> Vec<(Dict, u64)> {
+    let Ok(c) = open_file(path) else {
+        return Vec::new();
+    };
+    let Ok(mut stmt) = c.prepare("SELECT dictionary, COUNT(*) FROM ozel_seed GROUP BY dictionary")
+    else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) else {
+        return Vec::new();
+    };
+    let found: Vec<(String, i64)> = rows.flatten().collect();
+    Dict::ALL
+        .into_iter()
+        .filter_map(|d| {
+            let n = found.iter().find(|(id, _)| id == d.id())?.1;
+            (n > 0).then_some((d, n as u64))
+        })
+        .collect()
+}
+
 impl Index {
     pub fn load(path: &Path) -> rusqlite::Result<Self> {
         let c = open_file(path)?;

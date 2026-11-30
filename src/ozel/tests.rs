@@ -60,6 +60,19 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn seed_counts_are_grouped_by_dictionary_in_catalogue_order() {
+    let f = Fixture::new("seed-counts");
+    let path = f.0.join("ozel.sqlite");
+    assert!(seed_counts(&path).is_empty());
+    f.seed(Dict::Kisi, "Ada", Some("ada"), json!([]));
+    f.seed(Dict::Ads, "a", Some("a"), json!([]));
+    f.seed(Dict::Ads, "b", Some("b"), json!([]));
+    f.snapshot("kara", Dict::Ds, json!([{"x": 1}]), "2024-01-01");
+    assert_eq!(seed_counts(&path), vec![(Dict::Ads, 2), (Dict::Kisi, 1)]);
+    assert!(seed_counts(&f.0.join("missing.sqlite")).is_empty());
+}
+
+#[test]
 fn published_positive_and_negative_then_seed_then_live_and_expiry() {
     let f = Fixture::new("order");
     let a = Dict::Ads;

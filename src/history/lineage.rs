@@ -236,6 +236,14 @@ fn matches(a: &Version, i: usize, b: &Version) -> bool {
         .any(|(j, q)| p == q || alike(p, q) || cross_ref(a, i, b, j))
 }
 
+fn same_opening(p: &str, q: &str) -> bool {
+    let mut p = p.split_whitespace();
+    let mut q = q.split_whitespace();
+    matches!((p.next(), q.next(), p.next(), q.next()), (Some(a), Some(b), Some(c), Some(d))
+        if a == b && a.chars().count() >= 5 && c.chars().count() >= 4 && d.chars().count() >= 4
+            && (c.starts_with(d) || d.starts_with(c)))
+}
+
 /// Collect the latest change on each current sense's lineage, then old senses with no successor.
 pub(super) fn meaning_notes(
     entries: &[(usize, &Entry)],
@@ -321,8 +329,15 @@ pub(super) fn meaning_notes(
                 None => {
                     let already_named =
                         target(&b.texts[j]).is_some_and(|t| a.plain.iter().any(|p| names(p, &t)));
+                    // A synonym split off as its own gloss has not appeared for the first time.
+                    let old_component = chain[..=k].iter().any(|v| {
+                        v.texts
+                            .iter()
+                            .any(|t| t.split([',', ';']).any(|part| plain(part) == b.plain[j]))
+                    });
                     if change.is_none()
                         && !already_named
+                        && !old_component
                         && !siblings
                             .iter()
                             .any(|s| !s.last.is_empty() && s.first <= a.last && matches(b, j, s))
@@ -330,10 +345,7 @@ pub(super) fn meaning_notes(
                         // Even if all old senses have an assigned successor, a second gloss
                         // resembling an older one may be a split or a returning sense.
                         let older_match = chain[..=k].iter().any(|v| {
-                            matches(b, j, v)
-                                || v.texts.iter().any(|t| {
-                                    t.split([',', ';']).any(|part| plain(part) == b.plain[j])
-                                })
+                            matches(b, j, v) || v.plain.iter().any(|p| same_opening(p, &b.plain[j]))
                         });
                         let one_then_and_now = a.texts.len() == 1 && now.texts.len() == 1;
                         let kind = if step.lost.is_empty() && !older_match && !one_then_and_now {

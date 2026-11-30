@@ -1660,6 +1660,27 @@ mod tests {
     }
 
     #[test]
+    fn son_nefes_a_returning_gloss_is_not_called_a_new_sense() {
+        let _lang = english();
+        let w = "son nefes";
+        let old = "Ölümden önceki son anda alınan nefes";
+        let kept = "Hayatın sonu";
+        let new = "Ölümden önce alınıp verilen soluk";
+        let h = db(
+            &[
+                (w, "2007", "2007", "copy 2007", &[old, kept]),
+                (w, "2019", "2019", "copy 2019", &[kept]),
+                (w, "2023", "2023", "copy 2023", &[new, kept]),
+            ],
+            &[],
+        );
+        assert_eq!(
+            lines(&h, w, &[entry(w, &[new, kept])]),
+            ["Meaning 1 was added or rewritten from scratch between 2019 and 2023.",]
+        );
+    }
+
+    #[test]
     fn two_headwords_are_each_compared_with_their_own_forms() {
         let _lang = english();
         let h = db(

@@ -28,6 +28,10 @@ symphonia = { version = "0.6.1", default-features = false, features = ["mp3"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 mdshared-fetch = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "c323535bf9441f8f3c615476cdbfc2f6cc6ec7c7" }
 
+# The system-wide lookup shortcut: only Windows has it so far.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
 [profile.release]
 opt-level = 3
 lto = "fat"

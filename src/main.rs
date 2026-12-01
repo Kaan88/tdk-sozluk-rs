@@ -9,6 +9,7 @@ mod dict;
 mod download;
 mod draw;
 mod history;
+mod hotkey;
 mod instance;
 mod lang;
 mod launch;

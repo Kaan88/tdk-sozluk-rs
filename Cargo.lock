@@ -2566,6 +2566,7 @@ dependencies = [
  "serde_json",
  "symphonia",
  "ureq",
+ "windows-sys 0.59.0",
  "winit",
  "winresource",
 ]

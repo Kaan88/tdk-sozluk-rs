@@ -47,6 +47,8 @@ pub struct Prefs {
     pub tray_close: bool,
     /// The window's minimise hides it to the tray instead of the taskbar.
     pub tray_min: bool,
+    /// Ctrl+Alt+K looks up the word selected in any application (Windows).
+    pub lookup_key: bool,
     pub pinned: Vec<String>,
     pub history: Vec<String>,
     /// Words the line check takes as names.
@@ -77,6 +79,7 @@ impl Default for Prefs {
             dict_tried: 0,
             tray_close: false,
             tray_min: false,
+            lookup_key: false,
             pinned: Vec::new(),
             history: Vec::new(),
             ignore: Vec::new(),
@@ -148,6 +151,7 @@ impl Prefs {
                 "dict_tried" => p.dict_tried = v.parse().unwrap_or(0),
                 "tray_close" => p.tray_close = v == "1",
                 "tray_min" => p.tray_min = v == "1",
+                "lookup_key" => p.lookup_key = v == "1",
                 "pinned" => p.pinned = list(v),
                 "history" => p.history = list(v),
                 "ignore" => p.ignore = list(v),
@@ -191,6 +195,7 @@ impl Prefs {
         w.line("dict_tried", &self.dict_tried.to_string());
         w.line("tray_close", b(self.tray_close));
         w.line("tray_min", b(self.tray_min));
+        w.line("lookup_key", b(self.lookup_key));
         w.line("pinned", &join(&self.pinned));
         w.line("history", &join(&self.history));
         w.line("ignore", &join(&self.ignore));
@@ -305,6 +310,18 @@ mod tests {
         // A settings file from before them leaves both off.
         let p = Prefs::parse(&Prefs::default().render().replace("tray_close=0", ""));
         assert!(!p.tray_close && !p.tray_min);
+    }
+
+    #[test]
+    fn the_lookup_shortcut_is_off_by_default_and_survives_a_save() {
+        let p = Prefs::default();
+        assert!(!p.lookup_key);
+        assert!(!Prefs::parse("theme=dark\n").lookup_key);
+        let p = Prefs {
+            lookup_key: true,
+            ..Prefs::default()
+        };
+        assert!(Prefs::parse(&p.render()).lookup_key);
     }
 
     #[test]

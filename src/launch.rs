@@ -5,7 +5,8 @@ use crate::app::Tab;
 use crate::lang::Lang;
 use crate::theme::Mode;
 
-/// What a command line asks for: `--demo` (settings untouched), `--demo-switch`, `--word W`,
+/// What a command line asks for: `--demo` (settings untouched), `--demo-switch`,
+/// `--demo-lookup-key` (with `--demo`: the Ctrl+Alt+K shortcut on), `--word W`,
 /// `--tab lookup|check|pinned|database`, `--check TEXT`, `--search Q`, `--theme
 /// system|light|dark`, `--lang tr|en`, `--full`, `--compact`, `--scroll
 /// PIXELS`. Anything else is ignored.
@@ -16,6 +17,8 @@ pub struct Launch {
     pub demo_ozel: bool,
     pub demo_ozel_pending: bool,
     pub demo_ozel_progress: bool,
+    /// With `--demo`: the lookup shortcut is on for this run (it is never saved).
+    pub demo_lookup_key: bool,
     pub demo_shot: Option<std::path::PathBuf>,
     pub demo_action: Option<String>,
     pub lang: Option<Lang>,
@@ -48,6 +51,7 @@ impl Launch {
             demo_ozel: has("--demo-ozel"),
             demo_ozel_pending: has("--demo-ozel-pending"),
             demo_ozel_progress: has("--demo-ozel-progress"),
+            demo_lookup_key: has("--demo-lookup-key"),
             demo_shot: arg("--demo-shot").map(Into::into),
             demo_action: arg("--demo-action"),
             lang: arg("--lang").map(|l| Lang::from_key(&l)),
@@ -92,6 +96,7 @@ mod tests {
         let l = parse(&[
             "--demo",
             "--demo-switch",
+            "--demo-lookup-key",
             "--lang",
             "en",
             "--theme",
@@ -108,7 +113,7 @@ mod tests {
             "--scroll",
             "380",
         ]);
-        assert!(l.demo && l.demo_switch);
+        assert!(l.demo && l.demo_switch && l.demo_lookup_key);
         assert_eq!(l.lang, Some(Lang::En));
         assert_eq!(l.theme, Some(Mode::Dark));
         assert_eq!(l.full, Some(true));

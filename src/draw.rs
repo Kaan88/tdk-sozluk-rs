@@ -2843,6 +2843,9 @@ fn draw_switches(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, x: f32, y: f32
     });
     // A head is 30 high, a row 44.
     let mut h = 6.0 + 3.0 * 30.0 + 6.0 * 44.0 + 8.0;
+    if crate::hotkey::SUPPORTED {
+        h += 44.0;
+    }
     if no_tray {
         h += 22.0;
     }
@@ -2934,6 +2937,22 @@ fn draw_switches(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, x: f32, y: f32
         ),
     ] {
         switch_row(g, p, card, ry, label, (on, true), hit, id);
+        ry += 44.0;
+    }
+    if crate::hotkey::SUPPORTED {
+        switch_row(
+            g,
+            p,
+            card,
+            ry,
+            tl(
+                "Seçili sözcüğü her yerden Ctrl+Alt+K ile ara",
+                "Look up the selected word anywhere with Ctrl+Alt+K",
+            ),
+            (s.prefs.lookup_key, true),
+            Hit::LookupKey,
+            "lookup-key",
+        );
         ry += 44.0;
     }
 

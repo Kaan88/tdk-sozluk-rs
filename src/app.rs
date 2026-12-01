@@ -143,6 +143,8 @@ pub enum Hit {
     Scrollbar,
     /// Minimise hides the window to the tray, on or off.
     TrayMin,
+    /// Ctrl+Alt+K looks up the selected word anywhere, on or off.
+    LookupKey,
     Retry,
     /// Shows or hides the technical detail of a failed lookup.
     LiveDetail,
@@ -166,6 +168,8 @@ pub enum Msg {
     Tray,
     /// A second launch handed its command line over: take it with `Instance::take`.
     Handover,
+    /// The lookup shortcut was pressed: what it copied.
+    LookupKey(crate::hotkey::Grab),
     /// The application was opened again while it runs (macOS: the Dock icon, Finder, `open -a`).
     Reopen,
     /// The window shown in the turn before is on screen: give it the keyboard (macOS).
@@ -281,6 +285,8 @@ pub struct Sozluk {
     in_tray: bool,
     /// There is no tray on this system (or none could be made): the switches are off.
     pub tray_unavailable: bool,
+    /// The lookup shortcut, while it is registered.
+    hotkey: Option<crate::hotkey::Hotkey>,
     /// The claim on being the one running Sözlük, which second launches reach.
     pub instance: SingleInstance,
     /// The application's own update: only for a macOS bundle.
@@ -476,6 +482,7 @@ impl Sozluk {
             tray: None,
             in_tray: false,
             tray_unavailable: cfg!(not(any(windows, target_os = "linux", target_os = "macos"))),
+            hotkey: None,
             instance: SingleInstance::default(),
             updater: Updater::detect(),
             update_looked: 0,
@@ -1054,6 +1061,9 @@ impl Sozluk {
             if l.demo_shot.is_some() {
                 self.prefs.full_size = Some((1120.0, 900.0));
             }
+        }
+        if l.demo && l.demo_lookup_key {
+            self.prefs.lookup_key = true;
         }
         if l.demo && l.demo_ozel {
             self.prefs.ozel = true;
@@ -1644,6 +1654,11 @@ impl Sozluk {
                     self.prefs.save();
                 }
             }
+            Hit::LookupKey => {
+                self.prefs.lookup_key = !self.prefs.lookup_key;
+                self.prefs.save();
+                self.sync_hotkey(cx, true);
+            }
             Hit::Retry => {
                 self.live_blocked_until = None;
                 self.live_error = None;
@@ -1785,6 +1800,57 @@ impl Sozluk {
         // A tray that cannot be made (at login on Linux the watcher may not be up yet) is only
         // missing for this run: the switches stay as they were chosen, and close and minimise
         // behave as usual while there is no tray.
+    }
+
+    /// Registers the lookup shortcut when the switch is on and drops it when it is off. A key
+    /// another application holds is said once, when the person has just turned it on; the
+    /// switch stays as it was chosen. Only `--demo-lookup-key` turns it on in a demo run.
+    fn sync_hotkey(&mut self, cx: &mut Cx<'_, Msg>, just_turned_on: bool) {
+        if !(self.prefs.lookup_key && crate::hotkey::SUPPORTED) {
+            self.hotkey = None;
+            return;
+        }
+        if self.hotkey.is_some() {
+            return;
+        }
+        let proxy = cx.proxy();
+        match crate::hotkey::start(move |grab| {
+            proxy.send(Msg::LookupKey(grab));
+        }) {
+            Ok(h) => self.hotkey = Some(h),
+            Err(e) => {
+                eprintln!("sozluk: lookup shortcut: {e}");
+                if just_turned_on {
+                    self.toast(
+                        cx,
+                        tl(
+                            "Ctrl+Alt+K başka bir uygulamada kullanılıyor.",
+                            "Ctrl+Alt+K is taken by another application.",
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    /// The shortcut brought text: the clipboard is put back as it was, and the window comes
+    /// forward with the word (or the text to check).
+    fn looked_up(&mut self, cx: &mut Cx<'_, Msg>, grab: crate::hotkey::Grab) {
+        use crate::hotkey::Picked;
+        let Some(copied) = grab.text else {
+            return self.surface(cx);
+        };
+        if let Some(previous) = grab.previous {
+            platform::set_clipboard_text(&previous);
+            // Neither the copy nor the putting back is new text for "Check what I copy".
+            self.last_clip = Some(previous);
+        }
+        // `--check` turns a literal `\n` into a line break, so such a text is changed.
+        match crate::hotkey::pick(&copied) {
+            Picked::Word(w) => self.handed_over(cx, &["--word".into(), w]),
+            Picked::Text(t) => self.handed_over(cx, &["--check".into(), t]),
+            Picked::Nothing => self.surface(cx),
+        }
     }
 
     /// The tray's menu in the interface language: Show or Hide, and Quit.
@@ -2168,6 +2234,7 @@ impl App for Sozluk {
         cx.timer_at(DICT_CHECK, cx.now() + DICT_LOOK);
         self.updates_at_launch(cx);
         self.sync_tray(cx);
+        self.sync_hotkey(cx, false);
         if self.demo_switch {
             cx.timer_at("demo-switch", cx.now() + Duration::from_millis(1500));
         }
@@ -2342,6 +2409,7 @@ impl App for Sozluk {
                 }
                 return;
             }
+            Msg::LookupKey(grab) => return self.looked_up(cx, grab),
             Msg::Reopen => return self.reopen(cx),
             Msg::Focus => return self.focus_shown(cx),
         };

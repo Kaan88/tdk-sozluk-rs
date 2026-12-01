@@ -30,6 +30,27 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
   AppImage is downloaded by hand. The owner asked for a self-update there too (2026-11-30);
   not started.
 
+## Genel kısayol / Lookup shortcut
+
+- Ctrl+Alt+K (seçili sözcüğü her yerden ara) yalnızca Windows'ta var; öbür sistemlerde anahtar
+  gösterilmez, başlanmadı. macOS: Carbon `RegisterEventHotKey` ya da bir CGEventTap, kopyalamak
+  için `CGEventPost` ile Cmd+C, Erişilebilirlik izni gerekir. Linux: X11'de tuşu yakalayıp
+  PRIMARY seçimini okumak (kopyalama gerekmez); Wayland'de portal dışında genel kısayol yok. /
+  Ctrl+Alt+K (look up the selected word anywhere) exists only on Windows; the switch is not
+  shown elsewhere and none of this is started. macOS: Carbon `RegisterEventHotKey` or a
+  CGEventTap, Cmd+C through `CGEventPost`, needs the Accessibility permission. Linux: on X11
+  grab the key and read the PRIMARY selection (no copy needed); Wayland has no global
+  shortcuts outside the portal.
+- Yalnızca panonun metni saklanıp geri konur: panoda resim ya da dosya varsa kopyalanan sözcükle
+  değişir, pano geçmişi (Win+V) kopyalanan sözcüğü tutar. / Only the clipboard's text is saved
+  and put back: an image or files on the clipboard are replaced by the copied word, and the
+  clipboard history (Win+V) keeps the copied word.
+- 2. aşama, belki, başlanmadı: seçim olmadan imlecin altındaki sözcüğü almak. Windows'ta UI
+  Automation (TextPattern `RangeFromPoint`), olmazsa Windows.Media.Ocr; macOS'ta AX + Vision. /
+  Stage 2, maybe, not started: take the word under the pointer with nothing selected. Windows:
+  UI Automation word-at-point (TextPattern `RangeFromPoint`) with a Windows.Media.Ocr fallback;
+  macOS: AX + Vision.
+
 ## Paketler / Packages
 
 - The `.dmg` is not notarised or signed with a Developer ID (that needs a paid Apple developer

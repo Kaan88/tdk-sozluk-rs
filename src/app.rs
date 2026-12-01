@@ -1998,6 +1998,8 @@ impl Sozluk {
                         self.results.clear();
                     } else {
                         self.set_focus(None);
+                        // Nothing left to clear: Escape puts the window away.
+                        self.hide_to_tray(cx);
                     }
                 }
                 KeyName::PageDown => self.scroll_by(self.view_h * 0.85),
@@ -2019,6 +2021,9 @@ impl Sozluk {
             }),
             KeyName::Home => self.scroll[self.tab.index()] = 0.0,
             KeyName::Backspace if self.tab == Tab::Lookup => self.go_back(),
+            KeyName::Escape => {
+                self.hide_to_tray(cx);
+            }
             _ => {
                 // Type to search: a letter typed with nothing focused starts a search.
                 if let Some(t) = k

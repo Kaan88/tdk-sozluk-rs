@@ -23,14 +23,18 @@ mod widgets;
 use mdshared_ui::host::{self, Config};
 
 /// The launch options are in [`launch::Launch`]. Only one Sözlük runs: a second launch hands its
-/// command line to the first and ends ([`instance`]). On macOS, `--install-update` installs a newer
-/// version without a window, and `--update-manifest-env` lets the window's own update check read the
-/// manifest named in the environment, as a debug build always does.
+/// command line to the first and ends ([`instance`]). `--install-update` installs a newer version
+/// without a window (on macOS, Windows and the Linux AppImage), `--update-failed` is what the Windows
+/// setup adds when an update did not finish, and `--update-manifest-env` lets the window's own update
+/// check read the manifest named in the environment, as a debug build always does.
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Before anything else: no window, no settings, no download of the dictionary, and no hand-over
     // to a Sözlük that is already running.
-    if cfg!(target_os = "macos") && args.iter().any(|a| a == "--install-update") {
+    if args.iter().any(|a| a == "--install-update") {
+        #[cfg(windows)]
+        std::process::exit(update::install_and_restart_windows());
+        #[cfg(not(windows))]
         std::process::exit(mdshared_app::updater::install_and_restart(
             &update::APP,
             &update::fetch,
@@ -54,6 +58,12 @@ fn main() {
     app.instance = instance;
     app.apply_launch(&launch);
     app.demo_switch = launch.demo_switch;
+    // Only a first launch: the setup starts this copy again after it did not finish.
+    if launch.update_failed
+        && let Some(u) = app.updater.as_mut()
+    {
+        u.setup_failed();
+    }
     let (w, h) = app.prefs.window_size();
     let config = Config::new("Sözlük")
         .size(w, h)
@@ -69,10 +79,10 @@ fn main() {
         std::process::exit(1);
     }
     // After an update: the window is closed and the settings are written, so the new version
-    // starts now.
-    if let Some(target) = restart.take()
-        && let Err(e) = mdshared_app::relaunch::spawn(&target)
+    // starts now (on Windows, by running the setup program that installs it).
+    if let Some(restart) = restart.take()
+        && let Err(e) = restart.run()
     {
-        eprintln!("sozluk: could not start {}: {e}", target.display());
+        eprintln!("sozluk: could not start the new version: {e}");
     }
 }

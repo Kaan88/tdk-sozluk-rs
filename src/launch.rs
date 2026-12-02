@@ -10,7 +10,9 @@ use crate::theme::Mode;
 /// `--tab lookup|check|pinned|database`, `--check TEXT`, `--search Q`, `--theme
 /// system|light|dark`, `--lang tr|en`, `--full`, `--compact`, `--scroll
 /// PIXELS`, `--demo-action scope:<dict id>` (that dictionary's own page, switched on for the
-/// run) or `open-<dict id>` (its row open under the entry, scrolled into view). Anything else is ignored.
+/// run) or `open-<dict id>` (its row open under the entry, scrolled into view), and
+/// `--update-failed` (added by the Windows setup when an update did not finish). Anything else
+/// is ignored.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Launch {
     pub demo: bool,
@@ -33,6 +35,8 @@ pub struct Launch {
     pub search: Option<String>,
     /// How far down the page of the tab shown is scrolled, in pixels (for screenshots).
     pub scroll: Option<u32>,
+    /// The setup program that was started for an update did not finish.
+    pub update_failed: bool,
 }
 
 impl Launch {
@@ -75,6 +79,7 @@ impl Launch {
             scroll: arg("--scroll")
                 .and_then(|v| v.parse::<f32>().ok())
                 .map(|y| y.max(0.0) as u32),
+            update_failed: has("--update-failed"),
         }
     }
 }
@@ -113,6 +118,7 @@ mod tests {
             "ka",
             "--scroll",
             "380",
+            "--update-failed",
         ]);
         assert!(l.demo && l.demo_switch && l.demo_lookup_key);
         assert_eq!(l.lang, Some(Lang::En));
@@ -123,6 +129,7 @@ mod tests {
         assert_eq!(l.tab, Some(Tab::Database));
         assert_eq!(l.search.as_deref(), Some("ka"));
         assert_eq!(l.scroll, Some(380));
+        assert!(l.update_failed);
     }
 
     #[test]

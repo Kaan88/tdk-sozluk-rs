@@ -127,12 +127,14 @@ pub enum Hit {
     DbHistory,
     /// A reworded line of the Changes box (its index): its older wording opens or closes.
     Note(usize),
-    /// Look for a newer Sözlük at launch, on or off (macOS).
+    /// Look for a newer Sözlük at launch, on or off (where this copy can update itself).
     UpdateAuto,
     /// Look for a newer Sözlük now.
     UpdateCheck,
     /// Download and install the newer version, then restart.
     UpdateGo,
+    /// Open the page the new versions are downloaded from (a copy that cannot update itself).
+    UpdatePage,
     /// Close hides the window to the tray, on or off.
     TrayClose,
     /// A second control for the same action as the hit inside, so that hovering one does not
@@ -162,7 +164,7 @@ pub enum Msg {
     /// The answer to the one request a speaker click makes for an entry of the old file: the
     /// word, the entry's number, and the live answer.
     GtsAudio(String, String, Result<Option<String>, String>),
-    /// From the updater's threads (macOS).
+    /// From the updater's threads.
     Update(updater::Event),
     /// The tray icon has something to say: take it with `Tray::events`.
     Tray,
@@ -291,12 +293,13 @@ pub struct Sozluk {
     hotkey: Option<crate::hotkey::Hotkey>,
     /// The claim on being the one running Sözlük, which second launches reach.
     pub instance: SingleInstance,
-    /// The application's own update: only for a macOS bundle.
+    /// The application's own update: for a copy that can update itself or says why it cannot (not
+    /// with `--demo`, nor a cargo build).
     pub updater: Option<Updater>,
     /// When the application's own update was last looked for (Unix seconds; 0: not yet).
     pub update_looked: u64,
-    /// The bundle to start once the window is gone, after an update; `main` takes it.
-    pub restart: Rc<Cell<Option<PathBuf>>>,
+    /// What to start once the window is gone, after an update; `main` takes it.
+    pub restart: Rc<Cell<Option<update::Restart>>>,
 }
 
 pub use mdshared_ui::gfx::Rect;
@@ -661,7 +664,7 @@ impl Sozluk {
         self.prefs.save();
     }
 
-    /// At launch, for a bundle that can be replaced: clears what an earlier update left beside
+    /// At launch, for a copy that can be replaced: clears what an earlier update left beside
     /// it and, when the switch is on, looks for a newer version. Not with `--demo`.
     fn updates_at_launch(&mut self, cx: &mut Cx<'_, Msg>) {
         let Some(files) = self.updater.as_ref().and_then(Updater::files) else {
@@ -669,6 +672,10 @@ impl Sozluk {
         };
         if crate::prefs::DEMO.load(std::sync::atomic::Ordering::Relaxed) {
             return;
+        }
+        // The setup programs of earlier updates, in the temporary folder.
+        if cfg!(windows) {
+            update::clean_up_setups(&update::setup_dir());
         }
         let due = updater::check_due(self.prefs.update_check, Prefs::path().is_some(), 0, 0);
         if due {
@@ -716,7 +723,7 @@ impl Sozluk {
             return;
         };
         let proxy = cx.proxy();
-        updater::spawn_install(update::APP, offer, files, update::fetch, move |e| {
+        update::spawn_install(offer, files, move |e| {
             proxy.send(Msg::Update(e));
         });
     }
@@ -738,8 +745,8 @@ impl Sozluk {
                 }
             }
             updater::Event::Installed(result) => {
-                if let Some(target) = u.installed(result) {
-                    self.restart.set(Some(target));
+                if let Some(restart) = u.installed(result) {
+                    self.restart.set(Some(restart));
                     return self.quit(cx);
                 }
             }
@@ -1658,6 +1665,9 @@ impl Sozluk {
             }
             Hit::UpdateCheck => self.check_for_update(cx),
             Hit::UpdateGo => self.install_update(cx),
+            Hit::UpdatePage => {
+                platform::open_url(update::RELEASES);
+            }
             Hit::Note(i) => {
                 if !self.notes_open.remove(&i) {
                     self.notes_open.insert(i);

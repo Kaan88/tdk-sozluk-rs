@@ -23,9 +23,7 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 ureq = { version = "2", default-features = false, features = ["tls"] }
 # TDK sends MP3 under a WAV name. Decode just MP3 to PCM for the existing native players.
 symphonia = { version = "0.6.1", default-features = false, features = ["mp3"] }
-
-# The updater's transport: only macOS updates itself.
-[target.'cfg(target_os = "macos")'.dependencies]
+# The updater's transport: WinHTTP on Windows, the system libcurl loaded at run time elsewhere.
 mdshared-fetch = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "9cc85a229e442a6baabbbf1ca21b977ea1893fee" }
 
 # The system-wide lookup shortcut: only Windows has it so far.

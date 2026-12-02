@@ -2843,6 +2843,7 @@ fn draw_switches(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, x: f32, y: f32
             u.files().is_some(),
             u.can_install(),
             u.can_check(),
+            u.download_page(),
         )
     });
     // A head is 30 high, a row 44.
@@ -2856,10 +2857,12 @@ fn draw_switches(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, x: f32, y: f32
     let state_h = update.as_ref().map_or(0.0, |(state, ..)| {
         p.paragraph_height(Face::Ui, 12.5, text_w, state) + 6.0
     });
-    if let Some((_, _, usable, ..)) = &update {
+    if let Some((_, _, usable, _, _, page)) = &update {
         h += state_h;
         if *usable {
             h += 44.0 + 34.0;
+        } else if *page {
+            h += 34.0;
         }
     }
     let card = Rect::new(x, y, wid, h);
@@ -2975,7 +2978,7 @@ fn draw_switches(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, x: f32, y: f32
         "auto-dict",
     );
     ry += 44.0;
-    if let Some((state, warn, usable, install, check)) = update {
+    if let Some((state, warn, usable, install, check, page)) = update {
         p.paragraph(
             Face::Ui,
             12.5,
@@ -3017,6 +3020,16 @@ fn draw_switches(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, x: f32, y: f32
                     bx += bw + 8.0;
                 }
             }
+        } else if page {
+            let label = tl("İndirme sayfası", "Download page");
+            let bw = w::text_button_w(p, label);
+            g.btn(
+                p,
+                Rect::new(card.x + 14.0, ry, bw, 26.0),
+                label,
+                Hit::UpdatePage,
+                false,
+            );
         }
     }
     h

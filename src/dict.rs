@@ -487,7 +487,7 @@ fn meaning(m: &Value, kind: &str) -> Meaning {
         example: m
             .get("orneklerListe")
             .and_then(Value::as_array)
-            .and_then(|xs| xs.first())
+            .and_then(|xs| xs.iter().find(|x| !s(x, "ornek").trim().is_empty()))
             .map(|x| {
                 let author = x
                     .get("yazar")
@@ -1371,6 +1371,23 @@ mod tests {
         assert_eq!(found(again.lookup("x"))[0].audio, "x1");
         drop(again);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_example_is_the_first_one_with_text() {
+        let one = |list: &str| {
+            let json = format!(
+                r#"[{{"madde":"aba","anlamlarListe":[{{"anlam":"x","orneklerListe":{list}}}]}}]"#
+            );
+            parse(&json).unwrap()[0].meanings[0].example.clone()
+        };
+        assert_eq!(
+            one(
+                r#"[{"ornek":"","yazar_id":"0"},{"ornek":" ","yazar":[]},{"ornek":"Otuz senedir.","yazar":[{"tam_adi":"Ö. S."}]}]"#
+            ),
+            Some(("Otuz senedir.".to_string(), Some("Ö. S.".to_string())))
+        );
+        assert_eq!(one(r#"[{"ornek":""},{"ornek":null}]"#), None);
     }
 
     #[test]

@@ -9,7 +9,8 @@ use crate::theme::Mode;
 /// `--demo-lookup-key` (with `--demo`: the Ctrl+Alt+K shortcut on), `--word W`,
 /// `--tab lookup|check|pinned|database`, `--check TEXT`, `--search Q`, `--theme
 /// system|light|dark`, `--lang tr|en`, `--full`, `--compact`, `--scroll
-/// PIXELS`. Anything else is ignored.
+/// PIXELS`, `--demo-action scope:<dict id>` (that dictionary's own page, switched on for the
+/// run) or `open-<dict id>` (its row open under the entry, scrolled into view). Anything else is ignored.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Launch {
     pub demo: bool,

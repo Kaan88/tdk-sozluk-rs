@@ -70,6 +70,8 @@ struct Pg<'a> {
     c: Colors,
     anim: &'a mut Animator,
     hits: Vec<(Rect, Hit)>,
+    /// Where each other-dictionary row sits in the page, unscrolled and not cut (for `--demo-action`).
+    rows_y: Vec<(crate::ozel::Dict, f32)>,
     dx: f32,
     dy: f32,
     clip: Rect,
@@ -287,6 +289,7 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
         c,
         anim,
         hits: Vec::new(),
+        rows_y: Vec::new(),
         dx: 0.0,
         dy: 0.0,
         clip: win,
@@ -693,6 +696,7 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
         input.draw_menu(p, &pal, win);
     }
     s.hits = g.hits;
+    s.rows_y = g.rows_y;
     cx.set_maximize_button((full && !chrome::NATIVE_FRAME).then_some(max));
     // Leaving full screen on macOS can bring no event after the window says it has left, so
     // while a frame is drawn for full screen the window is asked again shortly.

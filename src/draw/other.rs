@@ -387,6 +387,7 @@ pub(super) fn card(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, mut r: Rect) -> 
 fn heading(g: &mut Pg<'_>, p: &mut Painter, r: Rect, row: &Row, plain: bool) {
     let pal = g.c.pal;
     g.row(p, r, Hit::OzelRow(row.dict));
+    g.rows_y.push((row.dict, r.y));
     glyph::draw_disclosure_animated(
         p,
         g.anim,

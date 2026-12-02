@@ -237,6 +237,7 @@ pub struct Sozluk {
     pub name_editing: Option<String>,
 
     pub hits: Vec<(Rect, Hit)>,
+    pub rows_y: Vec<(Dict, f32)>,
     pub hover: Option<Hit>,
     pub pressed: Option<Hit>,
     pub pointer: (f32, f32),
@@ -270,6 +271,7 @@ pub struct Sozluk {
     pub demo_switch: bool,
     demo_shot: Option<PathBuf>,
     demo_action: Option<String>,
+    demo_scroll: Option<Dict>,
     take_demo_shot: bool,
     pub blink: Option<Duration>,
     pub counts: Option<(u64, u64, u64)>,
@@ -457,6 +459,7 @@ impl Sozluk {
             name_field: undoable_field(),
             name_editing: None,
             hits: Vec::new(),
+            rows_y: Vec::new(),
             hover: None,
             pressed: None,
             pointer: (0.0, 0.0),
@@ -478,6 +481,7 @@ impl Sozluk {
             demo_switch: false,
             demo_shot: None,
             demo_action: None,
+            demo_scroll: None,
             take_demo_shot: false,
             blink: None,
             counts: None,
@@ -2327,9 +2331,19 @@ impl App for Sozluk {
         }
         if name == "demo-action" && self.prefs.ozel {
             match self.demo_action.as_deref() {
-                Some("open-ads") => {
-                    self.activate(cx, Hit::OzelRow(Dict::Ads));
-                    self.scroll[Tab::Lookup.index()] = 245.0;
+                Some(action)
+                    if action
+                        .strip_prefix("open-")
+                        .and_then(Dict::from_id)
+                        .is_some() =>
+                {
+                    // Leaves that row open, then scrolls to it once a frame has placed it.
+                    let d = Dict::from_id(&action["open-".len()..]).unwrap_or(Dict::Ads);
+                    if self.other.rows.iter().any(|r| r.dict == d && !r.open) {
+                        self.activate(cx, Hit::OzelRow(d));
+                    }
+                    self.demo_scroll = Some(d);
+                    cx.timer_at("demo-scroll", cx.now() + Duration::from_millis(250));
                 }
                 Some("other-only") => {
                     if let Some(dict) = self
@@ -2366,11 +2380,22 @@ impl App for Sozluk {
                 Some("scope-gts") => self.choose_scope(Scope::Gts),
                 Some(action) => {
                     if let Some(d) = action.strip_prefix("scope:").and_then(Dict::from_id) {
+                        // A dictionary switched off shows too (a demo run never saves the mask).
+                        self.prefs.ozel_mask |= d.bit();
+                        self.other
+                            .refresh_local(self.current.as_deref(), self.prefs.ozel_mask);
                         self.choose_scope(Scope::One(d));
                     }
                 }
                 _ => {}
             }
+            cx.request_redraw_all();
+        }
+        if name == "demo-scroll"
+            && let Some(d) = self.demo_scroll.take()
+            && let Some(y) = self.rows_y.iter().find_map(|&(r, y)| (r == d).then_some(y))
+        {
+            self.scroll[Tab::Lookup.index()] = (y - 150.0).max(0.0);
             cx.request_redraw_all();
         }
         if name == "demo-shot" && self.demo_shot.is_some() {

@@ -385,7 +385,7 @@ fn all_endpoint_shapes_render_text_html_and_optional_fields() {
         json!({"madde_basi":"ev","anlam":"a","ornek":"<em>örnek</em>","derleme_yeri":"yer","kaynak":"k"}),
         "ev",
         Group::Other,
-        &["a", "örnek", "yer", "k"],
+        &["a", "“örnek”", "yer", "k"],
     );
     test(
         Dict::Ts,
@@ -399,7 +399,7 @@ fn all_endpoint_shapes_render_text_html_and_optional_fields() {
         json!({"madde":"ev","anlam1":"a","anlam2":"","anlam4":null,"anlam8":"b","aciklama":"<p>x</p><p>y<br>z<script>hidden</script></p>"}),
         "ev",
         Group::Other,
-        &["a", "b", "x\ny\nz"],
+        &["1. a", "2. b", "x\ny\nz"],
     );
     let table = test(
         Dict::Lehceler,
@@ -428,17 +428,17 @@ fn all_endpoint_shapes_render_text_html_and_optional_fields() {
     );
     test(
         Dict::Koken,
-        json!({"kelime":"ev","koken":"<i>Eski Türkçe</i>","seskod":14}),
-        "ev",
+        json!({"word":"abajur","structure":"","meaning":"lamba siperi","etimology":"<p>Fr. <em>abat-jour</em></p>","previewjson":"{}","seskod":14}),
+        "abajur",
         Group::Other,
-        &["Eski Türkçe"],
+        &["lamba siperi", "Fr. abat-jour"],
     );
     test(
         Dict::Osmanlica,
-        json!({"madde":"قلم","turkce":"kalem","aciklama":"yazı &#x131;"}),
-        "قلم",
+        json!({"madde":"قلم","transkripsiyon":"kalem","esYazimNo":null,"sozcukTuruGrubu":[{"sozcukTuru":"isim","anlamlar":[{"text":"yazı aracı","tur":null}]}]}),
+        "kalem",
         Group::Other,
-        &["yazı ı", "kalem"],
+        &["yazı aracı", "قلم"],
     );
     assert_eq!(render(Dict::Koken, &json!({"seskod":14})).audio, "14");
 }
@@ -528,7 +528,7 @@ fn real_payloads_keep_dictionary_specific_fields_and_layout_content() {
     assert!(
         new_dialect[0].lines[1]
             .text
-            .starts_with("ince ağaç getiriller")
+            .starts_with("“ince ağaç getiriller")
     );
     assert!(new_dialect[1].lines[3].text.ends_with("s. 573"));
     let forms = rendered("kalem", Dict::Lehceler);
@@ -583,7 +583,11 @@ fn real_payloads_keep_dictionary_specific_fields_and_layout_content() {
     assert!(rendered("kalem", Dict::Etms).is_empty());
     let citation = rendered("aba", Dict::Ts);
     assert_eq!(citation[0].head, "aba");
-    assert_eq!(citation[0].lines[0].text, "1. Ana. 2. Nine, anneanne.");
+    assert_eq!(
+        citation[0].lines[0].text,
+        "1. Ana.
+2. Nine, anneanne."
+    );
     assert_eq!(citation[0].lines[2].label, "Görsel no");
     assert_eq!(citation[0].lines[2].text, "1_1");
 
@@ -606,4 +610,219 @@ fn real_payloads_keep_dictionary_specific_fields_and_layout_content() {
             .next()
             .is_none()
     );
+}
+
+fn lines(e: &Entry) -> Vec<(&str, &str, bool)> {
+    e.lines
+        .iter()
+        .map(|l| (l.label.as_str(), l.text.as_str(), l.quote))
+        .collect()
+}
+
+#[test]
+fn koken_shows_meaning_structure_etymology_and_sources_but_never_the_raw_record() {
+    let _lang = crate::lang::hold(crate::lang::Lang::Tr);
+    let v = json!({
+        "word": "abajur",
+        "structure": "basit ad",
+        "meaning": "1. Lamba siperi. 2. Masa lambası.",
+        "etimology": "<p class=\"ql-align-justify\">Fr. <em>abat-jour </em>“ışık siperi” &lt; Fr. <em>abat</em><strong> </strong>+&nbsp;Fr. <em>jour</em>.</p><p class=\"ql-align-justify\"><br></p><p><em>Bir ifade</em> sonra düz yazı.</p><p><br></p><p><em>Cuma gicesi </em><strong><em>abajur</em></strong><em>&nbsp;kanatleri çekilmiş</em>… (Vartan Paşa, Akabi Hikyayesi, 1851=TETTL).</p><p><strong><em>Bedia</em></strong><em> salonda</em> (Sâmi Paşazâde Sezâi, Bedia Hanım, 1897)</p>",
+        "referances": "<p>CNRLT; LOsm.; TDES; TETTL</p>",
+        "previewjson": "{\"etimology\":\"\\u003cp\\u003e\"}",
+    });
+    let e = render(Dict::Koken, &v);
+    assert_eq!(e.head, "abajur");
+    assert_eq!(
+        lines(&e),
+        [
+            ("", "1. Lamba siperi.\n2. Masa lambası.", false),
+            ("Yapı", "basit ad", false),
+            (
+                "",
+                "Fr. abat-jour “ışık siperi” < Fr. abat + Fr. jour.",
+                false
+            ),
+            // Italic first, but it does not end like a dated citation: prose.
+            ("", "Bir ifade sonra düz yazı.", false),
+            (
+                "",
+                "Cuma gicesi abajur kanatleri çekilmiş… (Vartan Paşa, Akabi Hikyayesi, 1851=TETTL).",
+                true
+            ),
+            (
+                "",
+                "Bedia salonda (Sâmi Paşazâde Sezâi, Bedia Hanım, 1897)",
+                true
+            ),
+            ("Kaynaklar", "CNRLT; LOsm.; TDES; TETTL", false),
+        ]
+    );
+    assert!(e.lines.iter().all(|l| !l.text.contains("previewjson")
+        && !l.text.contains('{')
+        && !l.text.contains('\u{a0}')));
+}
+
+#[test]
+fn osmanlica_shows_meanings_first_with_labels_numbering_and_sub_entries() {
+    let _lang = crate::lang::hold(crate::lang::Lang::Tr);
+    let abajur = render(
+        Dict::Osmanlica,
+        &json!({"madde":"آباژور","esYazimNo":null,"transkripsiyon":"abajur","kaynakDil":"Fr.","analiz":"abat-jour","dilBilgisi":null,"bakiniz":[],"sozcukTuruGrubu":[{"sozcukTuru":"isim","anlamlar":[{"text":"lamba siperi","tur":null},{"text":"pencere kafesi","tur":null}]}],"altMaddeGrubu":null}),
+    );
+    assert_eq!(abajur.head, "abajur");
+    assert_eq!(
+        lines(&abajur),
+        [
+            ("isim", "1. lamba siperi\n2. pencere kafesi", false),
+            ("Osmanlıca", "آباژور", false),
+            ("Köken", "Fr. abat-jour", false),
+        ]
+    );
+    assert!(abajur.table.is_empty());
+
+    let abanoz = render(
+        Dict::Osmanlica,
+        &json!({"madde":"آبانوز","esYazimNo":"II","transkripsiyon":"abanoz","kaynakDil":"Far.","analiz":"< âbnûs ‘آبنوس’","dilBilgisi":"ö.","bakiniz":[{"deger":"ابلق","transkripsiyon":"ablak"},{"deger":"آچ","transkripsiyon":null}],"sozcukTuruGrubu":[
+            {"sozcukTuru":"sıfat","anlamlar":[{"text":"sert bir ağaç","tur":null},{"text":"sert","tur":"mec."}]},
+            {"sozcukTuru":"isim","anlamlar":[{"text":"siyah","tur":null}]}],
+          "altMaddeGrubu":{"baslik":"Çok Sözcüklü Birimler","maddeler":[
+            {"madde":"آبانوز كسلمك","transkripsiyon":"abanoz kesilmek","analiz":null,"anlamlar":[{"text":"sertleşmek","tur":null}],"bakiniz":[]},
+            {"madde":"x","transkripsiyon":"abanoz gibi","analiz":"gibi","anlamlar":[{"text":"çok sert","tur":null},{"text":"çok siyah","tur":"mec."}],"bakiniz":[{"deger":"y","transkripsiyon":"abanoz"}]}]}}),
+    );
+    assert_eq!(abanoz.head, "abanoz (II)");
+    assert_eq!(
+        lines(&abanoz),
+        [
+            ("sıfat", "1. sert bir ağaç\n2. mec. sert", false),
+            ("isim", "3. siyah", false),
+            ("Osmanlıca", "آبانوز", false),
+            ("Köken", "Far. < âbnûs ‘آبنوس’", false),
+            ("Dil bilgisi", "ö.", false),
+            ("Bakınız", "ablak, آچ", false),
+            ("", "Çok Sözcüklü Birimler", false),
+        ]
+    );
+    let table: Vec<_> = abanoz.table.iter().map(|l| (&*l.label, &*l.text)).collect();
+    assert_eq!(
+        table,
+        [
+            ("abanoz kesilmek", "sertleşmek"),
+            (
+                "abanoz gibi",
+                "1. çok sert\n2. mec. çok siyah · gibi · bk. abanoz"
+            ),
+        ]
+    );
+    // A cross-reference with no meanings of its own still renders.
+    let only_see = render(
+        Dict::Osmanlica,
+        &json!({"madde":"آبلاق","transkripsiyon":"ablak","bakiniz":[{"deger":"ابلق","transkripsiyon":"ablak"}],"sozcukTuruGrubu":[],"altMaddeGrubu":null}),
+    );
+    assert_eq!(lines(&only_see)[1], ("Bakınız", "ablak", false));
+}
+
+#[test]
+fn etymology_numbers_meanings_adds_usage_after_them_and_spaces_abbreviations() {
+    let _lang = crate::lang::hold(crate::lang::Lang::Tr);
+    let e = render(
+        Dict::Etms,
+        &json!({"madde":"abajur","maddeGoster":"abajur ","anlam1":"‘lamba siperi’","anlam2":"","anlam3":"‘panjur’","tur":"argo",
+            "aciklama":"< Fr<i>abat-jour</i> ‘ışık kesen’ < <i>abat</i> + <i>jour</i>. ~\u{202f}Ar<i>kitab</i>, &lt; Alm<i>x</i>, <b>Fr</b><i>keep</i>, abFr<i>y</i>.",
+            "kaynak":"Tietze","bk1":"panjur","bk2":"","bk3":"abajur","bk4":""}),
+    );
+    assert_eq!(e.head, "abajur");
+    assert_eq!(
+        lines(&e),
+        [
+            ("", "1. ‘lamba siperi’", false),
+            ("", "2. ‘panjur’", false),
+            ("Kullanım", "argo", false),
+            (
+                "",
+                "< Fr abat-jour ‘ışık kesen’ < abat + jour. ~ Ar kitab, < Alm x, Frkeep, abFry.",
+                false
+            ),
+            ("Kaynak", "Tietze", false),
+            ("Bakınız", "panjur, abajur", false),
+        ]
+    );
+    let single = render(Dict::Etms, &json!({"madde":"a","anlam1":"b","aciklama":""}));
+    assert_eq!(lines(&single), [("", "b", false)]);
+}
+
+#[test]
+fn derleme_shows_headword_marks_places_and_one_source_line() {
+    let _lang = crate::lang::hold(crate::lang::Lang::Tr);
+    let v = json!({"madde":"aba","madde_ekli":"aba (I)","asilk":"aba (I) 1","asilkelim":"","bakin":"","anlam":"1. Abla.","sehir":"*Sivaslı ve köyleri, *Eşme köyleri -<b>Uşak</b><br>-<b>Urfa</b>","kisaltma":"DER_01","eser_ad":"Türkiye'de Halk Ağzından Derleme Sözlüğü","yazar_ad":"","yayinlayan":"Türk Dil Kurumu","yayin_yeri":"Ankara","yayin_tarihi":"1963","fiziksel":"cilt: 1 <br>A ( a - az zu )"});
+    let e = render(Dict::Ds, &v);
+    assert_eq!(e.head, "aba (I)");
+    assert_eq!(
+        lines(&e),
+        [
+            ("", "1. Abla.", false),
+            (
+                "Yer",
+                "Uşak — Sivaslı ve köyleri, Eşme köyleri\nUrfa",
+                false
+            ),
+            (
+                "Kaynak",
+                "Türkiye'de Halk Ağzından Derleme Sözlüğü, cilt 1 (Türk Dil Kurumu, Ankara 1963)",
+                false
+            ),
+        ]
+    );
+    let thesis = render(
+        Dict::Ds,
+        &json!({"madde":"a","anlam":"x","sehir":"<b>Diyarbakır</b>","eser_ad":"Diyarbakır Ağzı","yazar_ad":"Münir Erten","yayinlayan":"Türk Dil Kurumu","yayin_yeri":"Ankara","yayin_tarihi":"1994","fiziksel":"24+175 s."}),
+    );
+    assert_eq!(thesis.head, "a");
+    assert_eq!(
+        thesis.lines[2].text,
+        "Münir Erten, Diyarbakır Ağzı (Türk Dil Kurumu, Ankara 1994)"
+    );
+    let bare = render(
+        Dict::Ds,
+        &json!({"madde":"a","anlam":"x","eser_ad":"E","yayin_tarihi":"1990"}),
+    );
+    assert_eq!(bare.lines[1].text, "E (1990)");
+}
+
+#[test]
+fn yeni_derleme_quotes_the_example_and_bilim_shows_former_terms() {
+    let _lang = crate::lang::hold(crate::lang::Lang::Tr);
+    let e = render(
+        Dict::Yeni,
+        &json!({"madde_basi":"a","iceren_ifadeler":"a; bė","anlam":" Duygu bildiren söz:\u{a0}","ornek":"gız atdan enseŋ ya.","derleme_yeri":"Zonguldak/Çaycuma/Kızılbel","kaynak":"Kalyoncu, s. 130.","fisleyen":"X"}),
+    );
+    assert_eq!(
+        lines(&e),
+        [
+            ("", "Duygu bildiren söz:", false),
+            ("", "“gız atdan enseŋ ya.”", true),
+            ("Derleme yeri", "Zonguldak/Çaycuma/Kızılbel", false),
+            ("Kaynak", "Kalyoncu, s. 130.", false),
+        ]
+    );
+    let b = render(
+        Dict::Bilim,
+        &json!({"sozcuk":"a","anlam":"x","eskterim":"eski","diger":"başka","dilkarma":"gizli","yaz":"x"}),
+    );
+    assert_eq!(
+        lines(&b),
+        [
+            ("", "x", false),
+            ("Eski terim", "eski", false),
+            ("Diğer", "başka", false)
+        ]
+    );
+}
+
+#[test]
+fn tarama_splits_numbered_senses_onto_lines() {
+    let e = render(
+        Dict::Ts,
+        &json!({"kelime":"aba","tarama":[{"kelime":"aba","anlam":"1. Ana. 2. Nine, anneanne."}]}),
+    );
+    assert_eq!(e.lines[0].text, "1. Ana.\n2. Nine, anneanne.");
 }

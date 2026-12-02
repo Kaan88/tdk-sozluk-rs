@@ -102,21 +102,14 @@ pub fn render(d: Dict, v: &Value) -> Entry {
     let head_keys: &[&str] = match d {
         Dict::Ads => &["sozum"],
         Dict::Bilim => &["sozcuk"],
-        Dict::Ds => &["madde"],
+        Dict::Ds => &["madde_ekli", "madde"],
         Dict::Etms => &["maddeGoster", "madde"],
         Dict::Yeni => &["madde_basi"],
         Dict::Ts => &["kelime"],
         Dict::Lehceler => &["asil"],
         Dict::Kisi => &["ad"],
-        Dict::Koken | Dict::Osmanlica => &[
-            "madde",
-            "madde_basi",
-            "kelime",
-            "sozcuk",
-            "baslik",
-            "osmanlica",
-            "ad",
-        ],
+        Dict::Koken => &["word"],
+        Dict::Osmanlica => &["transkripsiyon", "madde"],
     };
     let mut e = Entry {
         head: first(v, head_keys),
@@ -149,6 +142,8 @@ pub fn render(d: Dict, v: &Value) -> Entry {
                     ("alman", tl("Almanca", "German")),
                     ("ingiliz", tl("İngilizce", "English")),
                     ("latin", tl("Latince", "Latin")),
+                    ("eskterim", tl("Eski terim", "Former term")),
+                    ("diger", tl("Diğer", "Other")),
                     ("bkz", tl("Bakınız", "See also")),
                     ("yaytar", tl("Yayın yılı", "Publication year")),
                 ],
@@ -156,35 +151,29 @@ pub fn render(d: Dict, v: &Value) -> Entry {
         }
         Dict::Ds => {
             e.fields(v, &[("anlam", "")]);
-            let place = text(v, "sehir");
-            e.line(
-                tl("Yer", "Place"),
-                place.trim_start_matches('-').trim_start().into(),
-            );
+            e.line(tl("Yer", "Place"), places(text_raw(v, "sehir")));
+            e.line(tl("Kaynak", "Source"), derleme_source(v));
+        }
+        Dict::Yeni => {
+            e.fields(v, &[("anlam", "")]);
+            let example = text(v, "ornek");
+            if !example.is_empty() {
+                e.quote(format!("“{example}”"));
+            }
             e.fields(
                 v,
                 &[
-                    ("eser_ad", tl("Eser", "Work")),
-                    ("yazar_ad", tl("Yazar", "Author")),
-                    ("yayin_tarihi", tl("Yayın yılı", "Publication year")),
+                    ("derleme_yeri", tl("Derleme yeri", "Collection place")),
+                    ("kaynak", tl("Kaynak", "Source")),
                 ],
             );
         }
-        Dict::Yeni => e.fields(
-            v,
-            &[
-                ("anlam", ""),
-                ("ornek", tl("Örnek", "Example")),
-                ("derleme_yeri", tl("Derleme yeri", "Collection place")),
-                ("kaynak", tl("Kaynak", "Source")),
-            ],
-        ),
         Dict::Ts => {
             for citation in list(v, "tarama") {
                 let word = text(citation, "kelime");
                 e.line(
                     if word != e.head { &word } else { "" },
-                    text(citation, "anlam"),
+                    name_senses(&text(citation, "anlam")),
                 );
                 e.fields(
                     citation,
@@ -196,10 +185,28 @@ pub fn render(d: Dict, v: &Value) -> Entry {
             }
         }
         Dict::Etms => {
-            for n in 1..=8 {
-                e.line("", text(v, &format!("anlam{n}")));
+            let meanings: Vec<_> = (1..=8)
+                .map(|n| text(v, &format!("anlam{n}")))
+                .filter(|m| !m.is_empty())
+                .collect();
+            for (i, m) in meanings.iter().enumerate() {
+                e.line(
+                    "",
+                    if meanings.len() > 1 {
+                        format!("{}. {m}", i + 1)
+                    } else {
+                        m.clone()
+                    },
+                );
             }
-            e.fields(v, &[("aciklama", ""), ("kaynak", tl("Kaynak", "Source"))]);
+            e.fields(v, &[("tur", tl("Kullanım", "Usage"))]);
+            e.line("", plain(&space_before_italic(text_raw(v, "aciklama"))));
+            e.fields(v, &[("kaynak", tl("Kaynak", "Source"))]);
+            let see: Vec<_> = (1..=4)
+                .map(|n| text(v, &format!("bk{n}")))
+                .filter(|b| !b.is_empty())
+                .collect();
+            e.line(tl("Bakınız", "See also"), see.join(", "));
         }
         Dict::Lehceler => {
             e.table = forms(v);
@@ -233,40 +240,213 @@ pub fn render(d: Dict, v: &Value) -> Entry {
                 );
             }
         }
-        Dict::Koken | Dict::Osmanlica => {
-            e.fields(
-                v,
-                &[
-                    ("anlam", ""),
-                    ("anlami", ""),
-                    ("tanim", ""),
-                    ("aciklama", ""),
-                    ("metin", ""),
-                    ("turkce", tl("Türkçe", "Turkish")),
-                    ("koken", tl("Köken", "Origin")),
-                    ("lisan", tl("Dil", "Language")),
-                    ("okunus", tl("Okunuş", "Reading")),
-                    ("telaffuz", tl("Söyleyiş", "Pronunciation")),
-                    ("ornek", tl("Örnek", "Example")),
-                    ("kaynak", tl("Kaynak", "Source")),
-                ],
-            );
-            // Unknown trial fields: only show textual values, not IDs or arbitrary nested JSON.
-            if e.lines.is_empty()
-                && let Some(fields) = v.as_object()
-            {
-                for (key, val) in fields {
-                    if let Some(s) = val.as_str()
-                        && !matches!(key.as_str(), "id" | "seskod")
-                        && !head_keys.contains(&key.as_str())
-                    {
-                        e.line("", plain(s));
-                    }
+        Dict::Koken => {
+            e.line("", name_senses(&text(v, "meaning")));
+            e.fields(v, &[("structure", tl("Yapı", "Structure"))]);
+            for p in paragraphs(text_raw(v, "etimology")) {
+                let body = plain(p);
+                if starts_italic(p) && [")", ").", ")…"].iter().any(|t| body.ends_with(t)) {
+                    e.quote(body);
+                } else {
+                    e.line("", body);
                 }
+            }
+            e.fields(v, &[("referances", tl("Kaynaklar", "Sources"))]);
+        }
+        Dict::Osmanlica => osmanlica(&mut e, v),
+    }
+    e
+}
+
+/// The raw string of a field, for the few that are split on their HTML before reading as text.
+fn text_raw<'a>(v: &'a Value, k: &str) -> &'a str {
+    v.get(k).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// Köken Bilgisi writes each paragraph of its etymology as a `<p>`; empty ones are spacers.
+fn paragraphs(html: &str) -> impl Iterator<Item = &str> {
+    html.split("</p>").filter_map(|chunk| {
+        let chunk = chunk.trim();
+        let chunk = match chunk.strip_prefix("<p") {
+            Some(rest) if rest.starts_with(['>', ' ']) => rest.split_once('>')?.1,
+            _ => chunk,
+        };
+        (!plain(chunk).is_empty()).then_some(chunk)
+    })
+}
+
+/// Whether a paragraph's first content is italic (possibly inside bold or a span).
+fn starts_italic(mut html: &str) -> bool {
+    loop {
+        html = html.trim_start().trim_start_matches("&nbsp;");
+        if html.starts_with("<em>") || html.starts_with("<i>") {
+            return true;
+        }
+        match html.split_once('>') {
+            Some((tag, tail))
+                if ["<strong", "<b", "<span"]
+                    .iter()
+                    .any(|t| tag.starts_with(t)) =>
+            {
+                if tag.starts_with("<br") {
+                    return false;
+                }
+                html = tail
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// Etimolojik Sözlük omits the space between a language abbreviation and the italic word after
+/// it ("< Fr<i>abat-jour</i>").
+fn space_before_italic(html: &str) -> String {
+    let mut out = String::new();
+    let mut from = 0;
+    for (i, _) in html.match_indices("<i>") {
+        let before = &html[from..i];
+        out.push_str(before);
+        let rest = before.trim_end_matches(char::is_alphabetic);
+        let abbr = &before[rest.len()..];
+        let mut chars = abbr.chars();
+        let shape = chars.next().is_some_and(char::is_uppercase)
+            && abbr.chars().count() <= 5
+            && chars.all(char::is_lowercase);
+        let lead = html[..from + rest.len()].trim_end();
+        if shape
+            && ["<", "&lt;", "&gt;", ">", "~"]
+                .iter()
+                .any(|d| lead.ends_with(d))
+        {
+            out.push(' ');
+        }
+        from = i;
+    }
+    out.push_str(&html[from..]);
+    out
+}
+
+/// Derleme lists places as `Village *District -<b>Province</b>` items separated by `<br>`; the
+/// stars and dashes are the print layout. One line per province: "Province — Village (District)".
+fn places(html: &str) -> String {
+    html.split("<br>")
+        .filter_map(|item| {
+            let (before, province) = match item.split_once("<b>") {
+                Some((before, bold)) => (plain(before), plain(bold)),
+                None => (String::new(), plain(item).replace('*', "")),
+            };
+            let places: Vec<_> = before
+                .trim_end_matches([' ', '-', ','])
+                .split(',')
+                .map(|p| match p.trim().split_once('*') {
+                    Some((village, district)) if !village.trim().is_empty() => {
+                        format!("{} ({})", village.trim(), district.trim())
+                    }
+                    Some((_, district)) => district.trim().into(),
+                    None => p.trim().into(),
+                })
+                .filter(|p| !p.is_empty())
+                .collect();
+            let line = if places.is_empty() {
+                province
+            } else {
+                format!("{province} — {}", places.join(", "))
+            };
+            (!line.is_empty()).then_some(line)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn joined(parts: &[String], sep: &str) -> String {
+    parts
+        .iter()
+        .filter(|p| !p.is_empty())
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(sep)
+}
+
+/// "Author, Work, cilt N (Publisher, Place Year)" with the absent parts left out.
+fn derleme_source(v: &Value) -> String {
+    let volume = text(v, "fiziksel")
+        .strip_prefix("cilt:")
+        .and_then(|n| n.lines().next().map(|n| format!("cilt {}", n.trim())))
+        .unwrap_or_default();
+    let head = joined(&[text(v, "yazar_ad"), text(v, "eser_ad"), volume], ", ");
+    let place = format!("{} {}", text(v, "yayin_yeri"), text(v, "yayin_tarihi"));
+    let print = joined(&[text(v, "yayinlayan"), place.trim().into()], ", ");
+    match (head.is_empty(), print.is_empty()) {
+        (_, true) => head,
+        (true, false) => print,
+        (false, false) => format!("{head} ({print})"),
+    }
+}
+
+/// Meanings of several groups, a usage label in front of the ones that have it, numbered
+/// continuously across the groups when there are two or more in all.
+fn osmanlica_senses(groups: &[&Value]) -> Vec<String> {
+    let total: usize = groups.iter().map(|g| list(g, "anlamlar").count()).sum();
+    let mut n = 0;
+    groups
+        .iter()
+        .map(|g| {
+            let meanings: Vec<_> = list(g, "anlamlar")
+                .map(|m| joined(&[text(m, "tur"), text(m, "text")], " "))
+                .filter(|m| !m.is_empty())
+                .map(|m| {
+                    n += 1;
+                    if total > 1 { format!("{n}. {m}") } else { m }
+                })
+                .collect();
+            meanings.join("\n")
+        })
+        .collect()
+}
+
+fn see_also(v: &Value) -> String {
+    let words: Vec<_> = list(v, "bakiniz")
+        .map(|b| first(b, &["transkripsiyon", "deger"]))
+        .collect();
+    joined(&words, ", ")
+}
+
+fn osmanlica(e: &mut Entry, v: &Value) {
+    let suffix = text(v, "esYazimNo");
+    if !suffix.is_empty() && !e.head.is_empty() {
+        e.head = format!("{} ({suffix})", e.head);
+    }
+    let groups: Vec<_> = list(v, "sozcukTuruGrubu").collect();
+    for (group, meanings) in groups.iter().zip(osmanlica_senses(&groups)) {
+        e.line(&text(group, "sozcukTuru"), meanings);
+    }
+    e.fields(v, &[("madde", tl("Osmanlıca", "Ottoman"))]);
+    e.line(
+        tl("Köken", "Origin"),
+        joined(&[text(v, "kaynakDil"), text(v, "analiz")], " "),
+    );
+    e.fields(v, &[("dilBilgisi", tl("Dil bilgisi", "Grammar"))]);
+    e.line(tl("Bakınız", "See also"), see_also(v));
+    if let Some(sub) = v.get("altMaddeGrubu").filter(|s| s.is_object()) {
+        e.line("", text(sub, "baslik"));
+        for item in list(sub, "maddeler") {
+            let see = see_also(item);
+            let see = if see.is_empty() {
+                see
+            } else {
+                format!("{} {see}", tl("bk.", "see"))
+            };
+            let meanings = osmanlica_senses(&[item]).concat();
+            let body = joined(&[meanings, text(item, "analiz"), see], " · ");
+            if !body.is_empty() {
+                e.table.push(Line {
+                    label: first(item, &["transkripsiyon", "madde"]),
+                    text: body,
+                    quote: false,
+                });
             }
         }
     }
-    e
 }
 
 fn forms(v: &Value) -> Vec<Line> {
@@ -461,7 +641,8 @@ fn plain(mut s: &str) -> String {
                     "style" => skip = Some("style"),
                     "/script" if skip == Some("script") => skip = None,
                     "/style" if skip == Some("style") => skip = None,
-                    "br" | "p" | "/p" | "/div" | "/li" | "/tr"
+                    "br" | "p" | "/p" | "/div" | "li" | "/li" | "/tr" | "/h1" | "/h2" | "/h3"
+                    | "/h4" | "/h5" | "/h6"
                         if skip.is_none() && !out.ends_with('\n') =>
                     {
                         out.push('\n')
@@ -497,7 +678,7 @@ fn plain(mut s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::plain;
+    use super::{places, plain};
 
     #[test]
     fn entities_do_not_truncate_the_rest_of_the_text() {
@@ -515,5 +696,25 @@ mod tests {
         }
         assert_eq!(plain("a&amp;b123456789ş son"), "a&b123456789ş son");
         assert_eq!(plain("a&unknown; and the rest"), "a&unknown; and the rest");
+    }
+
+    #[test]
+    fn derleme_places_become_one_line_per_province() {
+        assert_eq!(
+            places(
+                "*Dinar köyleri, Atlıhisar *Şuhut, İshaklı, *Bolvadin, -<b>Afyon Karahisar</b><br>Yusufça *Gölhisar <b>Burdur</b><br>*Elbistan-<b>Maraş</b><br>-<b>Diyarbakır</b><br><b>Kütahya</b> ve yöresi<br>Doğu Trakya<br>Kırşehir<br>Kıbrıs</b><br>*Kandıra -<b>Kocaeli</b><br>Sağrak *Sütçüler,*Yalvaç -<b>Isparta</b>"
+            ),
+            "Afyon Karahisar — Dinar köyleri, Atlıhisar (Şuhut), İshaklı, Bolvadin\n\
+             Burdur — Yusufça (Gölhisar)\n\
+             Maraş — Elbistan\n\
+             Diyarbakır\n\
+             Kütahya ve yöresi\n\
+             Doğu Trakya\n\
+             Kırşehir\n\
+             Kıbrıs\n\
+             Kocaeli — Kandıra\n\
+             Isparta — Sağrak (Sütçüler), Yalvaç"
+        );
+        assert_eq!(places(""), "");
     }
 }

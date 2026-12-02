@@ -10,6 +10,11 @@ name: package
 
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Attach the packages to this published release (e.g. v0.8.5); empty keeps them as artifacts only. Run it from the tag's commit or one whose Cargo.toml has the same version."
+        required: false
+        default: ""
   release:
     types: [published]
 
@@ -85,7 +90,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' || inputs.tag != ''
     needs: [appimage, dmg]
     runs-on: ubuntu-22.04
     timeout-minutes: 15
@@ -100,7 +105,7 @@ jobs:
       - run: gh release upload "$TAG" packages/*.AppImage packages/*.dmg packages/*-macos.zip --clobber --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
       # Last, so that no installed copy is offered a zip that is not there yet. The manifest takes
       # its version from Cargo.toml and its download address from that version, so it must be the
       # release's tag.
@@ -111,7 +116,7 @@ jobs:
           gh release upload "$TAG" packages/sozluk-update-macos.txt --clobber --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
       # The Windows and Linux manifest, after the macOS one and last of all. The setup and hub.txt
       # are whatever was attached to the release by hand; `gh release download` fails when a
       # pattern matches nothing, so only the assets the release has are asked for.
@@ -138,4 +143,4 @@ jobs:
           gh release upload "$TAG" manifest/sozluk-update.txt --clobber --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}

@@ -10,7 +10,7 @@
 #   * refused, with the installed image left as it was: a wrong SHA-256, a wrong size, and a
 #     folder that cannot be written;
 #   * `--install-update`: the image at the same path is now the offered one, executable, with
-#     nothing left beside it, and the new image was started again with `--restarted`.
+#     nothing left beside it but the toolkit's permanent `.lck` file, and the new image was started again with `--restarted`.
 #
 # The runner has no FUSE, so the images run with APPIMAGE_EXTRACT_AND_RUN=1: the type-2 runtime
 # unpacks and runs them, which is a launch the toolkit's identity check for the image accepts.
@@ -187,9 +187,12 @@ update sozluk-update.txt install
 listing
 [ "$(sha "$image")" = "$new_hash" ] || fail "the image at $image is not the offered one"
 [ -x "$image" ] || fail "the new image is not executable"
-left="$(ls -A "$apps" | grep -v -x -F "$(basename "$image")" || true)"
+# The toolkit's updater keeps an empty, owner-private "<image>.lck" beside the image on purpose:
+# the permanent file its advisory update lock is taken on (docs/LINUX.md, "it is not a lock on
+# the image"). It is the one file allowed to remain; any other leftover (.new, .old, .lku) fails.
+left="$(ls -A "$apps" | grep -v -x -F -e "$(basename "$image")" -e "$(basename "$image").lck" || true)"
 [ -z "$left" ] || fail "staging files were left beside the image: $left"
-pass "the update replaced the image: $newer, executable, nothing left beside it"
+pass "the update replaced the image: $newer, executable, no staging files left beside it"
 
 # The restart: a new process of the installed image with --restarted. The runtime in extract-and-
 # run mode starts AppRun in its own process, so the name is not the image's; the argument is.

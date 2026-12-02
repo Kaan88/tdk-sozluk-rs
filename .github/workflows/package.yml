@@ -50,8 +50,10 @@ jobs:
           sleep 10
           xwininfo -root -tree | grep -i -E "s.zl.k|sozluk" || true
           import -window root smoke.png
-          pgrep -x sozluk
-          pkill -x sozluk
+          # AppRun is a link to usr/bin/sozluk (the self-update needs it), so the process is named
+          # AppRun, not sozluk: find it by its arguments.
+          pgrep -f -- "--demo --word kalem"
+          pkill -f -- "--demo --word kalem"
       - uses: actions/upload-artifact@v7
         with:
           name: appimage-smoke

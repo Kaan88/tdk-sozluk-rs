@@ -2556,7 +2556,7 @@ dependencies = [
 
 [[package]]
 name = "sozluk"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "flate2",
  "mdshared-app",

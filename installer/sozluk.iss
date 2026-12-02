@@ -1,5 +1,5 @@
 ﻿; Inno Setup script for Sözlük. Per user, no elevation, like Hub's other apps.
-; Build: ISCC.exe /DAppVersion=0.8.4 installer\sozluk.iss  (tools\build-installer.ps1 builds the exe first)
+; Build: ISCC.exe /DAppVersion=0.8.5 installer\sozluk.iss  (tools\build-installer.ps1 builds the exe first)
 ; The self-update (src/update.rs) runs this setup as
 ;   Sozluk-Setup-X.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=... /DIR=<folder of the running exe> /WAITPID=<pid> /RELAUNCH=1
 ; /WAITPID waits (at most 30 s) for the running app to exit before files are replaced, and /RELAUNCH=1
@@ -8,7 +8,7 @@
 ; The AppId below is the uninstall key {4FB1F2BC-2BEF-4862-B431-0EE595F96973}_is1 that Hub's catalog names. Never change it.
 
 #ifndef AppVersion
-  #define AppVersion "0.8.4"
+  #define AppVersion "0.8.5"
 #endif
 #define Dash Pos("-", AppVersion)
 #if Dash > 0

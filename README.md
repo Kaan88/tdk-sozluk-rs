@@ -44,8 +44,8 @@ Türkçedir; İngilizceye Ayarlar sekmesinden tek tıkla geçilir.
 
 | Sistem | Nasıl |
 |---|---|
-| Windows 10 1809 ve sonrası | [Sürümler](https://github.com/Kaan88/tdk-sozluk-rs/releases/latest) sayfasından `Sozluk-Setup-<sürüm>.exe`: kullanıcıya kurulur, yönetici izni istemez. [mdhub](https://github.com/Kaan88/mdhub) güncellemeleri de sunar. |
-| Linux | Aynı sayfadan `Sozluk-<sürüm>-x86_64.AppImage`; çalıştırılabilir yapıp açın. |
+| Windows 10 1809 ve sonrası | [Sürümler](https://github.com/Kaan88/tdk-sozluk-rs/releases/latest) sayfasından `Sozluk-Setup-<sürüm>.exe`: kullanıcıya kurulur, yönetici izni istemez. Sonraki sürümleri Sözlük kendisi kurar ([güncelleme](#windows-ve-linux-güncelleme)); [mdhub](https://github.com/Kaan88/mdhub) da sunar. |
+| Linux | Aynı sayfadan `Sozluk-<sürüm>-x86_64.AppImage`; çalıştırılabilir yapıp açın. Sonraki sürümleri Sözlük kendisi kurar ([güncelleme](#windows-ve-linux-güncelleme)). |
 | macOS | Aynı sayfadan `Sozluk-<sürüm>.dmg`; Sözlük'ü **Uygulamalar** klasörüne sürükleyin. Paket noter onaylı değildir ([ilk açılış](#macos-ilk-açılış-ve-güncelleme)). Sonraki sürümleri Sözlük kendisi kurar. |
 
 Linux ve macOS paketlerinde nelerin denenmediği [TODO.md](TODO.md) dosyasında yazar.
@@ -71,6 +71,25 @@ HTTPS ile gelen bildirim dosyasındaki sağlama değeridir.
 **v0.6.1 ve önceki sürümlerde güncelleyici yoktur:** güncelleyicisi olan ilk sürümü bir kez
 `.dmg` ile elle kurmanız gerekir. Güncellenmiş kopyanın gerçek bir Mac'te nasıl açıldığı henüz
 denenmedi ([TODO.md](TODO.md)).
+
+### Windows ve Linux: güncelleme
+
+Kurulum paketiyle kurulan Windows kopyası ve AppImage de kendini günceller; anahtar ve düğmeler
+macOS'takilerle aynıdır (**Ayarlar**). Yeni sürüm varsa **Güncelle** onu indirir, boyutunu ve
+HTTPS ile gelen bildirim dosyasındaki (`sozluk-update.txt`) SHA-256 sağlamasını denetler:
+
+- **Windows**'ta indirilen şey kurulum paketidir. Sözlük kapanır, paket sessizce çalışır, Sözlük
+  kapanınca eskisinin üstüne kurar ve Sözlük'ü yeniden açar. Yönetici izni istemez. Kurulum
+  tamamlanmazsa eski sürüm açılır ve Ayarlar'da bunu, günlük dosyasının yeriyle birlikte söyler.
+  Kurulum paketi olmadan, elle bir klasöre kopyalanmış `sozluk.exe` kendini güncelleyemez.
+- **Linux**'ta yeni AppImage eskisinin yanına indirilir, çalıştırılabilir yapılır ve tek adımda
+  eskisinin yerine konur; Sözlük yeniden açılır. AppImage'ın bulunduğu klasöre yazılamıyorsa ya da
+  çalışan dosya doğrulanamıyorsa güncelleme yapılmaz; Ayarlar bunu söyler ve indirme sayfasına
+  bir düğme verir.
+
+Bir şey ters giderse eski sürüm olduğu gibi kalır. `cargo` ile derlenip `target` klasöründen
+çalışan kopya ve `--demo` güncelleme önermez. Bu güncelleyici, bildirim dosyasını yayımlayan
+ilk sürümden sonraki sürümleri getirir.
 
 ## Neler yapar
 
@@ -348,7 +367,7 @@ seçilir; sağ tık **Kes, Kopyala, Yapıştır, Tümünü seç** menüsünü a�
 
 - **Bu depo** ([Kaan88/tdk-sozluk-rs](https://github.com/Kaan88/tdk-sozluk-rs)): uygulama,
   Windows kurulum paketi (`installer/sozluk.iss`), Linux AppImage ve macOS DMG paketlemesi ile
-  macOS güncellemesinin zip'i ve bildirim dosyası (`.github/workflows/package.yml`) ve geçmiş arşivini üreten `tools/build-history.py`. Arşivin
+  güncellemelerin bildirim dosyaları (macOS zip'i ile `sozluk-update-macos.txt`, Windows ve Linux için `sozluk-update.txt`; `.github/workflows/package.yml`) ve geçmiş arşivini üreten `tools/build-history.py`. Arşivin
   dosya biçimi bu depoya aittir.
 - **Tarama deposu** (`kaan/tdk-gts-crawl`, yazarın kendi Forgejo sunucusunda; özel
   `Kaan88/tdk-gts-crawl` GitHub deposuna yansıtılır): sözlüğü güncel tutan taramayı ve sunucuyu
@@ -502,11 +521,13 @@ asıl dosya değişmez. Windows'ta `LOCALAPPDATA`'yı bu klasöre, `SOZLUK_DB`'y
 indirme ilerlemesini ağsız gösterir. Yalnızca demoda, `--demo-shot <yol.png>` açılan pencerenin
 görüntüsünü dosyaya yazar ve pencereyi kapatır.
 
-macOS'ta `--install-update` pencere açmadan yeni sürümü kurar. `SOZLUK_UPDATE_MANIFEST` başka bir
+`--install-update` pencere açmadan yeni sürümü kurar (macOS, Windows ve AppImage). `SOZLUK_UPDATE_MANIFEST` başka bir
 bildirim dosyasının (yalnızca `https`) adresini verir; sürüm derlemesi onu yalnızca
 `--install-update` ile ya da pencere için `--update-manifest-env` verilince okur (hata ayıklama
-derlemesi her zaman okur). `tests/mac-update.sh` güncellemeyi uçtan uca dener; yalnızca GitHub'ın
-macOS koşucusunda çalışır (`ci` iş akışını elle başlatınca).
+derlemesi her zaman okur). `tests/mac-update.sh` ve `tests/linux-update.sh` güncellemeyi uçtan
+uca dener; yalnızca GitHub'ın macOS ve Linux koşucularında çalışırlar (`ci` iş akışını elle
+başlatınca). Windows kurulum paketi `--update-failed` bağımsız değişkenini, güncelleme
+tamamlanmadığında Sözlük'ü yeniden açarken ekler.
 
 ## Açık işler
 

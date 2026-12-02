@@ -17,18 +17,31 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
 - Single instance: an instance whose window hangs still acknowledges a hand-over (its listener is
   a thread of its own), so the second launch ends with nothing shown. Windows does not have this:
   there the launch opens a window of its own.
-- There is no in-app updater: a new AppImage is downloaded by hand.
 - The tray has not been tried against a real tray, and it does not register itself again when
   the StatusNotifierWatcher restarts (both in the toolkit, roadmap W10).
 - The AppImage has only run on the CI runner (Ubuntu 22.04 under Xvfb), not on a desktop.
 
 ## Kendini güncelleme / Self-update
 
-- Yalnızca macOS uygulaması kendini günceller. Windows'ta yeni sürümü Hub sunar, Linux'ta
-  AppImage elle indirilir. Sahibi Windows ve Linux için de kendini güncellemeyi istedi
-  (2026-11-30); başlanmadı. / Only the macOS app updates itself; Windows relies on Hub and the
-  AppImage is downloaded by hand. The owner asked for a self-update there too (2026-11-30);
-  not started.
+- Windows'ta ve Linux AppImage'ında da Sözlük kendini günceller (`sozluk-update.txt`); bu
+  dosyayı yayımlayan ilk sürüme kadar bu kopyalara hiçbir şey önerilmez. Paket iş akışı dosyayı
+  sürüme ekli kurulum paketinden ve AppImage'dan yazar, bu yüzden `Sozluk-Setup-<sürüm>.exe` ve
+  `hub.txt` sürüm yayımlanırken ekli olmalıdır. / Windows and the Linux AppImage now update
+  themselves too (`sozluk-update.txt`); until a release publishes that file, those copies are
+  offered nothing. The package workflow writes it from the setup attached to the release and the
+  AppImage, so `Sozluk-Setup-<version>.exe` and `hub.txt` must be attached when the release is
+  published.
+- Windows: indirilen kurulum paketinin yerinde güncellemesi, uygulamanın kapanmasını beklemesi,
+  Sözlük'ü yeniden başlatması ve başarısızlıkta eski sürümü `--update-failed` ile açması bir
+  sınama kurulumuyla (başka AppId) denendi; gerçek bir Sözlük'ün bir sürümden ötekine
+  güncellenmesi henüz görülmedi. / Windows: the downloaded setup updating in place, waiting for
+  the app to end, starting Sözlük again, and starting the old version with `--update-failed` when
+  it fails were tried with a trial setup (another AppId); a real Sözlük going from one release to
+  the next has not been seen yet.
+- Linux: `tests/linux-update.sh` güncellemeyi CI koşucusunda dener (extract-and-run ile; FUSE
+  yok); bir masaüstünde FUSE ile bağlanmış bir AppImage'ın güncellenmesi denenmedi. / Linux:
+  `tests/linux-update.sh` tries the update on the CI runner (extract-and-run; no FUSE there); a
+  FUSE-mounted AppImage updating on a desktop has not been tried.
 
 ## Genel kısayol / Lookup shortcut
 

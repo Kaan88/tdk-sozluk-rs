@@ -10,7 +10,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
 use mdshared_ui::gfx::{Face, Gfx};
-use mdshared_ui::host::{App, Button, Cx, Event, KeyPress};
+use mdshared_ui::host::{App, Button, Cx, Event};
 use mdshared_ui::keys::KeyName;
 use mdshared_ui::menu::Item;
 use mdshared_ui::platform;
@@ -360,6 +360,12 @@ fn edit_labels() -> EditLabels {
     )
 }
 
+fn undoable_field() -> TextField {
+    let mut field = TextField::new();
+    field.set_undo(true);
+    field
+}
+
 /// Whether a window left open looks for a newer Sözlük now: the launch's rule holds (the switch
 /// is on and there is a settings file) and a day has passed since the last look.
 fn update_due(enabled: bool, remembers: bool, looked: u64, now: u64) -> bool {
@@ -421,7 +427,7 @@ impl Sozluk {
             tab: Tab::Lookup,
             page_epoch: 0,
             page_dir: 0.0,
-            search: TextField::new(),
+            search: undoable_field(),
             focus: Some(Field::Search),
             results: Vec::new(),
             sel: 0,
@@ -444,11 +450,11 @@ impl Sozluk {
             live_blocked_until: None,
             audio: crate::dict::AudioDesk::default(),
             gtsy_error: None,
-            check_field: TextField::new(),
+            check_field: undoable_field(),
             check_text: String::new(),
             check_tokens: Vec::new(),
             last_clip: None,
-            name_field: TextField::new(),
+            name_field: undoable_field(),
             name_editing: None,
             hits: Vec::new(),
             hover: None,
@@ -1378,6 +1384,23 @@ impl Sozluk {
         }
     }
 
+    fn field_key(&mut self, cx: &mut Cx<'_, Msg>, f: Field, event: &Event) -> bool {
+        let area = self.field_area(f, cx.scale());
+        let focused = self.focus == Some(f);
+        let (field, input, gfx) = self.field_io(f);
+        input.set_labels(edit_labels());
+        let outcome = input.event(cx, field, gfx, area, focused, event);
+        if input.menu_open() {
+            self.hover = None;
+            cx.set_cursor(mdshared_ui::cursor::Cursor::Default);
+        }
+        if outcome == FieldOutcome::Edited {
+            self.field_changed(f);
+        }
+        self.arm_field_scroll(cx);
+        outcome.taken()
+    }
+
     fn move_field_pointers(&mut self, cx: &mut Cx<'_, Msg>, x: f32, y: f32) {
         let (now, scale) = (cx.now(), cx.scale());
         for f in Field::ALL {
@@ -1930,7 +1953,18 @@ impl Sozluk {
         }
     }
 
-    fn key(&mut self, cx: &mut Cx<'_, Msg>, k: KeyPress) {
+    fn key(&mut self, cx: &mut Cx<'_, Msg>, event: &Event) {
+        if let Some(f) = self.menu_field() {
+            self.field_key(cx, f, event);
+            return;
+        }
+        let Event::Key(k) = event else {
+            if let Some(f) = self.focus {
+                self.field_key(cx, f, event);
+            }
+            return;
+        };
+        self.cancel_pointers(cx);
         let Some(name) = k.name.clone() else { return };
         let m = k.mods;
         // Shortcuts first.
@@ -2000,13 +2034,7 @@ impl Sozluk {
             _ => {}
         }
         if let Some(f) = self.focus {
-            if let Some(changed) = self
-                .field_mut(f)
-                .handle_key(&name, m, k.text.as_deref(), true)
-            {
-                if changed {
-                    self.field_changed(f);
-                }
+            if self.field_key(cx, f, event) {
                 return;
             }
             if f != Field::Search {
@@ -2635,6 +2663,13 @@ impl App for Sozluk {
                     }
                     return;
                 }
+                if let Some(f) = self.menu_field() {
+                    let at = self.pointer;
+                    if self.field_inputs[f as usize].wheel(at, -dy).redraw() {
+                        cx.request_redraw_all();
+                    }
+                    return;
+                }
                 if self.prefs.ozel
                     && self.showing_results()
                     && self
@@ -2651,17 +2686,10 @@ impl App for Sozluk {
                     cx.request_redraw_all();
                     return;
                 }
-                if let Some(f) = self.menu_field() {
-                    let at = self.pointer;
-                    if self.field_inputs[f as usize].wheel(at, -dy).redraw() {
-                        cx.request_redraw_all();
-                    }
-                    return;
-                }
                 self.scroll_by(-dy);
                 cx.request_redraw_all();
             }
-            Event::Key(k) => {
+            Event::Key(k) if self.other.menu.is_some() => {
                 if let Some(menu) = &mut self.other.menu {
                     match k.name {
                         Some(KeyName::Down) if !k.mods.alt => menu.step(true),
@@ -2674,26 +2702,11 @@ impl App for Sozluk {
                         Some(KeyName::Escape | KeyName::Down) => self.other.menu = None,
                         _ => {}
                     }
-                    cx.request_redraw_all();
-                    return;
                 }
-                let shift_f10 =
-                    k.name == Some(KeyName::F(10)) && k.mods.shift && !k.mods.ctrl && !k.mods.alt;
-                let menu_keys = self.menu_field().or(self.focus.filter(|_| shift_f10));
-                if let Some(f) = menu_keys {
-                    if let Some(name) = &k.name {
-                        let area = self.field_area(f, cx.scale());
-                        let (field, input, gfx) = self.field_io(f);
-                        input.set_labels(edit_labels());
-                        let outcome = input.key(field, gfx, area, name, k.mods, None);
-                        self.field_outcome(cx, f, outcome);
-                    }
-                    self.hover = None;
-                    cx.request_redraw_all();
-                    return;
-                }
-                self.cancel_pointers(cx);
-                self.key(cx, k);
+                cx.request_redraw_all();
+            }
+            Event::Key(_) | Event::MenuKey { .. } if self.other.menu.is_none() => {
+                self.key(cx, &event);
                 cx.request_redraw_all();
             }
             Event::Text(t) => {
@@ -2708,6 +2721,7 @@ impl App for Sozluk {
             }
             Event::Preedit(preedit) => {
                 if self.other.menu.is_none()
+                    && self.menu_field().is_none()
                     && let Some(f) = self.focus
                     && self.field_mut(f).set_preedit(preedit)
                 {

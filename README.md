@@ -25,7 +25,7 @@ listesi programın içindedir, tam maddeler ise indirilir ve kendiliğinden gün
 
 Bu depo uygulamanın kendisini (Rust), Windows kurulum paketini, Linux AppImage ve macOS DMG
 paketlemesini ve geçmiş arşivini üreten `tools/build-history.py` betiğini içerir. Arayüz
-[markdown-shared-rs](https://github.com/Kaan88/markdown-shared-rs) ile çizilir (`c323535`
+[markdown-shared-rs](https://github.com/Kaan88/markdown-shared-rs) ile çizilir (`9cc85a2`
 sürümüne sabit); bu yüzden mdview ve mdedit gibi görünür ve devinir. Arayüz öntanımlı olarak
 Türkçedir; İngilizceye Ayarlar sekmesinden tek tıkla geçilir.
 
@@ -450,6 +450,8 @@ içeren bir JSON dosyası verilir. Bu denetim, tüm anlam eşleştirmelerinin do
 |---|---|
 | Ctrl+K, Ctrl+L, F3 | Ara |
 | Alt+↓ (arama kutusunda) | Arama kapsamı (öbür sözlükler açıksa) |
+| Menü tuşu, Shift+F10 (metin alanında) | Düzenleme menüsünü aç |
+| Ctrl+Z, Ctrl+Y veya Ctrl+Shift+Z (metin alanında) | Metin düzenlemesini geri al veya yinele |
 | Yukarı, Aşağı, Enter, Esc | Eşleşme seç, aç, listeyi kapat ya da temizle |
 | Herhangi bir yerde yazmak | Aramayı başlatır |
 | Ctrl+1 … Ctrl+4 | Ara, Denetle, Sabitlenen, Ayarlar |

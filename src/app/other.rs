@@ -518,14 +518,14 @@ impl Sozluk {
             (Scope::Other, tl("GTS dışında hepsi", "All except CTD")),
         ];
         let item =
-            |(s, hint): (Scope, &str)| Item::new(s, s.name()).hint(hint).checked(s == selected);
+            |(s, hint): (Scope, &str)| Item::new(s, s.name()).hint(hint).radio(s == selected);
         let mut menu: Vec<_> = items.into_iter().map(item).collect();
         let mut dicts = ozel::dictionaries(Scope::All, self.prefs.ozel_mask).peekable();
         if dicts.peek().is_some() {
             menu.push(
                 Item::new(Scope::All, tl("Tek sözlük", "Single dictionary"))
                     .sep()
-                    .enabled(false),
+                    .heading(),
             );
             menu.extend(dicts.map(|d| item((Scope::One(d), d.short()))));
         }
@@ -538,7 +538,8 @@ impl Sozluk {
                 ),
             )
             .sep()
-            .enabled(false),
+            .enabled(false)
+            .into(),
         );
         if self.prefs.ozel_mask & Dict::Osmanlica.bit() == 0 {
             menu.push(
@@ -549,7 +550,8 @@ impl Sozluk {
                         "Ottoman Turkish is hidden in Settings",
                     ),
                 )
-                .enabled(false),
+                .enabled(false)
+                .into(),
             );
         }
         let r = self.other.anchor;
@@ -561,7 +563,7 @@ impl Sozluk {
         look.soft_shadow = true;
         look.shadow_strength = 0.48;
         self.other.menu = Some(
-            Menu::new(menu, r.right(), r.bottom() + 4.0, true)
+            Menu::new_marked(menu, r.right(), r.bottom() + 4.0, true)
                 .min_width(290.0)
                 .with_look(look),
         );

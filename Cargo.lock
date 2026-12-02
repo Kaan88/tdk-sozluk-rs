@@ -1286,7 +1286,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "mdshared-app"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=c323535bf9441f8f3c615476cdbfc2f6cc6ec7c7#c323535bf9441f8f3c615476cdbfc2f6cc6ec7c7"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=9cc85a229e442a6baabbbf1ca21b977ea1893fee#9cc85a229e442a6baabbbf1ca21b977ea1893fee"
 dependencies = [
  "libc",
  "notify",
@@ -1296,7 +1296,7 @@ dependencies = [
 [[package]]
 name = "mdshared-fetch"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=c323535bf9441f8f3c615476cdbfc2f6cc6ec7c7#c323535bf9441f8f3c615476cdbfc2f6cc6ec7c7"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=9cc85a229e442a6baabbbf1ca21b977ea1893fee#9cc85a229e442a6baabbbf1ca21b977ea1893fee"
 dependencies = [
  "libc",
  "libloading 0.9.1",
@@ -1306,7 +1306,7 @@ dependencies = [
 [[package]]
 name = "mdshared-text"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=c323535bf9441f8f3c615476cdbfc2f6cc6ec7c7#c323535bf9441f8f3c615476cdbfc2f6cc6ec7c7"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=9cc85a229e442a6baabbbf1ca21b977ea1893fee#9cc85a229e442a6baabbbf1ca21b977ea1893fee"
 dependencies = [
  "parley",
  "png",
@@ -1320,7 +1320,7 @@ dependencies = [
 [[package]]
 name = "mdshared-ui"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=c323535bf9441f8f3c615476cdbfc2f6cc6ec7c7#c323535bf9441f8f3c615476cdbfc2f6cc6ec7c7"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=9cc85a229e442a6baabbbf1ca21b977ea1893fee#9cc85a229e442a6baabbbf1ca21b977ea1893fee"
 dependencies = [
  "arboard",
  "mdshared-app",
@@ -1439,9 +1439,9 @@ dependencies = [
 
 [[package]]
 name = "notify"
-version = "8.2.1"
+version = "9.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82f812702fbc75d35416d3f884e04925be7e9498f4eceea2e24ba34559284674"
+checksum = "5482d5bd11b91a337521980e5d52fe115bdccfb4c217099daaf0abd69159dc4e"
 dependencies = [
  "bitflags 2.13.2",
  "inotify",
@@ -1454,6 +1454,7 @@ dependencies = [
  "objc2-core-services",
  "walkdir",
  "windows-sys 0.61.2",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -3559,6 +3560,12 @@ name = "xkeysym"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
+
+[[package]]
+name = "xxhash-rust"
+version = "0.8.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 
 [[package]]
 name = "yazi"

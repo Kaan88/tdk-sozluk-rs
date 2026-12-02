@@ -12,9 +12,9 @@ path = "src/main.rs"
 
 [dependencies]
 # The toolkit, pinned like the Markdown apps pin it.
-mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "c323535bf9441f8f3c615476cdbfc2f6cc6ec7c7", features = ["host"] }
-mdshared-text = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "c323535bf9441f8f3c615476cdbfc2f6cc6ec7c7" }
-mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "c323535bf9441f8f3c615476cdbfc2f6cc6ec7c7" }
+mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "9cc85a229e442a6baabbbf1ca21b977ea1893fee", features = ["host"] }
+mdshared-text = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "9cc85a229e442a6baabbbf1ca21b977ea1893fee" }
+mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "9cc85a229e442a6baabbbf1ca21b977ea1893fee" }
 # The toolkit's own winit, for the window level and the window size.
 winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
@@ -26,7 +26,7 @@ symphonia = { version = "0.6.1", default-features = false, features = ["mp3"] }
 
 # The updater's transport: only macOS updates itself.
 [target.'cfg(target_os = "macos")'.dependencies]
-mdshared-fetch = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "c323535bf9441f8f3c615476cdbfc2f6cc6ec7c7" }
+mdshared-fetch = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "9cc85a229e442a6baabbbf1ca21b977ea1893fee" }
 
 # The system-wide lookup shortcut: only Windows has it so far.
 [target.'cfg(windows)'.dependencies]

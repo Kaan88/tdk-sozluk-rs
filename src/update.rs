@@ -562,7 +562,9 @@ fn download_setup_to(offer: &Offer, path: &Path, fetch: updater::Fetch) -> Resul
 
 /// The command line of the silent installation, one argument each. The quotes of `/LOG` and
 /// `/DIR` are literal: they are passed as they are, not quoted again. The installer waits for
-/// process `pid` to end, and starts the installed program at its end.
+/// process `pid` to end, and starts the installed program at its end. Only Windows runs it;
+/// the tests read it everywhere.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn setup_args(log: &Path, dir: &Path, pid: u32) -> Result<Vec<String>, String> {
     for path in [log, dir] {
         if path.to_string_lossy().contains('"') {

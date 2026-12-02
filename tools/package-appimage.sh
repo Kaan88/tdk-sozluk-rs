@@ -60,12 +60,11 @@ X-AppImage-Version=$version
 DESKTOP
 cp "$appdir/sozluk.desktop" "$appdir/usr/share/applications/sozluk.desktop"
 
-cat > "$appdir/AppRun" <<'APPRUN'
-#!/bin/sh
-HERE="$(dirname "$(readlink -f "$0")")"
-exec "$HERE/usr/bin/sozluk" "$@"
-APPRUN
-chmod 755 "$appdir/AppRun"
+# AppRun is a link to the executable, not a shell script: the toolkit's self-update (updater::
+# install_and_restart) only updates an image whose AppRun, followed to its end, is the executable
+# the process runs; a script or launcher of its own leaves the update unavailable. The old script
+# only exec'd usr/bin/sozluk, so nothing is lost.
+ln -s usr/bin/sozluk "$appdir/AppRun"
 
 pkg="$out/Sozluk-$version-x86_64.AppImage"
 rm -f "$pkg"

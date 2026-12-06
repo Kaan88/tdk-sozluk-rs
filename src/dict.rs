@@ -213,6 +213,10 @@ pub struct Entry {
     /// The syllables (`heceleme`) and the phonemic form (`fonemik`), when TDK has them.
     pub syllables: String,
     pub phonemic: String,
+    /// The ending TDK writes after the headword (`taki`, without its dash: `ır` for `sanmak`).
+    /// Empty when TDK gave none. The old shape's `on_taki`, a prefix before the headword, is
+    /// set on one entry only (`(...) demek`) and is not read.
+    pub suffix: String,
     /// The entry was read from the old `/gts` shape.
     pub legacy: bool,
 }
@@ -231,6 +235,16 @@ const WORD_TYPES: [&str; 9] = [
 ];
 
 impl Entry {
+    /// The ending as TDK's site writes it after the headword and a comma: `-ır` for `sanmak`,
+    /// `-p'u` for `Agop`. Empty when there is none.
+    pub fn shown_suffix(&self) -> String {
+        match self.suffix.as_str() {
+            "" => String::new(),
+            t if t.starts_with('-') => t.to_string(),
+            t => format!("-{t}"),
+        }
+    }
+
     /// A tag of one of this entry's meanings as the app shows it: a proper noun's `isim` is
     /// `özel isim`. The words are TDK's and stay Turkish in either language.
     pub fn shown_tag<'a>(&self, tag: &'a str) -> &'a str {
@@ -347,7 +361,8 @@ pub fn parse(json: &str) -> Option<Vec<Entry>> {
 }
 
 /// The old `/gts` entry. Its `*_html` variants, `madde_duz`, `anlam_say`, `anlam_gor`, `font`,
-/// `gosterim_tarihi`, `cesit_say`, `kelime_no` and `on_taki` are not read: the app never drew them.
+/// `gosterim_tarihi`, `cesit_say`, `kelime_no` and `on_taki` are not read: the app never drew them
+/// (`on_taki` is set on one entry only).
 fn entry_old(e: &Value) -> Entry {
     Entry {
         headword: s(e, "madde"),
@@ -370,6 +385,7 @@ fn entry_old(e: &Value) -> Entry {
             .unwrap_or_default(),
         proper: s(e, "ozel_mi") == "1",
         id: id_text(e, "madde_id"),
+        suffix: s(e, "taki"),
         legacy: true,
         ..Entry::default()
     }
@@ -436,6 +452,7 @@ fn entry_new(e: &Value) -> Entry {
         audio: s(e, "seskod"),
         syllables: s(e, "heceleme"),
         phonemic: s(e, "fonemik"),
+        suffix: s(e, "taki"),
         legacy: false,
     }
 }
@@ -1391,6 +1408,25 @@ mod tests {
     }
 
     #[test]
+    fn the_suffix_is_read_from_either_shape_and_shown_with_its_dash() {
+        // As TDK has them: `sanmak` in the old shape, `Agop` in the new one.
+        let old = &parse(r#"[{"madde":"sanmak","on_taki":null,"taki":"ır","anlamlarListe":[]}]"#)
+            .unwrap()[0];
+        assert!(old.legacy);
+        assert_eq!(old.suffix, "ır");
+        assert_eq!(old.shown_suffix(), "-ır");
+        let new =
+            &parse(r#"[{"madde":"Agop","taki":"p'u","seskod":"","anlamGruplari":[]}]"#).unwrap()[0];
+        assert!(!new.legacy);
+        assert_eq!(new.shown_suffix(), "-p'u");
+        let dashed = Entry {
+            suffix: "-ğı".into(),
+            ..Entry::default()
+        };
+        assert_eq!(dashed.shown_suffix(), "-ğı");
+    }
+
+    #[test]
     fn every_renamed_or_dropped_field_is_read_from_its_new_name() {
         let json = r#"[{"madde":"Ankara","madde_id":5,"lisan":"Türkçe","lisanKoken":"x","lisanKodu":3,
             "telaffuz":"an'kara","heceleme":"an-ka-ra","fonemik":"/ankara/","ozelMi":true,
@@ -1410,6 +1446,8 @@ mod tests {
         assert!(e.proper);
         assert_eq!(e.id, "5");
         assert_eq!(e.audio, "a1");
+        assert_eq!(e.suffix, "");
+        assert_eq!(e.shown_suffix(), "");
         assert!(!e.legacy);
         assert_eq!(e.compounds, ["Ankara keçisi"]);
         assert_eq!(e.idioms, ["Ankara'nın taşı"]);

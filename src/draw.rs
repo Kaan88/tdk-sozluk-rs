@@ -1255,12 +1255,29 @@ fn draw_entry(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect, big: 
         _ => String::new(),
     };
     let mut after = x + hw;
+    // The ending, as TDK's site writes it: "sanmak, -ır". With several entries each label has
+    // its own.
+    let suffix = match s.shown() {
+        Lookup::Found(es) if es.len() == 1 => es[0].shown_suffix(),
+        _ => String::new(),
+    };
+    if !suffix.is_empty() {
+        after += p.text(
+            Face::Ui,
+            size * 0.7,
+            after,
+            y + size * 0.6,
+            &format!(", {suffix}"),
+            pal.muted,
+            (x + wid - 70.0 - after).clamp(0.0, 120.0),
+        );
+    }
     if !pron.is_empty() {
         after += 10.0
             + p.text(
                 Face::Ui,
                 13.5,
-                x + hw + 10.0,
+                after + 10.0,
                 y + size * 0.66,
                 &pron,
                 pal.muted,
@@ -1446,7 +1463,10 @@ fn draw_entry(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect, big: 
             let many = es.len() > 1;
             for (ei, e) in es.iter().enumerate() {
                 if many {
-                    let label = format!("{} {}", e.headword, ei + 1);
+                    let label = match e.shown_suffix() {
+                        t if t.is_empty() => format!("{} {}", e.headword, ei + 1),
+                        t => format!("{} {}, {t}", e.headword, ei + 1),
+                    };
                     let lw = p.text(Face::Semibold, 12.0, x, y + 8.0, &label, g.c.tag, wid);
                     if s.has_audio(e) {
                         let r = Rect::new(x + lw + 4.0, y - 3.0, 30.0, 24.0);

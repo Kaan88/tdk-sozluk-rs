@@ -30,14 +30,8 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
   themselves too (`sozluk-update.txt`); until a release publishes that file, those copies are
   offered nothing. The package workflow writes it from the setup attached to the release and the
   AppImage, so `Sozluk-Setup-<version>.exe` and `hub.txt` must be attached when the release is
-  published.
-- Windows: indirilen kurulum paketinin yerinde güncellemesi, uygulamanın kapanmasını beklemesi,
-  Sözlük'ü yeniden başlatması ve başarısızlıkta eski sürümü `--update-failed` ile açması bir
-  sınama kurulumuyla (başka AppId) denendi; gerçek bir Sözlük'ün bir sürümden ötekine
-  güncellenmesi henüz görülmedi. / Windows: the downloaded setup updating in place, waiting for
-  the app to end, starting Sözlük again, and starting the old version with `--update-failed` when
-  it fails were tried with a trial setup (another AppId); a real Sözlük going from one release to
-  the next has not been seen yet.
+  published. Sahibi kendini güncellemenin Windows'ta ve macOS'ta gerçek kullanımda çalıştığını
+  gördü. / The owner has seen self-update work on Windows and macOS in real use.
 - Linux: `tests/linux-update.sh` güncellemeyi CI koşucusunda dener (extract-and-run ile; FUSE
   yok); bir masaüstünde FUSE ile bağlanmış bir AppImage'ın güncellenmesi denenmedi. / Linux:
   `tests/linux-update.sh` tries the update on the CI runner (extract-and-run; no FUSE there); a
@@ -97,13 +91,6 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
   after a person has read all of them (590 in the last gate run) against their forms.
 - Installed older apps can still read the new archive, but still use their old inference and
   wording. The archive alone cannot fix their note logic.
-
-## Ana sözlük / Main dictionary
-
-- TDK'nin sitesi madde başından sonra eki gösterir ("sanmak, -ır"); Sözlük göstermez, `taki`
-  alanı okunmuyor. Başlığın yanına aynı biçimde eklenmeli. / TDK's site shows the suffix after
-  the headword ("sanmak, -ır"); Sözlük does not, as the `taki` field is not read. Show it beside
-  the headword the same way.
 
 ## Öbür sözlükler / Other dictionaries
 

@@ -98,6 +98,13 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
 - Installed older apps can still read the new archive, but still use their old inference and
   wording. The archive alone cannot fix their note logic.
 
+## Ana sözlük / Main dictionary
+
+- TDK'nin sitesi madde başından sonra eki gösterir ("sanmak, -ır"); Sözlük göstermez, `taki`
+  alanı okunmuyor. Başlığın yanına aynı biçimde eklenmeli. / TDK's site shows the suffix after
+  the headword ("sanmak, -ır"); Sözlük does not, as the `taki` field is not read. Show it beside
+  the headword the same way.
+
 ## Öbür sözlükler / Other dictionaries
 
 - No automated test calls TDK or the crawl server. Downloads from the server work (owner,

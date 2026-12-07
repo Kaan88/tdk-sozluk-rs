@@ -1877,11 +1877,17 @@ impl Sozluk {
         let Some(copied) = grab.text else {
             return self.surface(cx);
         };
-        if let Some(previous) = grab.previous {
-            platform::set_clipboard_text(&previous);
-            // Neither the copy nor the putting back is new text for "Check what I copy".
-            self.last_clip = Some(previous);
+        use crate::hotkey::Restore;
+        let (restore, seen) = crate::hotkey::restore_plan(&copied, grab.previous);
+        match restore {
+            Restore::Text(previous) => {
+                platform::set_clipboard_text(&previous);
+            }
+            // No text before (an image, files, nothing): the word does not stay behind.
+            Restore::Clear => crate::hotkey::clear_clipboard(),
         }
+        // Neither the copy nor the putting back is new text for "Check what I copy".
+        self.last_clip = Some(seen);
         // `--check` turns a literal `\n` into a line break, so such a text is changed.
         match crate::hotkey::pick(&copied) {
             Picked::Word(w) => self.handed_over(cx, &["--word".into(), w]),

@@ -43,6 +43,31 @@ pub fn pick(copied: &str) -> Picked {
     }
 }
 
+/// What to do with the clipboard once the press's copy is read.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Restore {
+    /// The clipboard held text before: put it back.
+    Text(String),
+    /// It held no text (an image, files) or nothing: the copied word must not stay in it.
+    Clear,
+}
+
+/// How the clipboard is put back, and the text "Check what I copy" must take for already seen:
+/// always the word the shortcut copied, since the clipboard holds that, the old text or nothing
+/// only after the restore, and none of them is new text for it.
+pub fn restore_plan(copied: &str, previous: Option<String>) -> (Restore, String) {
+    match previous {
+        Some(p) => (Restore::Text(p.clone()), p),
+        None => (Restore::Clear, copied.to_string()),
+    }
+}
+
+/// Empties the clipboard (Windows; elsewhere the shortcut does not exist).
+pub fn clear_clipboard() {
+    #[cfg(windows)]
+    imp::clear_clipboard();
+}
+
 #[cfg(windows)]
 pub use imp::Hotkey;
 
@@ -68,7 +93,9 @@ mod imp {
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::HWND;
-    use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard,
+    };
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOD_ALT,
@@ -174,6 +201,20 @@ mod imp {
         }
     }
 
+    pub fn clear_clipboard() {
+        // SAFETY: plain calls; the clipboard is closed again when it was opened.
+        unsafe {
+            for _ in 0..10 {
+                if OpenClipboard(std::ptr::null_mut()) != 0 {
+                    EmptyClipboard();
+                    CloseClipboard();
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
     /// Copies what is selected in the application in front. The keys of the shortcut are still
     /// down when the press arrives, so they are waited out: the copy must not be Ctrl+Alt+C.
     fn grab() -> Grab {
@@ -224,6 +265,19 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_clipboard_is_put_back_or_cleared() {
+        assert_eq!(
+            restore_plan("kalem", Some("eski".into())),
+            (Restore::Text("eski".into()), "eski".into())
+        );
+        // An image or files before: nothing to put back, and the word is not new text.
+        assert_eq!(
+            restore_plan("kalem", None),
+            (Restore::Clear, "kalem".into())
+        );
+    }
 
     #[test]
     fn a_word_loses_its_punctuation() {

@@ -693,7 +693,7 @@ impl Sozluk {
 
     /// A look for a newer Sözlük: `manual` from the button, else the hourly timer's daily one.
     fn look_for_update(&mut self, cx: &mut Cx<'_, Msg>, manual: bool) {
-        if self.updater.as_mut().is_some_and(Updater::begin_check) {
+        if self.updater.as_mut().is_some_and(|u| u.begin_check(manual)) {
             self.update_looked = unix_now();
             let proxy = cx.proxy();
             updater::spawn_check(update::APP, manual, update::fetch, move |e| {

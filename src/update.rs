@@ -104,6 +104,8 @@ pub struct Updater {
     pub place: Place,
     updates: Updates,
     note: Note,
+    /// A look, automatic or not, is on its way; only a manual one shows in `note`.
+    looking: bool,
 }
 
 impl Updater {
@@ -127,6 +129,7 @@ impl Updater {
             place,
             updates: Updates::default(),
             note: Note::None,
+            looking: false,
         }
     }
 
@@ -150,6 +153,7 @@ impl Updater {
     /// Whether "Check for updates" can be pressed.
     pub fn can_check(&self) -> bool {
         self.files().is_some()
+            && !self.looking
             && self.note != Note::Checking
             && matches!(self.updates.stage(), Stage::None | Stage::Available(_))
     }
@@ -159,11 +163,15 @@ impl Updater {
         self.files().is_some() && matches!(self.updates.stage(), Stage::Available(_))
     }
 
-    /// A look the user asked for is starting; false when none should.
-    pub fn begin_check(&mut self) -> bool {
+    /// A look is starting; false when none should. Only a manual look shows in the status: an
+    /// automatic one leaves the note (an installation that failed, say) as it is.
+    pub fn begin_check(&mut self, manual: bool) -> bool {
         let go = self.can_check();
         if go {
-            self.note = Note::Checking;
+            self.looking = true;
+            if manual {
+                self.note = Note::Checking;
+            }
         }
         go
     }
@@ -176,6 +184,7 @@ impl Updater {
         manual: bool,
         result: Result<Option<Offer>, String>,
     ) -> Option<String> {
+        self.looking = false;
         let result = match result {
             Ok(Some(offer)) if cfg!(windows) && !is_setup_url(&offer.app.url) => Ok(None),
             other => other,
@@ -735,15 +744,32 @@ mod tests {
         assert_eq!(u.checked(false, Err("offline".into())), None);
         assert_eq!(u.checked(false, Ok(None)), None);
         assert_eq!(u.status(), quiet);
-        assert!(u.begin_check());
-        assert!(!u.can_check() && !u.begin_check());
+        assert!(u.begin_check(true));
+        assert!(!u.can_check() && !u.begin_check(true));
         u.checked(true, Err("offline".into()));
         let (text, warn) = u.status();
         assert!(warn && text.contains("offline"), "{text}");
-        assert!(u.begin_check());
+        assert!(u.begin_check(true));
         u.checked(true, Ok(None));
         assert!(u.status().0.contains(APP.version) && !u.status().1);
         assert!(!u.can_install());
+    }
+
+    #[test]
+    fn an_automatic_look_ends_whatever_it_finds_and_leaves_the_note() {
+        let _lang = lang::hold(Lang::Tr);
+        let mut u = installed();
+        u.note = Note::InstallFailed("disk".into());
+        let before = u.status();
+        for result in [Ok(None), Err("offline".to_string())] {
+            assert!(u.begin_check(false));
+            assert!(!u.can_check());
+            assert_eq!(u.status(), before);
+            assert_eq!(u.checked(false, result), None);
+            assert!(u.can_check());
+            assert_eq!(u.note, Note::InstallFailed("disk".into()));
+            assert_eq!(u.status(), before);
+        }
     }
 
     #[test]
@@ -825,7 +851,7 @@ mod tests {
         for b in [Blocker::Translocated, Blocker::ReadOnlyVolume] {
             let mut u = Updater::new(Place::Blocked(Why::Bundle(b)));
             assert!(u.status().0.contains("Uygulamalar klasörüne taşıyın"));
-            assert!(!u.can_check() && !u.can_install() && !u.begin_check());
+            assert!(!u.can_check() && !u.can_install() && !u.begin_check(true));
             assert!(u.begin_install().is_none());
             assert!(!u.download_page());
         }
@@ -848,7 +874,7 @@ mod tests {
                 "{text}"
             );
             assert!(u.download_page());
-            assert!(!u.can_check() && !u.can_install() && !u.begin_check());
+            assert!(!u.can_check() && !u.can_install() && !u.begin_check(true));
             assert!(u.begin_install().is_none());
         }
         assert!(!installed().download_page());
@@ -866,7 +892,7 @@ mod tests {
         // An automatic look that finds nothing leaves it; one the user asks for clears it.
         u.checked(false, Ok(None));
         assert!(u.status().1);
-        assert!(u.begin_check());
+        assert!(u.begin_check(true));
         u.checked(true, Ok(None));
         assert!(!u.status().1);
     }

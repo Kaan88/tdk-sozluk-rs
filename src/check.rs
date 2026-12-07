@@ -83,6 +83,10 @@ pub fn classify(ix: &Index, word: &str, ignore: &[String]) -> Kind {
     }
     for (bad, good) in JOINED {
         if let Some(rest) = l.strip_prefix(bad) {
+            // değil-miş is the evidential, not a joined question particle.
+            if *bad == "değilmi" && rest.starts_with('ş') {
+                continue;
+            }
             return Kind::Spelling {
                 fix: cased(&format!("{good}{rest}"), word),
                 why: "written apart",
@@ -465,6 +469,17 @@ mod tests {
             .into_iter()
             .map(|t| (t.word, t.kind))
             .collect()
+    }
+
+    #[test]
+    fn degilmis_is_not_degil_mi() {
+        for w in ["değilmiş", "değilmişim", "Değilmiş", "değilmişsin"] {
+            let k = kinds(w);
+            assert!(matches!(k[0].1, Kind::Ok(_)), "{w}: {:?}", k[0].1);
+        }
+        for w in ["değilmi", "değilmiydi"] {
+            assert!(matches!(kinds(w)[0].1, Kind::Spelling { .. }), "{w}");
+        }
     }
 
     #[test]

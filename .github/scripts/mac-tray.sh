@@ -118,13 +118,15 @@ start() {
     sleep 8
     pid=$(app_pids | head -n1)
     echo "started: process $pid, windows $(windows)"
-    # Page Down to the end of the settings, where the places do not depend on what is above.
-    for _ in 1 2 3 4 5 6; do "$input" key 121; done
     sleep 2
 }
-# The two switches' rows, at the end of the compact window's settings.
-close_switch() { click_in_window 375 343; }
-min_switch() { click_in_window 375 383; }
+# The two switches' rows, unscrolled, in the compact window (420 x 660) of the settings tab. The tray
+# rows are the first group of the switches card, under the Appearance card (src/draw.rs): the page
+# starts at y 126 (title bar, search bar, tabs), 12 of padding and the SETTINGS label (22), the Appearance
+# card 124 without a backdrop (macOS) and 12 of gap: the switches card is at y 296; its head is
+# 6 + 30, and each row is 44 high: the rows are 332-376 and 376-420, their middles 354 and 398.
+close_switch() { click_in_window 375 354; }
+min_switch() { click_in_window 375 398; }
 gone() { # name: whether the process ended
     sleep 3
     if kill -0 "$pid" 2> /dev/null; then

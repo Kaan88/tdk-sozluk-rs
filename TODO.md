@@ -117,9 +117,6 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
   kalır, `replacedy` gelene kadar ayrıştırıcı ona da gerekir). / Remove the fallback, the old
   `/gts` parser and the cleanup in a later release, once `complete` has been published for a while;
   `replaced.sqlite` is still in the old shape, so its reader keeps the old parser until `replacedy`.
-- Hoparlör simgesi (`draw::SPEAKER`) Sözlük'te çizilir; ileride bir araç takımı PR'ında
-  `mdshared-ui`'nin `glyph.rs` dosyasına taşınmalı. / Move the speaker glyph into the toolkit
-  (`mdshared-ui` `glyph.rs`) in a toolkit PR later.
 - Doğrulanmadı: `heceleme` ve `fonemik`'in gerçek değerleri. / Unverified: the real values of
   `heceleme` and `fonemik`.
 

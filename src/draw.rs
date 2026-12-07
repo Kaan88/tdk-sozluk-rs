@@ -33,10 +33,6 @@ const TABS_H: f32 = 36.0;
 const STATUS_H: f32 = 28.0;
 const BOOK: &str = "M2.5 3h4a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 0-1.5-1.5h-4zM13.5 3h-4A1.5 1.5 0 0 0 8 4.5v9a1.5 1.5 0 0 1 1.5-1.5h4z";
 const LEFT: &str = "M10.2 3.5L5.7 8l4.5 4.5";
-/// A loudspeaker with two sound waves, on the toolkit's 16 by 16 grid and stroked like its glyphs
-/// (Sözlük's own: the toolkit has none yet, see TODO.md).
-pub const SPEAKER: &str =
-    "M2.5 6h2.5L8.5 3v10L5 10H2.5zM10.5 5.5a3.5 3.5 0 0 1 0 5M12.5 3.5a6.5 6.5 0 0 1 0 9";
 const STAR: &str = "M8 1.8l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6z";
 
 /// The menu bar's glyph on macOS: the logo's book, black on transparency with its shape in the
@@ -1295,7 +1291,7 @@ fn draw_entry(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect, big: 
         && s.has_audio(e)
     {
         let r = Rect::new((after + 6.0).min(copy.x - 34.0), pin.y, 30.0, 30.0);
-        g.icon_btn(p, r, SPEAKER, Hit::GtsAudio(0), false);
+        g.icon_btn(p, r, glyph::SPEAKER, Hit::GtsAudio(0), false);
     }
     y += size * 1.2 + 6.0;
 
@@ -1470,7 +1466,7 @@ fn draw_entry(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect, big: 
                     let lw = p.text(Face::Semibold, 12.0, x, y + 8.0, &label, g.c.tag, wid);
                     if s.has_audio(e) {
                         let r = Rect::new(x + lw + 4.0, y - 3.0, 30.0, 24.0);
-                        g.icon_btn(p, r, SPEAKER, Hit::GtsAudio(ei), false);
+                        g.icon_btn(p, r, glyph::SPEAKER, Hit::GtsAudio(ei), false);
                     }
                     y += 22.0;
                 }

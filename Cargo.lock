@@ -1286,7 +1286,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "mdshared-app"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=0ac71897ed1158e97754e056751fb8fb99146150#0ac71897ed1158e97754e056751fb8fb99146150"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=c32a2928d37fe5d26a647ceeec9dc9712ca694d4#c32a2928d37fe5d26a647ceeec9dc9712ca694d4"
 dependencies = [
  "libc",
  "notify",
@@ -1296,7 +1296,7 @@ dependencies = [
 [[package]]
 name = "mdshared-fetch"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=0ac71897ed1158e97754e056751fb8fb99146150#0ac71897ed1158e97754e056751fb8fb99146150"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=c32a2928d37fe5d26a647ceeec9dc9712ca694d4#c32a2928d37fe5d26a647ceeec9dc9712ca694d4"
 dependencies = [
  "libc",
  "libloading 0.9.1",
@@ -1306,7 +1306,7 @@ dependencies = [
 [[package]]
 name = "mdshared-text"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=0ac71897ed1158e97754e056751fb8fb99146150#0ac71897ed1158e97754e056751fb8fb99146150"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=c32a2928d37fe5d26a647ceeec9dc9712ca694d4#c32a2928d37fe5d26a647ceeec9dc9712ca694d4"
 dependencies = [
  "parley",
  "png",
@@ -1320,18 +1320,22 @@ dependencies = [
 [[package]]
 name = "mdshared-ui"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=0ac71897ed1158e97754e056751fb8fb99146150#0ac71897ed1158e97754e056751fb8fb99146150"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=c32a2928d37fe5d26a647ceeec9dc9712ca694d4#c32a2928d37fe5d26a647ceeec9dc9712ca694d4"
 dependencies = [
  "arboard",
+ "block2 0.6.2",
+ "icu_properties",
  "mdshared-app",
  "mdshared-text",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
  "objc2-foundation 0.3.2",
  "parley",
  "rfd",
  "rustix 1.1.6",
  "softbuffer",
+ "unicode-normalization",
  "unicode-segmentation",
  "wayland-backend",
  "wayland-client",
@@ -1604,6 +1608,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536"
 dependencies = [
  "bitflags 2.13.2",
+ "block2 0.6.2",
  "dispatch2",
  "objc2 0.6.5",
 ]
@@ -2282,7 +2287,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2765,6 +2770,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "tinyvec"
+version = "1.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
+
+[[package]]
 name = "tokio"
 version = "1.54.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2882,6 +2893,15 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "unicode-normalization"
+version = "0.1.26"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
+dependencies = [
+ "tinyvec",
+]
 
 [[package]]
 name = "unicode-segmentation"

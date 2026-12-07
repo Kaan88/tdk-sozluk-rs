@@ -320,6 +320,11 @@ def measure(out, rows, old, quick, new, heads):
                 if item['kind'] in populations:
                     populations[item['kind']].append((row['word'], item, row['entries']))
                     after['visible ' + item['kind']] += 1
+            # Removal notes are hidden (SHOW_REMOVALS) and never in `visible`, but they still
+            # need their human review before they come back: sample them from all notes.
+            for item in row.get('notes', ()):
+                if item['kind'] == 'removed' and item not in row['visible']:
+                    populations['removed'].append((row['word'], item, row['entries']))
             if row['visible']:
                 after['visible More'] += sum(x['kind'] == 'more' for x in row['visible'])
             before_rewrites = {(x['head'], x['entry'], x['number']) for x in fixed_spellings if x['kind'] == 'reworded'}

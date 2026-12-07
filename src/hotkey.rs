@@ -53,8 +53,8 @@ pub enum Restore {
 }
 
 /// How the clipboard is put back, and the text "Check what I copy" must take for already seen:
-/// always the word the shortcut copied, since the clipboard holds that, the old text or nothing
-/// only after the restore, and none of them is new text for it.
+/// the old text when it is put back, else the word the shortcut copied; neither is new text
+/// for it.
 pub fn restore_plan(copied: &str, previous: Option<String>) -> (Restore, String) {
     match previous {
         Some(p) => (Restore::Text(p.clone()), p),

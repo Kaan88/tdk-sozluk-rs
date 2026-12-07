@@ -542,12 +542,7 @@ pub(super) fn meaning_notes(
         let (dates, senses) = groups
             .entry((kind, entry, baseline))
             .or_insert_with(|| (narrowed.clone(), Vec::new()));
-        if narrowed.lo < dates.lo {
-            dates.lo = narrowed.lo;
-        }
-        if narrowed.hi > dates.hi || narrowed.hi.is_empty() {
-            dates.hi = narrowed.hi;
-        }
+        widen(dates, &narrowed);
         let old = i
             .filter(|_| matches!(kind, Change::Reworded | Change::Redefined))
             .map(|i| (year(&a.last), old_wording(&a.texts[i])));
@@ -677,4 +672,15 @@ pub(super) fn meaning_notes(
         }
     }
     out
+}
+
+/// Merge a later sense's bounds into its group's. The lower bound only moves earlier. An empty
+/// upper bound is open (no later dated observation): it stays open, and it opens a dated one.
+pub(super) fn widen(dates: &mut Bracket, narrowed: &Bracket) {
+    if narrowed.lo < dates.lo {
+        dates.lo = narrowed.lo.clone();
+    }
+    if !dates.hi.is_empty() && (narrowed.hi.is_empty() || narrowed.hi > dates.hi) {
+        dates.hi = narrowed.hi.clone();
+    }
 }

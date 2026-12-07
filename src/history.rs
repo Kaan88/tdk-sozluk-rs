@@ -685,7 +685,14 @@ fn notes_with(
     entries: &[Entry],
     current: Current<'_>,
 ) -> Vec<Note> {
-    let mut out = all_notes(history, replaced, word, entries, &current);
+    visible_notes(
+        all_notes(history, replaced, word, entries, &current),
+        show_removals,
+    )
+}
+
+/// What the box renders from all the notes found: removals dropped unless shown, then fitted.
+fn visible_notes(mut out: Vec<Note>, show_removals: bool) -> Vec<Note> {
     if !show_removals {
         out.retain(|n| !matches!(n.0, NoteKind::Removed { .. }));
     }
@@ -3130,6 +3137,56 @@ mod tests {
             },
         );
         assert!(removed(&got).is_empty(), "{got:?}");
+    }
+
+    #[test]
+    fn open_upper_bound_is_not_narrowed_by_a_later_sense() {
+        let b = |lo: &str, hi: &str| Bracket {
+            lo: lo.into(),
+            hi: hi.into(),
+        };
+        let mut d = b("2010", "");
+        lineage::widen(&mut d, &b("2005", "2019"));
+        assert_eq!(d, b("2005", ""));
+        let mut d = b("2010", "2015");
+        lineage::widen(&mut d, &b("2012", ""));
+        assert_eq!(d, b("2010", ""));
+        lineage::widen(&mut d, &b("2012", "2019"));
+        assert_eq!(d, b("2010", ""));
+        let mut d = b("2010", "2015");
+        lineage::widen(&mut d, &b("2012", "2019"));
+        assert_eq!(d, b("2010", "2019"));
+    }
+
+    #[test]
+    fn visible_set_drops_removals_before_fitting() {
+        let removed = || {
+            Note(NoteKind::Removed {
+                text: "x".into(),
+                edition: "2007".into(),
+                dates: Bracket {
+                    lo: "2007".into(),
+                    hi: "2019".into(),
+                },
+            })
+        };
+        let spelling = || {
+            Note(NoteKind::Spelling {
+                old: "a".into(),
+                new: "b".into(),
+                edition: "2007".into(),
+                dates: Bracket {
+                    lo: "2007".into(),
+                    hi: "2019".into(),
+                },
+            })
+        };
+        let mut all: Vec<Note> = (0..MAX_NOTES).map(|_| removed()).collect();
+        all.extend((0..=MAX_NOTES).map(|_| spelling()));
+        let got = visible_notes(all, false);
+        assert_eq!(got.len(), MAX_NOTES, "{got:?}");
+        assert!(matches!(got.last().unwrap().0, NoteKind::More(n) if n == 2));
+        assert!(!got.iter().any(|n| matches!(n.0, NoteKind::Removed { .. })));
     }
 
     #[test]

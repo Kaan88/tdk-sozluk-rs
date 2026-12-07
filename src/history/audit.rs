@@ -118,8 +118,7 @@ fn dump_history() {
             lookup: &|s| read(&c, s),
         };
         let all = all_notes(Some(&h), replaced.as_ref(), &w, &es, &current);
-        let mut visible = all.clone();
-        fit_notes(&mut visible);
+        let visible = visible_notes(all.clone(), SHOW_REMOVALS);
         let entries: Vec<_> = es
             .iter()
             .map(|e| {

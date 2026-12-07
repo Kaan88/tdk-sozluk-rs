@@ -162,11 +162,19 @@ impl Index {
         let mut prefixed: Vec<u32> = self.by_key[start..]
             .iter()
             .take_while(|&&i| search_key(self.words[i as usize]).starts_with(&q))
-            .take(2000)
             .copied()
             .filter(|i| !seen.contains(i))
             .collect();
-        prefixed.sort_by_key(|&i| (self.words[i as usize].chars().count(), i));
+        // The shortest matches of all of them, not of the first ones in key order.
+        let key = |&i: &u32| (self.words[i as usize].chars().count(), i);
+        let room = limit.saturating_sub(out.len());
+        if prefixed.len() > room {
+            if room > 0 {
+                prefixed.select_nth_unstable_by_key(room - 1, key);
+            }
+            prefixed.truncate(room);
+        }
+        prefixed.sort_by_key(key);
         out.extend(prefixed);
         out.truncate(limit);
         out.into_iter().map(|i| self.words[i as usize]).collect()
@@ -1055,6 +1063,26 @@ pub(crate) fn encode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_keeps_shortest_of_all_prefix_matches() {
+        let ix = Index::load();
+        let got = ix.search("k", 60);
+        assert_eq!(got.len(), 60);
+        let min = ix
+            .words
+            .iter()
+            .filter(|w| search_key(w).starts_with('k'))
+            .map(|w| w.chars().count())
+            .min()
+            .unwrap();
+        assert_eq!(got[0].chars().count(), min);
+        assert!(
+            got.windows(2)
+                .all(|w| w[0].chars().count() <= w[1].chars().count())
+        );
+        assert!(got.contains(&"ki") || got.contains(&"ke"));
+    }
 
     #[test]
     fn index_finds_variants() {

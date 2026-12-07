@@ -427,13 +427,15 @@ def sample_pool(populations, kind):
 def write_sample(path, populations, archive):
     rng = random.Random(SEED)
     with path.open('w', encoding='utf-8') as f:
-        f.write(f'# Review sample: 50 visible notes per kind (seed {SEED})\n\n')
-        f.write('Sampling unit: a visible note line; grouped senses stay together. Review the pairing, '
+        f.write(f'# Review sample: 50 notes per kind (seed {SEED})\n\n')
+        f.write('Sampling unit: a visible note line; grouped senses stay together. Removal notes are '
+                'hidden in the app, so their section samples all of them, hidden lines included. Review the pairing, '
                 'date bracket, label and wording. The sample is not a claim of correctness. '
                 f'{" and ".join(MULTI_SENSE)} are drawn only from entries with more than one sense.\n')
         for kind in KINDS:
             pool = sample_pool(populations, kind)
-            f.write(f'\n## {kind} ({len(pool)} visible lines)\n')
+            lines = 'lines, hidden in the app' if kind == 'removed' else 'visible lines'
+            f.write(f'\n## {kind} ({len(pool)} {lines})\n')
             for i, (w, n, es) in enumerate(rng.sample(pool, min(50, len(pool))), 1):
                 f.write(f'\n### {kind}-{i:02d} · {w}\n\n- [ ] {n["tr"]}\n- {n["en"]}\n')
                 for old in n['old_rows']:

@@ -45,7 +45,7 @@ Türkçedir; İngilizceye Ayarlar sekmesinden tek tıkla geçilir.
 | Sistem | Nasıl |
 |---|---|
 | Windows 10 1809 ve sonrası | [Sürümler](https://github.com/Kaan88/tdk-sozluk-rs/releases/latest) sayfasından `Sozluk-Setup-<sürüm>.exe`: kullanıcıya kurulur, yönetici izni istemez. Sonraki sürümleri Sözlük kendisi kurar ([güncelleme](#windows-ve-linux-güncelleme)); [mdhub](https://github.com/Kaan88/mdhub) da sunar. |
-| Linux | Aynı sayfadan `Sozluk-<sürüm>-x86_64.AppImage`; çalıştırılabilir yapıp açın. Sonraki sürümleri Sözlük kendisi kurar ([güncelleme](#windows-ve-linux-güncelleme)). |
+| Linux | Aynı sayfadan `Sozluk-<sürüm>-x86_64.AppImage`; çalıştırılabilir yapıp açın. Açıldığında kendini simgesiyle uygulama menüsüne ekler (`~/.local/share/applications/sozluk.desktop`; AppImage taşınırsa bir sonraki açılışta yeni yerini yazar). Sonraki sürümleri Sözlük kendisi kurar ([güncelleme](#windows-ve-linux-güncelleme)). |
 | macOS | Aynı sayfadan `Sozluk-<sürüm>.dmg`; Sözlük'ü **Uygulamalar** klasörüne sürükleyin. Paket noter onaylı değildir ([ilk açılış](#macos-ilk-açılış-ve-güncelleme)). Sonraki sürümleri Sözlük kendisi kurar. |
 
 Linux ve macOS paketlerinde nelerin denenmediği [TODO.md](TODO.md) dosyasında yazar.

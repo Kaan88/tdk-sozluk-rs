@@ -3,7 +3,7 @@
 //! (hala / hâlâ, yeraltı / yer altı), a name, or not found.
 
 use crate::dict::Index;
-use crate::turkish::{capitalize, is_capitalized, is_word_char, lower};
+use crate::turkish::{capitalize, is_capitalized, is_mark, is_word_char, lower, normalize};
 
 /// Written together by mistake, with the TDK form (Yazım Kılavuzu; these are phrases, not
 /// headwords, so the index alone cannot say). The same list as the subtitle skill's `sfx.py`.
@@ -72,6 +72,7 @@ fn pick_variant<'a>(vs: &[&'a str], typed_has_space: bool) -> Option<&'a str> {
 
 /// What one word is.
 pub fn classify(ix: &Index, word: &str, ignore: &[String]) -> Kind {
+    let word = &normalize(word);
     let l = lower(word);
     if ignore.iter().any(|i| lower(i) == l) {
         return Kind::Name;
@@ -111,6 +112,12 @@ pub fn classify(ix: &Index, word: &str, ignore: &[String]) -> Kind {
     }
     let vs = ix.variants(&l);
     if let Some(v) = pick_variant(&vs, false) {
+        // tarihi is tarih-i (Türkiye tarihi) as often as tarihî: a person decides.
+        if is_inflected_nisbe(ix, &l, v) {
+            return Kind::Pair {
+                other: cased(v, word),
+            };
+        }
         return Kind::Spelling {
             fix: cased(v, word),
             why: "TDK spelling",
@@ -134,7 +141,7 @@ pub fn classify(ix: &Index, word: &str, ignore: &[String]) -> Kind {
     for n in (2..chars.len()).rev() {
         let cut = chars[n].0;
         let (stem, rest) = l.split_at(cut);
-        if !suffix_like(rest) || !stem.chars().any(is_vowel) {
+        if !suffix_like(rest) || !fits_after(stem, rest) || !stem.chars().any(is_vowel) {
             continue;
         }
         // Consonant softening before a vowel: kâğıd-ı is kâğıt, kitab-ı is kitap.
@@ -160,7 +167,9 @@ pub fn classify(ix: &Index, word: &str, ignore: &[String]) -> Kind {
             // Try both spellings at this length before a shorter, accidental stem can win.
             for base in stems() {
                 let vs = ix.variants(base);
-                if let Some(v) = pick_variant(&vs, false).filter(|v| !v.contains(' ')) {
+                let v = pick_variant(&vs, false)
+                    .filter(|v| !v.contains(' ') && !is_inflected_nisbe(ix, base, v));
+                if let Some(v) = v {
                     return Kind::Spelling {
                         fix: cased(&format!("{}{}", soften_like(v, stem, base), rest), word),
                         why: "TDK spelling of the stem",
@@ -372,6 +381,48 @@ fn suffix_like(rest: &str) -> bool {
     }
 }
 
+/// Whether `rest` can follow `stem` as Turkish suffixes do: the buffer consonants n, y and ş come
+/// only after a vowel (yal-nış is not a word), and no suffix has three consonants in a row or
+/// ends in a doubled one (gel-izzzz).
+fn fits_after(stem: &str, rest: &str) -> bool {
+    let after_consonant = stem.chars().last().is_some_and(|c| !is_vowel(c));
+    if after_consonant && rest.starts_with(['n', 'y', 'ş']) {
+        return false;
+    }
+    let mut run = 0;
+    for c in rest.chars() {
+        run = if is_vowel(c) { 0 } else { run + 1 };
+        if run >= 3 {
+            return false;
+        }
+    }
+    let mut back = rest.chars().rev();
+    !matches!((back.next(), back.next()), (Some(a), Some(b)) if a == b && !is_vowel(a))
+}
+
+/// Whether `typed`, which TDK writes with the final î of an adjective (tarihî, resmî), is also a
+/// headword with the possessive or accusative -i: tarih-i, resim-i (resmi).
+fn is_inflected_nisbe(ix: &Index, typed: &str, nisbe: &str) -> bool {
+    let (Some(head), true) = (typed.strip_suffix('i'), nisbe.ends_with('î')) else {
+        return false;
+    };
+    if head.is_empty() || head.ends_with(is_vowel) {
+        return false;
+    }
+    if ix.contains(head) || unsoften(head).is_some_and(|h| ix.contains(&h)) {
+        return true;
+    }
+    // A high vowel dropped before the -i: resim → resmi, ilim → ilmi, isim → ismi.
+    let Some(last) = head.chars().last() else {
+        return false;
+    };
+    let before = &head[..head.len() - last.len_utf8()];
+    before.chars().last().is_some_and(|c| !is_vowel(c))
+        && ['ı', 'i', 'u', 'ü']
+            .iter()
+            .any(|v| ix.contains(&format!("{before}{v}{last}")))
+}
+
 /// The stem with its last consonant hardened (d → t, b → p, c → ç, ğ → k), if it ends so.
 fn unsoften(stem: &str) -> Option<String> {
     let last = stem.chars().last()?;
@@ -403,13 +454,23 @@ fn soften_like(other: &str, stem: &str, found: &str) -> String {
 pub fn check(ix: &Index, text: &str, ignore: &[String]) -> Vec<Token> {
     let mut out = Vec::new();
     let mut it = text.char_indices().peekable();
+    // A combining mark (a decomposed â or ğ) belongs to the word it follows.
+    let in_word = |d: char| is_word_char(d) || is_mark(d);
     while let Some((i, c)) = it.next() {
+        if c.is_numeric() {
+            // A number's suffix (1990'larda, 7'yi, 2'nci) is not a word either.
+            while it.next_if(|&(_, d)| d.is_numeric()).is_some() {}
+            if it.next_if(|&(_, d)| matches!(d, '\'' | '’')).is_some() {
+                while it.next_if(|&(_, d)| in_word(d)).is_some() {}
+            }
+            continue;
+        }
         if !is_word_char(c) {
             continue;
         }
         let mut end = i + c.len_utf8();
         while let Some(&(j, d)) = it.peek() {
-            if is_word_char(d) {
+            if in_word(d) {
                 end = j + d.len_utf8();
                 it.next();
             } else {
@@ -427,13 +488,7 @@ pub fn check(ix: &Index, text: &str, ignore: &[String]) -> Vec<Token> {
         // Skip a suffix after an apostrophe.
         if let Some(&(_, '\'' | '’')) = it.peek() {
             it.next();
-            while let Some(&(_, d)) = it.peek() {
-                if is_word_char(d) {
-                    it.next();
-                } else {
-                    break;
-                }
-            }
+            while it.next_if(|&(_, d)| in_word(d)).is_some() {}
         }
     }
     out
@@ -457,6 +512,36 @@ pub fn fixed(text: &str, tokens: &[Token]) -> String {
 /// Replaces one token with `with` (a pair decided by the user).
 pub fn replace(text: &str, t: &Token, with: &str) -> String {
     format!("{}{}{}", &text[..t.start], with, &text[t.end..])
+}
+
+/// One finding to apply, as a frame drew it: the word, where it was, and what goes in its place.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Fix {
+    pub start: usize,
+    pub end: usize,
+    pub word: String,
+    pub with: String,
+}
+
+impl Token {
+    /// This token's finding, to be applied with [`apply`].
+    pub fn fix(&self, with: &str) -> Fix {
+        Fix {
+            start: self.start,
+            end: self.end,
+            word: self.word.clone(),
+            with: with.to_string(),
+        }
+    }
+}
+
+/// `text` with `fix` applied, or `None` when the text has changed since the fix was drawn (the
+/// clipboard watcher put in another) and the word is no longer where it was.
+pub fn apply(text: &str, tokens: &[Token], fix: &Fix) -> Option<String> {
+    let t = tokens
+        .iter()
+        .find(|t| t.start == fix.start && t.end == fix.end && t.word == fix.word)?;
+    (text.get(t.start..t.end) == Some(t.word.as_str())).then(|| replace(text, t, &fix.with))
 }
 
 #[cfg(test)]
@@ -767,6 +852,101 @@ mod tests {
                 other: "kâr".into()
             }
         );
+    }
+
+    #[test]
+    fn an_inflected_noun_is_not_fixed_to_the_adjective_in_i() {
+        let ix = Index::load();
+        for (typed, other) in [
+            ("tarihi", "tarihî"),
+            ("resmi", "resmî"),
+            ("Tarihi", "Tarihî"),
+        ] {
+            assert_eq!(
+                classify(&ix, typed, &[]),
+                Kind::Pair {
+                    other: other.into()
+                },
+                "{typed}"
+            );
+        }
+        for text in ["Türkiye tarihi", "resmi çektim"] {
+            assert_eq!(fixed(text, &check(&ix, text, &[])), text);
+        }
+        assert_eq!(
+            classify(&ix, "tarihinde", &[]),
+            Kind::Ok(Some("tarih".into()))
+        );
+    }
+
+    #[test]
+    fn a_suffix_after_a_number_is_not_a_word() {
+        for text in [
+            "1990'larda",
+            "7'yi",
+            "2'nci",
+            "3'üncü",
+            "2000'li",
+            "1.000'den",
+            "7’ye",
+        ] {
+            assert!(kinds(text).is_empty(), "{text}: {:?}", kinds(text));
+        }
+        let ks = kinds("1990'larda kağıt");
+        assert_eq!(ks.len(), 1);
+        assert_eq!(ks[0].0, "kağıt");
+    }
+
+    #[test]
+    fn a_stem_with_junk_after_it_is_not_found() {
+        let ix = Index::load();
+        for word in ["yalnış", "gelizzzz"] {
+            assert!(
+                !matches!(classify(&ix, word, &[]), Kind::Ok(_)),
+                "{word}: {:?}",
+                classify(&ix, word, &[])
+            );
+        }
+        for word in [
+            "evlerinden",
+            "kitapları",
+            "evinden",
+            "geliyordu",
+            "arabanın",
+        ] {
+            assert!(matches!(classify(&ix, word, &[]), Kind::Ok(_)), "{word}");
+        }
+    }
+
+    #[test]
+    fn decomposed_letters_stay_in_their_word() {
+        let ix = Index::load();
+        let text = "ka\u{302}g\u{306}ıt i\u{307}stanbul";
+        let toks = check(&ix, text, &[]);
+        assert_eq!(toks.len(), 2, "{toks:?}");
+        assert_eq!(&text[toks[0].start..toks[0].end], toks[0].word);
+        assert_eq!(toks[0].kind, Kind::Ok(None));
+        assert!(
+            matches!(toks[1].kind, Kind::Ok(_) | Kind::Name),
+            "{:?}",
+            toks[1].kind
+        );
+        assert_spelling(&ix, "kag\u{306}ıt", "kâğıt", "TDK spelling");
+    }
+
+    #[test]
+    fn a_fix_drawn_for_an_older_text_is_refused() {
+        let ix = Index::load();
+        let text = "Herşey kağıt";
+        let toks = check(&ix, text, &[]);
+        let fix = toks[1].fix("kâğıt");
+        assert_eq!(apply(text, &toks, &fix).as_deref(), Some("Herşey kâğıt"));
+        // The clipboard watcher put in a new text between the frame and the click.
+        let new = "bir kağıt daha";
+        let new_toks = check(&ix, new, &[]);
+        assert_eq!(apply(new, &new_toks, &fix), None);
+        let moved = "Herşey yok";
+        assert_eq!(apply(moved, &check(&ix, moved, &[]), &fix), None);
     }
 
     #[test]

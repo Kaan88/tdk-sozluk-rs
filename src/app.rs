@@ -97,8 +97,8 @@ pub enum Hit {
     CheckClear,
     CheckWatch,
     CheckFixAll,
-    /// Apply one finding: the token index and the text to put in.
-    Apply(usize, String),
+    /// Apply one finding: the word where the frame drew it, and the text to put in.
+    Apply(check::Fix),
     /// Keep a finding as it is.
     Keep(String),
     /// Take a word as a name from now on.
@@ -1276,9 +1276,10 @@ impl Sozluk {
             .collect()
     }
 
-    fn apply_fix(&mut self, i: usize, with: &str) {
-        if let Some(t) = self.check_tokens.get(i).cloned() {
-            let text = check::replace(&self.check_text, &t, with);
+    /// Applies a finding, unless the text changed under it since it was drawn (the clipboard
+    /// watcher can put in another between the frame and the click).
+    fn apply_fix(&mut self, fix: &check::Fix) {
+        if let Some(text) = check::apply(&self.check_text, &self.check_tokens, fix) {
             self.set_check_text(&text);
             self.check_field.set_text(text.lines().next().unwrap_or(""));
         }
@@ -1636,7 +1637,7 @@ impl Sozluk {
                     self.toast(cx, tl("Düzeltilmiş metin kopyalandı", "Fixed text copied"));
                 }
             }
-            Hit::Apply(i, with) => self.apply_fix(i, &with),
+            Hit::Apply(fix) => self.apply_fix(&fix),
             Hit::Keep(w) => {
                 self.kept.insert(crate::turkish::lower(&w));
             }

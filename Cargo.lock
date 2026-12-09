@@ -533,9 +533,8 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 
 [[package]]
 name = "dpi"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
+version = "0.1.1"
+source = "git+https://github.com/Kaan88/winit?rev=89ace86e65387b44cec55730e5691e894b451722#89ace86e65387b44cec55730e5691e894b451722"
 
 [[package]]
 name = "dtor"
@@ -1286,7 +1285,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "mdshared-app"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=c32a2928d37fe5d26a647ceeec9dc9712ca694d4#c32a2928d37fe5d26a647ceeec9dc9712ca694d4"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=6aef65ec3b56039ff8cbc7b4dd81de6720f5d0b9#6aef65ec3b56039ff8cbc7b4dd81de6720f5d0b9"
 dependencies = [
  "libc",
  "notify",
@@ -1296,7 +1295,7 @@ dependencies = [
 [[package]]
 name = "mdshared-fetch"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=c32a2928d37fe5d26a647ceeec9dc9712ca694d4#c32a2928d37fe5d26a647ceeec9dc9712ca694d4"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=6aef65ec3b56039ff8cbc7b4dd81de6720f5d0b9#6aef65ec3b56039ff8cbc7b4dd81de6720f5d0b9"
 dependencies = [
  "libc",
  "libloading 0.9.1",
@@ -1306,7 +1305,7 @@ dependencies = [
 [[package]]
 name = "mdshared-text"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=c32a2928d37fe5d26a647ceeec9dc9712ca694d4#c32a2928d37fe5d26a647ceeec9dc9712ca694d4"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=6aef65ec3b56039ff8cbc7b4dd81de6720f5d0b9#6aef65ec3b56039ff8cbc7b4dd81de6720f5d0b9"
 dependencies = [
  "parley",
  "png",
@@ -1320,7 +1319,7 @@ dependencies = [
 [[package]]
 name = "mdshared-ui"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=c32a2928d37fe5d26a647ceeec9dc9712ca694d4#c32a2928d37fe5d26a647ceeec9dc9712ca694d4"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=6aef65ec3b56039ff8cbc7b4dd81de6720f5d0b9#6aef65ec3b56039ff8cbc7b4dd81de6720f5d0b9"
 dependencies = [
  "arboard",
  "block2 0.6.2",
@@ -1342,6 +1341,7 @@ dependencies = [
  "wayland-protocols-plasma",
  "windows-sys 0.59.0",
  "winit",
+ "x11rb",
  "zbus",
  "zeno",
 ]
@@ -2531,8 +2531,7 @@ dependencies = [
 [[package]]
 name = "softbuffer"
 version = "0.4.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aac18da81ebbf05109ab275b157c22a653bb3c12cf884450179942f81bcbf6c3"
+source = "git+https://github.com/Kaan88/softbuffer?rev=dd18fec9d08e2f466c42d4c2cece62aa0ee1eba9#dd18fec9d08e2f466c42d4c2cece62aa0ee1eba9"
 dependencies = [
  "as-raw-xcb-connection",
  "bytemuck",
@@ -3427,8 +3426,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "winit"
 version = "0.30.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a6755fa58a9f8350bd1e472d4c3fcc25f824ec358933bba33306d0b63df5978d"
+source = "git+https://github.com/Kaan88/winit?rev=89ace86e65387b44cec55730e5691e894b451722#89ace86e65387b44cec55730e5691e894b451722"
 dependencies = [
  "ahash",
  "android-activity",

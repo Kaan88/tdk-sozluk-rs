@@ -2218,7 +2218,7 @@ fn draw_check(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) -> f3
                     p,
                     Rect::new(r.right() - bw - 6.0, r.y + 6.0, bw, 28.0),
                     tl("Düzelt", "Fix"),
-                    Hit::Apply(i, fix.clone()),
+                    Hit::Apply(t.fix(fix)),
                     false,
                 );
                 y += 46.0;
@@ -2296,7 +2296,7 @@ fn draw_check(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) -> f3
                     p,
                     Rect::new(r.x + 20.0 + keep_w, my, uw, 28.0),
                     &use_l,
-                    Hit::Apply(i, other.clone()),
+                    Hit::Apply(t.fix(other)),
                     true,
                 );
                 y += r.h + 6.0;

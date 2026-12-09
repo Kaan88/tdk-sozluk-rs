@@ -1273,14 +1273,23 @@ impl Sozluk {
 
     // ---- window -------------------------------------------------------------------------------
 
-    /// Asks for the current view's size. The size kept is the content's (what the person sees);
-    /// winit's `request_inner_size` takes the surface's, which on Linux's client-drawn shadow is
-    /// larger by the margin on each side, so the margin in force is added back.
+    /// Asks for the current view's size, made to fit the monitor's work area. The size kept is
+    /// the content's (what the person sees); winit's `request_inner_size` takes the surface's,
+    /// which on Linux's client-drawn shadow is larger by the margin on each side, so the margin in
+    /// force is added back.
     pub fn apply_size(&self, cx: &mut Cx<'_, Msg>) {
-        let want = self.prefs.window_size();
+        let want = self.prefs.window_size_in(work_area(cx));
         let s = cx.window().inner_size();
         let (w, h) = surface_request(want, (s.width, s.height), cx.size(), cx.scale());
         let _ = cx.window().request_inner_size(PhysicalSize::new(w, h));
+    }
+
+    /// At the start, while the window is still hidden: a Full size saved on a larger monitor (or
+    /// a damaged one) is made to fit the work area of the monitor the window is on.
+    fn fit_to_screen(&self, cx: &mut Cx<'_, Msg>) {
+        if self.prefs.window_size_in(work_area(cx)) != self.prefs.window_size() {
+            self.apply_size(cx);
+        }
     }
 
     /// Puts the window back where it was, while it is still hidden, if that place is still on a
@@ -2210,6 +2219,22 @@ fn set_icons(cx: &mut Cx<'_, Msg>) {
     let _ = BIG;
 }
 
+/// The work area of the monitor the window is on, logical px (see `place::work_area`); `None`
+/// where it is not known, such as on Wayland before the window is shown.
+fn work_area(cx: &Cx<'_, Msg>) -> Option<(f32, f32)> {
+    let area = mdshared_ui::place::work_area(cx.window())?;
+    let scale = cx.scale();
+    (scale > 0.0).then(|| (area.w as f32 / scale, area.h as f32 / scale))
+}
+
+/// Whether a resize of the Full view is one to keep: the window floats, so its size is the one
+/// the person gave it. Not while minimized, maximized, in full screen or tiled (snapped to a
+/// screen edge, which winit does not tell apart and the host's shadow does on Linux): the
+/// screen's rectangle is not the window's then.
+fn size_is_floating(minimized: bool, maximized: bool, fullscreen: bool, tiled: bool) -> bool {
+    !(minimized || maximized || fullscreen || tiled)
+}
+
 /// The surface size, device px, to request for a content of `want` logical px, given the surface
 /// and the content as they are now (`surface` device px, `content` logical px, at `scale`). The
 /// difference is the shadow's margin on Linux (zero elsewhere, and while maximized or minimized),
@@ -2300,6 +2325,7 @@ impl App for Sozluk {
         cx.set_backdrop(self.prefs.backdrop, &Colors::of(self.dark()).pal);
         set_icons(cx);
         self.restore_position(cx);
+        self.fit_to_screen(cx);
         self.apply_on_top(cx);
         self.ask_live_if_missing();
         if self.prefs.watch_clipboard {
@@ -2843,15 +2869,17 @@ impl App for Sozluk {
             }
             Event::Resize { w, h } => {
                 // The Full view's size is kept as the content's (logical px), so the shadow's
-                // margin is not added again at every start. Not while maximized, minimized or in
-                // full screen: the screen's rectangle is not the window's. winit says full screen
-                // from before the way in until after the way out, so the resizes in between are
-                // left too.
+                // margin is not added again at every start. Only from a floating window
+                // (`size_is_floating`). winit says full screen from before the way in until
+                // after the way out, so the resizes in between are left too.
                 let win = cx.window();
-                let parked = win.is_minimized().unwrap_or(false)
-                    || win.is_maximized()
-                    || win.fullscreen().is_some();
-                if !parked && self.prefs.full && w > 0.0 && h > 0.0 {
+                let floating = size_is_floating(
+                    win.is_minimized().unwrap_or(false),
+                    win.is_maximized(),
+                    win.fullscreen().is_some(),
+                    cx.tiled(),
+                );
+                if floating && self.prefs.full && w > 0.0 && h > 0.0 {
                     self.prefs.full_size = Some((w.round(), h.round()));
                 }
                 cx.request_redraw_all();
@@ -2952,6 +2980,16 @@ mod tests {
         for event in [E::Occluded(false), E::Focused(true)] {
             assert!(!may_follow_a_minimise(&event));
         }
+    }
+
+    #[test]
+    fn only_a_floating_windows_size_is_kept() {
+        assert!(size_is_floating(false, false, false, false));
+        // Minimized, maximized, full screen or tiled: the size is the screen's.
+        assert!(!size_is_floating(true, false, false, false));
+        assert!(!size_is_floating(false, true, false, false));
+        assert!(!size_is_floating(false, false, true, false));
+        assert!(!size_is_floating(false, false, false, true));
     }
 
     #[test]

@@ -125,7 +125,9 @@ impl Default for Switch {
 }
 
 impl Switch {
-    /// Reads the system again. A failure said before stays until the next turn.
+    /// Reads the system again, on the caller's thread (the tests'; the window reads on a worker
+    /// and hands the answer to [`Switch::read`]). A failure said before stays until the next turn.
+    #[cfg(test)]
     pub fn refresh(&mut self, sys: &dyn System) {
         self.read(sys.state());
     }

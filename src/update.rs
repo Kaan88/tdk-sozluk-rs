@@ -447,6 +447,7 @@ fn run_setup(
 /// Opens the downloaded setup program and checks it again against the manifest: its size, when
 /// the manifest gave one, and its SHA-256. On Windows the file is opened without write or delete
 /// sharing, so while the returned handle is open nothing can change or replace it.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn open_verified(path: &Path, sha256: &str, size: Option<u64>) -> std::io::Result<std::fs::File> {
     use std::io::Read;
 

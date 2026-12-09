@@ -19,6 +19,10 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
   there the launch opens a window of its own.
 - The tray has not been tried against a real tray, and it does not register itself again when
   the StatusNotifierWatcher restarts (both in the toolkit, roadmap W10).
+- A tray that cannot be made is tried again from the UI thread (2 s, doubling, a minute at most).
+  On Linux a watcher that is on the bus but does not answer holds each try up to five seconds.
+  At a toolkit pin with `Tray::new_background` (toolkit main has it), use that instead: it
+  registers on its own thread and keeps retrying by itself.
 - The AppImage has only run on the CI runner (Ubuntu 22.04 under Xvfb), not on a desktop.
 
 ## Açılışta başlatma / Start at login

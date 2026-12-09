@@ -36,7 +36,8 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --release --locked --all-targets -- -D warnings
       - run: cargo test --release --locked --no-fail-fast
-      - run: python -I -m py_compile tools/tdk-crawl.py tools/make_icon.py tools/build-history.py
+      - run: python -I -m py_compile tools/tdk-crawl.py tools/make_icon.py tools/build-history.py tools/history-gate.py tools/history_legacy.py
+      - run: python -I -X utf8 -m unittest discover -s tests -p "test_history_*.py" -v
 
   linux:
     runs-on: ubuntu-latest

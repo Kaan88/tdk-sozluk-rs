@@ -82,6 +82,23 @@ impl Launch {
             update_failed: has("--update-failed"),
         }
     }
+
+    /// The same without the demo options (`--demo` and what it enables, `--demo-shot`,
+    /// `--demo-action`): a second launch hands its command line to the window already open,
+    /// which must not take a screenshot, act, or change its settings for it.
+    pub fn without_demo(self) -> Launch {
+        Launch {
+            demo: false,
+            demo_switch: false,
+            demo_ozel: false,
+            demo_ozel_pending: false,
+            demo_ozel_progress: false,
+            demo_lookup_key: false,
+            demo_shot: None,
+            demo_action: None,
+            ..self
+        }
+    }
 }
 
 #[cfg(test)]
@@ -137,5 +154,29 @@ mod tests {
         assert_eq!(parse(&["--compact", "--full"]).full, Some(false));
         assert_eq!(parse(&["--word"]).word, None);
         assert_eq!(parse(&["--tab", "nonsense"]).tab, Some(Tab::Lookup));
+    }
+
+    #[test]
+    fn a_hand_over_has_no_demo() {
+        let l = parse(&[
+            "--demo",
+            "--demo-lookup-key",
+            "--demo-ozel",
+            "--demo-shot",
+            "a.png",
+            "--demo-action",
+            "open-x",
+            "--word",
+            "kalem",
+        ])
+        .without_demo();
+        assert_eq!(
+            l,
+            Launch {
+                word: Some("kalem".into()),
+                ..Launch::default()
+            }
+        );
+        assert_eq!(parse(&["--demo"]).without_demo(), Launch::default());
     }
 }

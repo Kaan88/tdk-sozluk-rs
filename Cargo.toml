@@ -12,9 +12,9 @@ path = "src/main.rs"
 
 [dependencies]
 # The toolkit, pinned like the Markdown apps pin it.
-mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "5aff1b54a8f55e2caa1dadfd3601efaf051e7224", features = ["host", "host-shadow", "client-margin"] }
-mdshared-text = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "5aff1b54a8f55e2caa1dadfd3601efaf051e7224" }
-mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "5aff1b54a8f55e2caa1dadfd3601efaf051e7224" }
+mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "1855f9c90e3e52e5ae86e5b8b188ac20b82cd02a", features = ["host", "host-shadow", "client-margin"] }
+mdshared-text = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "1855f9c90e3e52e5ae86e5b8b188ac20b82cd02a" }
+mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "1855f9c90e3e52e5ae86e5b8b188ac20b82cd02a" }
 # The toolkit's own winit, for the window level and the window size.
 winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
@@ -26,7 +26,7 @@ ureq = { version = "2", default-features = false, features = ["tls"] }
 # TDK sends MP3 under a WAV name. Decode just MP3 to PCM for the existing native players.
 symphonia = { version = "0.6.1", default-features = false, features = ["mp3"] }
 # The updater's transport: WinHTTP on Windows, the system libcurl loaded at run time elsewhere.
-mdshared-fetch = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "5aff1b54a8f55e2caa1dadfd3601efaf051e7224" }
+mdshared-fetch = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "1855f9c90e3e52e5ae86e5b8b188ac20b82cd02a" }
 
 # The system-wide lookup shortcut: only Windows has it so far.
 [target.'cfg(windows)'.dependencies]

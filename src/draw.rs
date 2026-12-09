@@ -17,6 +17,7 @@ use mdshared_ui::keys::label;
 use mdshared_ui::overlay::Bubble;
 use mdshared_ui::textfield::{FieldColors, TextField};
 
+use crate::app::settings_keys::{Stop, stop_of};
 use crate::app::{Field, HAS_BACKDROP, Hit, Msg, Sozluk, Tab};
 use crate::check::Kind;
 use crate::dict::{Entry, Lookup, word_types};
@@ -51,6 +52,18 @@ pub fn tray_glyph(gfx: &mut Gfx, side: u32) -> Option<Image> {
     Image::new(side, side, rgba)
 }
 
+/// The smallest rectangle round both.
+fn union(a: Rect, b: Rect) -> Rect {
+    let x0 = a.x.min(b.x);
+    let y0 = a.y.min(b.y);
+    Rect::new(
+        x0,
+        y0,
+        a.right().max(b.right()) - x0,
+        a.bottom().max(b.bottom()) - y0,
+    )
+}
+
 /// Intersection of two rectangles (empty when apart).
 fn meet(a: Rect, b: Rect) -> Rect {
     let x0 = a.x.max(b.x);
@@ -73,6 +86,9 @@ struct Pg<'a> {
     clip: Rect,
     hover: Option<Hit>,
     pressed: Option<Hit>,
+    /// While the Settings page draws: its controls in order, unscrolled and not cut, for the
+    /// keyboard (`settings_keys`).
+    stops: Option<Vec<Stop>>,
 }
 
 impl Pg<'_> {
@@ -81,9 +97,33 @@ impl Pg<'_> {
     }
 
     fn hit(&mut self, r: Rect, h: Hit) {
+        if let Some(stops) = &mut self.stops
+            && let Some(hit) = stop_of(&h)
+        {
+            // The segments of one control are one stop, the union of theirs.
+            match stops.last_mut() {
+                Some(last) if last.hit == hit => {
+                    let u = union(last.rect, r);
+                    (last.rect, last.ring) = (u, u);
+                }
+                _ => stops.push(Stop {
+                    hit,
+                    rect: r,
+                    ring: r,
+                    radius: RADIUS,
+                }),
+            }
+        }
         let r = meet(self.screen_rect(r), self.clip);
         if r.w > 0.0 && r.h > 0.0 {
             self.hits.push((r, h));
+        }
+    }
+    /// The focus ring of the control just registered goes round `r` instead (a switch row's
+    /// round its switch).
+    fn ring_at(&mut self, r: Rect, radius: f32) {
+        if let Some(last) = self.stops.as_mut().and_then(|s| s.last_mut()) {
+            (last.ring, last.radius) = (r, radius);
         }
     }
     fn hovered(&self, h: &Hit) -> bool {
@@ -291,6 +331,7 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
         clip: win,
         hover: s.hover.clone(),
         pressed: s.pressed.clone(),
+        stops: None,
     };
     // Lets Mica or Acrylic through a chrome region once it is drawn; whatever is drawn over it
     // afterwards with an opaque fill (the search field, the toast) stays opaque.
@@ -547,8 +588,18 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
         Tab::Lookup => draw_lookup(s, &mut g, p, page, full_reading),
         Tab::Check => draw_check(s, &mut g, p, page),
         Tab::Pinned => draw_pinned(s, &mut g, p, page),
-        Tab::Database => draw_database(s, &mut g, p, page, focused),
+        Tab::Database => {
+            g.stops = Some(Vec::new());
+            let h = draw_database(s, &mut g, p, page, focused);
+            s.settings_keys.frame(g.stops.take().unwrap_or_default());
+            // The toolkit's ring, over the control, while the keyboard moved the focus there.
+            if let Some(stop) = s.settings_keys.ring() {
+                mdshared_ui::focus::draw_ring(p, &pal, stop.ring, stop.radius);
+            }
+            h
+        }
     };
+    s.page_top = page.y;
     p.restore_offset(origin);
     if t < 1.0 {
         p.fade(&snap, t);
@@ -2842,7 +2893,38 @@ fn switch_row(
     );
     if live {
         g.hit(Rect::new(card.x, y, card.w, 44.0), hit);
+        g.ring_at(tr, tr.h / 2.0);
     }
+}
+
+/// What the updater adds under the switches: its state (`state_h`, the paragraph's height),
+/// then perhaps its switch, then perhaps a row of buttons.
+#[derive(Clone, Copy)]
+struct UpdateRows {
+    state_h: f32,
+    switch: bool,
+    buttons: bool,
+}
+
+/// The switches card's height: three heads of 30, `rows` switch rows of 44, the no-tray note
+/// (22), the updater's rows, and the same 8 px under whatever comes last.
+fn switches_height(rows: usize, no_tray: bool, update: Option<UpdateRows>) -> f32 {
+    const PAD: f32 = 8.0;
+    let mut h = 6.0 + 3.0 * 30.0 + rows as f32 * 44.0;
+    if no_tray {
+        h += 22.0;
+    }
+    if let Some(u) = update {
+        h += u.state_h;
+        // 6 px between the state and a row under it.
+        if u.switch {
+            h += 6.0 + 44.0;
+        }
+        if u.buttons {
+            h += if u.switch { 0.0 } else { 6.0 } + 26.0;
+        }
+    }
+    h + PAD
 }
 
 /// The card of switches in three groups: the tray, search, and updates (with the app's own
@@ -2862,25 +2944,20 @@ fn draw_switches(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, x: f32, y: f32
             u.download_page(),
         )
     });
-    // A head is 30 high, a row 44.
-    let mut h = 6.0 + 3.0 * 30.0 + 6.0 * 44.0 + 8.0;
-    if crate::hotkey::SUPPORTED {
-        h += 44.0;
-    }
-    if no_tray {
-        h += 22.0;
-    }
     let state_h = update.as_ref().map_or(0.0, |(state, ..)| {
-        p.paragraph_height(Face::Ui, 12.5, text_w, state) + 6.0
+        p.paragraph_height(Face::Ui, 12.5, text_w, state)
     });
-    if let Some((_, _, usable, _, _, page)) = &update {
-        h += state_h;
-        if *usable {
-            h += 44.0 + 34.0;
-        } else if *page {
-            h += 34.0;
-        }
-    }
+    let h = switches_height(
+        6 + usize::from(crate::hotkey::SUPPORTED),
+        no_tray,
+        update
+            .as_ref()
+            .map(|(_, _, usable, install, check, page)| UpdateRows {
+                state_h,
+                switch: *usable,
+                buttons: if *usable { *install || *check } else { *page },
+            }),
+    );
     let card = Rect::new(x, y, wid, h);
     w::card(p, &g.c, card);
     let mut ry = card.y + 6.0;
@@ -2922,10 +2999,17 @@ fn draw_switches(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, x: f32, y: f32
             12.0,
             card.x + 14.0,
             ry + 6.0,
-            tl(
-                "Bu sistemde tepsi simgesi yok.",
-                "No tray icon on this system.",
-            ),
+            if s.tray_retry.is_some() {
+                tl(
+                    "Tepsi henüz hazır değil; yeniden deneniyor.",
+                    "The tray is not ready yet; trying again.",
+                )
+            } else {
+                tl(
+                    "Bu sistemde tepsi simgesi yok.",
+                    "No tray icon on this system.",
+                )
+            },
             pal.muted,
             text_w,
         );
@@ -3004,7 +3088,7 @@ fn draw_switches(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, x: f32, y: f32
             &state,
             if warn { pal.warn } else { pal.muted },
         );
-        ry += state_h;
+        ry += state_h + 6.0;
         if usable {
             switch_row(
                 g,
@@ -3331,27 +3415,22 @@ fn draw_name_editor(
     focused: bool,
 ) -> (Rect, Rect) {
     let pal = g.c.pal;
-    let mut right = row.right();
-    if editing {
-        let cancel = tl("Vazgeç", "Cancel");
-        let cw = w::text_button_w(p, cancel);
-        right -= cw;
-        g.btn(
-            p,
-            Rect::new(right, row.y, cw, row.h),
-            cancel,
-            Hit::CancelName,
-            false,
-        );
-        right -= 6.0;
-    }
+    let cancel = tl("Vazgeç", "Cancel");
     let save = if editing {
         tl("Kaydet", "Save")
     } else {
         tl("Ekle", "Add")
     };
+    let cw = if editing {
+        w::text_button_w(p, cancel) + 6.0
+    } else {
+        0.0
+    };
     let sw = w::text_button_w(p, save);
-    right -= sw;
+    let right = row.right() - cw - sw;
+    let outer = Rect::new(row.x, row.y, right - row.x - 6.0, row.h);
+    // The field first, then its buttons: the keyboard's order on the Settings page.
+    g.hit(outer, Hit::NameField);
     g.btn(
         p,
         Rect::new(right, row.y, sw, row.h),
@@ -3359,7 +3438,15 @@ fn draw_name_editor(
         Hit::SaveName,
         true,
     );
-    let outer = Rect::new(row.x, row.y, right - row.x - 6.0, row.h);
+    if editing {
+        g.btn(
+            p,
+            Rect::new(row.right() - cw + 6.0, row.y, cw - 6.0, row.h),
+            cancel,
+            Hit::CancelName,
+            false,
+        );
+    }
     p.frame(
         outer,
         RADIUS,
@@ -3384,7 +3471,6 @@ fn draw_name_editor(
         tl("Bir özel ad yazın", "Type a proper name"),
         focused,
     );
-    g.hit(outer, Hit::NameField);
     (g.screen_rect(inner), g.screen_rect(outer))
 }
 
@@ -3436,6 +3522,40 @@ mod tests {
         let full = title_row(true, true);
         assert!(!full.logo && !full.caption_buttons);
         assert_eq!(full.name_x, 13.0);
+    }
+
+    #[test]
+    fn the_switches_card_ends_8_px_under_whatever_comes_last() {
+        // The heads and six rows, ending with the dictionary's switch.
+        let rows = 6.0 + 3.0 * 30.0 + 6.0 * 44.0;
+        assert_eq!(switches_height(6, false, None), rows + 8.0);
+        assert_eq!(switches_height(6, true, None), rows + 22.0 + 8.0);
+        let state = |switch, buttons| {
+            Some(UpdateRows {
+                state_h: 17.0,
+                switch,
+                buttons,
+            })
+        };
+        // The updater's state alone: 8 under its text, not 6 + 8.
+        assert_eq!(
+            switches_height(6, false, state(false, false)),
+            rows + 17.0 + 8.0
+        );
+        // The download page's button: 6 under the text, then 8 under the button.
+        assert_eq!(
+            switches_height(6, false, state(false, true)),
+            rows + 17.0 + 6.0 + 26.0 + 8.0
+        );
+        // Its switch, then its buttons right under the switch's row.
+        assert_eq!(
+            switches_height(6, false, state(true, true)),
+            rows + 17.0 + 6.0 + 44.0 + 26.0 + 8.0
+        );
+        assert_eq!(
+            switches_height(6, false, state(true, false)),
+            rows + 17.0 + 6.0 + 44.0 + 8.0
+        );
     }
 
     #[test]

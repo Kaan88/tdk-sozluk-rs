@@ -2,27 +2,41 @@
 
 use crate::lang::tl;
 use crate::tf;
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
 use mdshared_ui::gfx::{Face, Gfx};
-use mdshared_ui::host::{App, Button, Cx, Event, KeyPress};
+use mdshared_ui::host::{App, Button, Cx, Event};
 use mdshared_ui::keys::KeyName;
 use mdshared_ui::menu::Item;
 use mdshared_ui::platform;
-use mdshared_ui::submenu::{Cascade, Outcome};
-use mdshared_ui::textfield::{ContextAction, FieldHit, Pointer, TextField};
-use winit::dpi::LogicalSize;
+use mdshared_ui::submenu::Outcome;
+use mdshared_ui::textfield::{
+    EditLabels, FieldArea, FieldHit, FieldInput, FieldOutcome, TextField,
+};
+use mdshared_ui::tray::{self, Tray};
+use winit::dpi::PhysicalSize;
 use winit::window::WindowLevel;
 
 use crate::check::{self, Kind, Token};
-use crate::dict::{Index, Lookup, Store, fetch_live};
+use crate::dict::{Click, Index, Lookup, Store, fetch_live};
 use crate::download;
-use crate::prefs::Prefs;
+use crate::history::{self, History, Note, OldSpelling, Removed, Replaced};
+use crate::instance::Instance as SingleInstance;
+use crate::launch::Launch;
+use crate::ozel::{self, Dict, Scope};
+use crate::prefs::{NameError, Prefs};
 use crate::theme::{Colors, Mode};
+use crate::update::{self, Updater};
 use mdshared_app::backdrop::Backdrop;
+use mdshared_app::updater;
+use std::sync::atomic::Ordering;
+
+pub mod other;
 
 pub const COMPACT: (f32, f32) = (420.0, 660.0);
 pub const FULL: (f32, f32) = (1120.0, 740.0);
@@ -66,10 +80,14 @@ pub enum Hit {
     Forward,
     Search,
     ClearSearch,
+    ScopeMenu,
+    ScopeClear,
+    Suggestions,
     Tab(Tab),
     Result(usize),
     /// A headword to open (a compound, a variant, a pinned word, a synonym).
     Open(String),
+    Recent(String, Scope),
     CopyHead,
     PinHead,
     Unpin(String),
@@ -84,6 +102,11 @@ pub enum Hit {
     Keep(String),
     /// Take a word as a name from now on.
     Ignore(String),
+    NameField,
+    SaveName,
+    EditName(String),
+    DeleteName(String),
+    CancelName,
     DbLive,
     DbFolder,
     DbRefresh,
@@ -91,7 +114,44 @@ pub enum Hit {
     DictAuto,
     /// Check for a newer offline dictionary now.
     DictCheck,
+    OzelToggle,
+    OzelDelete,
+    OzelShow(Dict),
+    OzelRow(Dict),
+    OzelMore(Dict),
+    OzelSite,
+    OzelAudio(String),
+    /// The speaker of the shown entry with this index: its pronunciation (GTS).
+    GtsAudio(usize),
+    /// The notes on how an entry used to read, on or off.
+    DbHistory,
+    /// A reworded line of the Changes box (its index): its older wording opens or closes.
+    Note(usize),
+    /// Look for a newer Sözlük at launch, on or off (where this copy can update itself).
+    UpdateAuto,
+    /// Look for a newer Sözlük now.
+    UpdateCheck,
+    /// Download and install the newer version, then restart.
+    UpdateGo,
+    /// Open the page the new versions are downloaded from (a copy that cannot update itself).
+    UpdatePage,
+    /// Close hides the window to the tray, on or off.
+    TrayClose,
+    /// A second control for the same action as the hit inside, so that hovering one does not
+    /// light up the other (a synonym chip and the meaning that links the same word, the pane's
+    /// copy button and the copy icon).
+    Alt(Box<Hit>),
+    /// The page's scrollbar: a press jumps there, a drag moves the page.
+    Scrollbar,
+    /// Minimise hides the window to the tray, on or off.
+    TrayMin,
+    /// Start at sign-in (hidden in the tray), on or off.
+    Autostart,
+    /// Ctrl+Alt+K looks up the selected word anywhere, on or off.
+    LookupKey,
     Retry,
+    /// Shows or hides the technical detail of a failed lookup.
+    LiveDetail,
     Content,
 }
 
@@ -99,6 +159,25 @@ pub enum Msg {
     Live(String, Result<Option<String>, String>),
     /// From the offline dictionary's worker.
     Dict(download::Event),
+    OzelDownload(download::OzelEvent),
+    OzelIndex(u64, ozel::Index),
+    OzelLive(u64, String, Dict, Result<Vec<serde_json::Value>, String>),
+    OzelAudioFailed,
+    /// The answer to the one request a speaker click makes for an entry of the old file: the
+    /// word, the entry's number, and the live answer.
+    GtsAudio(String, String, Result<Option<String>, String>),
+    /// From the updater's threads.
+    Update(updater::Event),
+    /// The tray icon has something to say: take it with `Tray::events`.
+    Tray,
+    /// A second launch handed its command line over: take it with `Instance::take`.
+    Handover,
+    /// The lookup shortcut was pressed: what it copied.
+    LookupKey(crate::hotkey::Grab),
+    /// The application was opened again while it runs (macOS: the Dock icon, Finder, `open -a`).
+    Reopen,
+    /// The window shown in the turn before is on screen: give it the keyboard (macOS).
+    Focus,
 }
 
 pub struct Toast {
@@ -120,30 +199,49 @@ pub struct Sozluk {
     pub page_dir: f32,
 
     pub search: TextField,
-    pub search_focus: bool,
-    pub search_stops: Vec<f32>,
+    pub focus: Option<Field>,
     pub results: Vec<String>,
     pub sel: usize,
     /// The query the results are for; the list shows while it differs from the open word.
     pub results_for: String,
+    pub other: other::Other,
 
     pub current: Option<String>,
     pub lookup: Lookup,
-    pub back: Vec<String>,
-    pub forward: Vec<String>,
+    /// `history.sqlite`, when there is one.
+    pub history: Option<History>,
+    /// What it says of the open word: the box under the entry, and the bar for an old spelling.
+    pub notes: Vec<Note>,
+    /// The reworded lines whose older wording is open (indices into `notes`).
+    pub notes_open: HashSet<usize>,
+    pub old_spelling: Option<OldSpelling>,
+    /// The entries the server saw TDK replace or remove (`replaced.sqlite`), and, for a word
+    /// TDK no longer has, its last entry.
+    pub replaced: Option<Replaced>,
+    pub removed: Option<Removed>,
+    pub back: Vec<(String, Scope)>,
+    pub forward: Vec<(String, Scope)>,
     pub live_tx: Option<Sender<String>>,
     pub live_pending: HashSet<String>,
     pub live_error: Option<String>,
+    /// Whether the technical detail of `live_error` is shown.
+    pub live_detail: bool,
     pub live_blocked_until: Option<Instant>,
+    /// The speakers: the codes known and the request awaited.
+    pub audio: crate::dict::AudioDesk,
+    /// The new dictionary could not be fetched: why, for the Settings card.
+    pub gtsy_error: Option<String>,
 
     pub check_field: TextField,
-    pub check_focus: bool,
-    pub check_stops: Vec<f32>,
     pub check_text: String,
     pub check_tokens: Vec<Token>,
     pub last_clip: Option<String>,
 
+    pub name_field: TextField,
+    pub name_editing: Option<String>,
+
     pub hits: Vec<(Rect, Hit)>,
+    pub rows_y: Vec<(Dict, f32)>,
     pub hover: Option<Hit>,
     pub pressed: Option<Hit>,
     pub pointer: (f32, f32),
@@ -151,25 +249,34 @@ pub struct Sozluk {
     pub scroll: [f32; 4],
     pub content_h: f32,
     pub view_h: f32,
+    /// The scrollbar's track and thumb height as last drawn, while there is more than a page.
+    pub scroll_track: Option<(f32, f32, f32)>,
+    /// While the scrollbar is dragged: where in the thumb it was taken.
+    pub scroll_grab: Option<f32>,
 
     pub toast: Option<Toast>,
-    /// Where the fields' text starts, from the last frame.
-    pub search_x: f32,
-    pub check_x: f32,
     /// The fields' text rectangles in window coordinates, from the last frame.
     pub search_area: Rect,
     pub check_area: Rect,
+    pub name_area: Rect,
+    /// The boxes the fields are drawn in (screen px): a press anywhere in one is the field's.
+    pub search_frame: Rect,
+    pub check_frame: Rect,
+    pub name_frame: Rect,
     /// Mouse selection (drag, double and triple click, edge scroll) for each field.
-    pub search_ptr: Pointer,
-    pub check_ptr: Pointer,
+    /// Each field's mouse, edit menu and edge scroll ([`FieldInput`]), by [`Field`].
+    pub field_inputs: [FieldInput; Field::ALL.len()],
     /// Measures text for the pointers.
     pub gfx: Gfx,
     /// A field's right-click menu, and which field it is for.
-    pub popup: Option<(Cascade<ContextAction>, Field)>,
     /// Findings the user chose to keep as they are, this session.
     pub kept: HashSet<String>,
     /// `--demo-switch`: flip the theme once, 1.5 s after start (to watch the transition).
     pub demo_switch: bool,
+    demo_shot: Option<PathBuf>,
+    demo_action: Option<String>,
+    demo_scroll: Option<Dict>,
+    take_demo_shot: bool,
     pub blink: Option<Duration>,
     pub counts: Option<(u64, u64, u64)>,
     pub cache_n: u64,
@@ -178,35 +285,130 @@ pub struct Sozluk {
     pub dict: Option<download::Event>,
     pub dict_busy: bool,
     pub dict_installed: Option<download::Snapshot>,
+    /// The tray icon: there only while a tray switch is on or the window is in the tray.
+    tray: Option<Tray>,
+    /// The window is hidden to the tray.
+    in_tray: bool,
+    /// There is no tray on this system (or none could be made): the switches are off.
+    pub tray_unavailable: bool,
+    /// The start-at-sign-in switch, as the system last said ([`crate::autostart`]).
+    pub autostart: crate::autostart::Switch,
+    /// Where that switch reads and writes; `None` in a `--demo` run (nothing is touched) or
+    /// when this program's path cannot be told.
+    autostart_sys: Option<crate::autostart::Real>,
+    /// `--tray`: the window starts hidden in the tray (the start-at-sign-in entry).
+    pub start_in_tray: bool,
+    /// The lookup shortcut, while it is registered.
+    hotkey: Option<crate::hotkey::Hotkey>,
+    /// The claim on being the one running Sözlük, which second launches reach.
+    pub instance: SingleInstance,
+    /// The application's own update: for a copy that can update itself or says why it cannot (not
+    /// with `--demo`, nor a cargo build).
+    pub updater: Option<Updater>,
+    /// When the application's own update was last looked for (Unix seconds; 0: not yet).
+    pub update_looked: u64,
+    /// What to start once the window is gone, after an update; `main` takes it.
+    pub restart: Rc<Cell<Option<update::Restart>>>,
 }
 
 pub use mdshared_ui::gfx::Rect;
 
-/// The two text fields.
+/// The window's text fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     Search,
     Check,
+    Name,
 }
 
+impl Field {
+    const ALL: [Self; 3] = [Self::Search, Self::Check, Self::Name];
+
+    fn from_hit(hit: &Hit) -> Option<Self> {
+        match hit {
+            Hit::Search => Some(Self::Search),
+            Hit::CheckField => Some(Self::Check),
+            Hit::NameField => Some(Self::Name),
+            _ => None,
+        }
+    }
+}
+
+/// Whether there is a backdrop (Mica or Acrylic) to choose. Only Windows has one, so elsewhere
+/// the Settings tab shows no row for it, the status strip names no key and Ctrl+B does nothing.
+/// Windows 10 keeps the row, and says there that it takes Windows 11.
+pub const HAS_BACKDROP: bool = cfg!(windows);
+
 const FIELD_SCROLL: &str = "field-scroll";
+/// The timer that looks again, now and then, whether the offline dictionary is due.
+const DICT_CHECK: &str = "dict-check";
+const DICT_LOOK: Duration = Duration::from_secs(3600);
+/// The least time between two checks of the offline dictionary.
+const DICT_EVERY: u64 = 86_400;
+/// The least time between an automatic check that failed and the next automatic one: a failure
+/// can come after a long download, and the hourly timer would repeat it every hour.
+const DICT_RETRY: u64 = 6 * 3600;
+/// The least time between two automatic looks for a newer Sözlük in a window left open; a launch
+/// always looks.
+const UPDATE_EVERY: u64 = 86_400;
+/// macOS: the timers of a minimise on its way to the tray, and of the keyboard for a window on its
+/// way out of the Dock. [`DOCK_MOVE`] is longer than the system takes to move a window.
+const MINIMISED: &str = "minimised";
+const LEAVE_DOCK: &str = "leave-dock";
+const FOCUS: &str = "focus";
+const DOCK_MOVE: Duration = Duration::from_millis(800);
+/// The tray menu's items.
+const TRAY_SHOW: u32 = 1;
+const TRAY_QUIT: u32 = 2;
+/// The timer that takes the keyboard for a window a second launch asked for: one turn of the loop
+/// later, when a window shown again is on screen (a hidden one cannot be focused).
+const RAISE: &str = "raise";
+
+/// The fields' edit menu, in the interface's language.
+fn edit_labels() -> EditLabels {
+    EditLabels::new(
+        tl("Kes", "Cut"),
+        tl("Kopyala", "Copy"),
+        tl("Yapıştır", "Paste"),
+        tl("Tümünü seç", "Select all"),
+    )
+}
+
+fn undoable_field() -> TextField {
+    let mut field = TextField::new();
+    field.set_undo(true);
+    field
+}
+
+/// Whether a window left open looks for a newer Sözlük now: the launch's rule holds (the switch
+/// is on and there is a settings file) and a day has passed since the last look.
+fn update_due(enabled: bool, remembers: bool, looked: u64, now: u64) -> bool {
+    updater::check_due(enabled, remembers, looked, now)
+        && now.saturating_sub(looked) >= UPDATE_EVERY
+}
+
+/// Whether the offline dictionary is to be checked now: the switch is on, this is not `--demo`,
+/// no check is running, and a day has passed since the last (or `missing`: there is no
+/// dictionary at all, which only the start asks about, so that a failing check is not repeated
+/// every hour). `tried` is when an automatic check was last started: one that did not end in a
+/// check (`tried` after `checked`) is not followed by another for [`DICT_RETRY`].
+fn dict_due(
+    now: u64,
+    checked: u64,
+    tried: u64,
+    auto: bool,
+    demo: bool,
+    busy: bool,
+    missing: bool,
+) -> bool {
+    let failed_lately = tried > checked && now.saturating_sub(tried) < DICT_RETRY;
+    auto && !demo
+        && !busy
+        && (missing || (now.saturating_sub(checked) >= DICT_EVERY && !failed_lately))
+}
 /// The largest file a drop is checked from: a film's subtitles are about 100 KB (twice that in
 /// UTF-16); a film, or a text so long the check page would crawl, is not read.
 const MAX_DROPPED: u64 = 1 << 20;
-
-/// A press in a field's box but outside its text (the magnifier, the padding) moved to the
-/// nearest end of the text, so it still places the caret there.
-fn nearest_in(text: Rect, (x, y): (f32, f32)) -> (f32, f32) {
-    let ok = [text.x, text.y, text.w, text.h]
-        .iter()
-        .all(|v| v.is_finite())
-        && text.w > 0.0;
-    if !ok || text.contains(x, y) {
-        return (x, y);
-    }
-    let right = (text.right() - 0.5).max(text.x);
-    (x.clamp(text.x, right), text.cy())
-}
 
 impl Sozluk {
     pub fn new() -> Sozluk {
@@ -217,8 +419,19 @@ impl Sozluk {
         // A dictionary downloaded last time but not yet put in place goes in before it is opened.
         if let Some(d) = data_dir.as_deref() {
             download::install_pending(d);
+            download::install_extra_pending(d, &download::REPLACED);
+            download::install_extra_pending(d, &download::HISTORY);
+            // The new dictionary, and the end of the old one once it is complete.
+            download::install_extra_pending(d, &download::GTSY);
+            download::retire_old(d);
+            download::clean_ozel_startup(d);
+            if prefs.ozel {
+                download::install_extra_pending(d, &download::OZEL);
+            }
         }
         let store = Store::open(data_dir.as_deref());
+        let history = History::open(data_dir.as_deref());
+        let replaced = Replaced::open(data_dir.as_deref());
         let mut s = Sozluk {
             ix,
             store,
@@ -228,51 +441,84 @@ impl Sozluk {
             tab: Tab::Lookup,
             page_epoch: 0,
             page_dir: 0.0,
-            search: TextField::new(),
-            search_focus: true,
-            search_stops: Vec::new(),
+            search: undoable_field(),
+            focus: Some(Field::Search),
             results: Vec::new(),
             sel: 0,
             results_for: String::new(),
+            other: other::Other::default(),
             current: None,
             lookup: Lookup::Missing,
+            history,
+            notes: Vec::new(),
+            notes_open: HashSet::new(),
+            old_spelling: None,
+            replaced,
+            removed: None,
             back: Vec::new(),
             forward: Vec::new(),
             live_tx: None,
             live_pending: HashSet::new(),
             live_error: None,
+            live_detail: false,
             live_blocked_until: None,
-            check_field: TextField::new(),
-            check_focus: false,
-            check_stops: Vec::new(),
+            audio: crate::dict::AudioDesk::default(),
+            gtsy_error: None,
+            check_field: undoable_field(),
             check_text: String::new(),
             check_tokens: Vec::new(),
             last_clip: None,
+            name_field: undoable_field(),
+            name_editing: None,
             hits: Vec::new(),
+            rows_y: Vec::new(),
             hover: None,
             pressed: None,
             pointer: (0.0, 0.0),
             scroll: [0.0; 4],
             content_h: 0.0,
             view_h: 0.0,
+            scroll_track: None,
+            scroll_grab: None,
             toast: None,
-            search_x: 0.0,
-            check_x: 0.0,
             search_area: Rect::new(0.0, 0.0, 0.0, 0.0),
             check_area: Rect::new(0.0, 0.0, 0.0, 0.0),
-            search_ptr: Pointer::system(1.0),
-            check_ptr: Pointer::system(1.0),
+            name_area: Rect::new(0.0, 0.0, 0.0, 0.0),
+            search_frame: Rect::new(0.0, 0.0, 0.0, 0.0),
+            check_frame: Rect::new(0.0, 0.0, 0.0, 0.0),
+            name_frame: Rect::new(0.0, 0.0, 0.0, 0.0),
+            field_inputs: std::array::from_fn(|_| FieldInput::new()),
             gfx: Gfx::new(),
-            popup: None,
             kept: HashSet::new(),
             demo_switch: false,
+            demo_shot: None,
+            demo_action: None,
+            demo_scroll: None,
+            take_demo_shot: false,
             blink: None,
             counts: None,
             cache_n: 0,
             dict: None,
             dict_busy: false,
             dict_installed: None,
+            tray: None,
+            in_tray: false,
+            tray_unavailable: cfg!(not(any(windows, target_os = "linux", target_os = "macos"))),
+            autostart: Default::default(),
+            autostart_sys: None,
+            start_in_tray: false,
+            hotkey: None,
+            instance: SingleInstance::default(),
+            updater: Updater::detect(),
+            update_looked: 0,
+            restart: Rc::default(),
         };
+        if s.prefs.ozel {
+            s.other.enabled.store(true, Ordering::Relaxed);
+            s.other.load(s.data_dir.as_deref());
+        } else {
+            s.other.read_snapshot_files(s.data_dir.as_deref());
+        }
         if let Some(w) = s.prefs.last.clone() {
             s.open_word(&w, false);
         }
@@ -287,6 +533,10 @@ impl Sozluk {
         self.prefs.full
     }
 
+    pub fn demo_capture(&self) -> bool {
+        self.demo_shot.is_some()
+    }
+
     // ---- navigation ---------------------------------------------------------------------------
 
     pub fn set_tab(&mut self, t: Tab) {
@@ -298,13 +548,22 @@ impl Sozluk {
             };
             self.tab = t;
             self.page_epoch += 1;
-            // Keys typed on another tab are not the check field's.
-            if t != Tab::Check {
-                self.check_focus = false;
+            // Only the search field is visible on every tab.
+            if self.focus != Some(Field::Search) {
+                self.set_focus(None);
             }
             if t == Tab::Database {
                 self.refresh_counts();
+                // The system's list may have changed while the window was open.
+                self.refresh_autostart();
             }
+        }
+    }
+
+    /// Reads the start-at-sign-in entry again (nothing in a `--demo` run).
+    fn refresh_autostart(&mut self) {
+        if let Some(sys) = &self.autostart_sys {
+            self.autostart.refresh(sys);
         }
     }
 
@@ -312,7 +571,19 @@ impl Sozluk {
         self.store = Store::open(self.data_dir.as_deref());
         self.counts = self.store.crawl_counts();
         self.cache_n = self.store.cache_count();
-        self.dict_installed = self.data_dir.as_deref().and_then(download::installed);
+        self.dict_installed = self.data_dir.as_deref().and_then(download::installed_any);
+    }
+
+    fn dict_is_due(&self, missing: bool) -> bool {
+        dict_due(
+            unix_now(),
+            self.prefs.dict_checked,
+            self.prefs.dict_tried,
+            self.prefs.auto_dict,
+            crate::prefs::DEMO.load(std::sync::atomic::Ordering::Relaxed),
+            self.dict_busy,
+            missing,
+        )
     }
 
     /// Starts the offline dictionary's worker, unless one is running or there is no data folder.
@@ -325,20 +596,46 @@ impl Sozluk {
         }
         self.dict_busy = true;
         self.dict = Some(download::Event::Checking);
+        let ozel = self.prefs.ozel.then(|| self.other.begin_check()).flatten();
         let proxy = cx.proxy();
-        std::thread::spawn(move || download::run(&dir, &|e| proxy.send(Msg::Dict(e))));
+        std::thread::spawn(move || {
+            let status = download::run(&dir, &|e| proxy.send(Msg::Dict(e)));
+            if let Some(enabled) = ozel {
+                download::run_ozel(&dir, &enabled, Some(status), &|e| {
+                    proxy.send(Msg::OzelDownload(e))
+                });
+            }
+        });
+    }
+
+    /// [`Self::start_dict`] for a check nobody asked for: the time is kept, so that a failed one
+    /// is not followed by another within [`DICT_RETRY`].
+    fn start_dict_auto(&mut self, cx: &mut Cx<'_, Msg>) {
+        if !self.dict_busy && self.data_dir.is_some() {
+            self.prefs.dict_tried = unix_now();
+            self.prefs.save();
+        }
+        self.start_dict(cx);
     }
 
     /// What the offline dictionary's worker said. A checked download is put in place at once:
     /// the database is closed, swapped and opened again.
     fn dict_event(&mut self, cx: &mut Cx<'_, Msg>, e: download::Event) {
         match &e {
+            download::Event::GtsyFailed(why) => {
+                self.gtsy_error = Some(why.clone());
+                cx.request_redraw_all();
+                return;
+            }
+            download::Event::Checking => self.gtsy_error = None,
             download::Event::Ready(_) => {
                 self.store = Store::closed();
                 let done = self.data_dir.as_deref().map(download::install);
+                self.reload_extras();
                 self.refresh_counts();
                 if let Some(w) = self.current.clone() {
                     self.lookup = self.store.lookup(&w);
+                    self.refresh_notes();
                     self.page_epoch += 1;
                 }
                 self.dict_busy = false;
@@ -350,23 +647,36 @@ impl Sozluk {
                         self.toast(
                             cx,
                             tl(
-                                "Çevrimdışı sözlük güncellendi",
+                                "Çevrim dışı sözlük güncellendi",
                                 "Offline dictionary updated",
                             ),
                         );
                     }
                 }
+                self.maybe_ozel_check(cx);
                 cx.request_redraw_all();
                 return;
             }
             download::Event::UpToDate(_) => {
+                if self.reload_extras() {
+                    self.refresh_notes();
+                    self.page_epoch += 1;
+                }
                 self.dict_busy = false;
                 self.dict_checked_now();
             }
-            download::Event::Failed(_) => self.dict_busy = false,
+            download::Event::Failed(_) => {
+                self.dict_busy = false;
+                // The small databases are fetched even when the dictionary is not.
+                if self.reload_extras() {
+                    self.refresh_notes();
+                    self.page_epoch += 1;
+                }
+            }
             _ => {}
         }
         self.dict = Some(e);
+        self.maybe_ozel_check(cx);
         cx.request_redraw_all();
     }
 
@@ -375,21 +685,144 @@ impl Sozluk {
         self.prefs.save();
     }
 
+    /// At launch, for a copy that can be replaced: clears what an earlier update left beside
+    /// it and, when the switch is on, looks for a newer version. Not with `--demo`.
+    fn updates_at_launch(&mut self, cx: &mut Cx<'_, Msg>) {
+        let Some(files) = self.updater.as_ref().and_then(Updater::files) else {
+            return;
+        };
+        if crate::prefs::DEMO.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        // The setup programs of earlier updates, in the temporary folder.
+        if cfg!(windows) {
+            update::clean_up_setups(&update::setup_dir());
+        }
+        let due = updater::check_due(self.prefs.update_check, Prefs::path().is_some(), 0, 0);
+        if due {
+            self.update_looked = unix_now();
+        }
+        let proxy = cx.proxy();
+        updater::spawn_at_launch(update::APP, files.clone(), due, update::fetch, move |e| {
+            proxy.send(Msg::Update(e));
+        });
+    }
+
+    fn check_for_update(&mut self, cx: &mut Cx<'_, Msg>) {
+        self.look_for_update(cx, true);
+    }
+
+    /// A look for a newer Sözlük: `manual` from the button, else the hourly timer's daily one.
+    fn look_for_update(&mut self, cx: &mut Cx<'_, Msg>, manual: bool) {
+        if self.updater.as_mut().is_some_and(|u| u.begin_check(manual)) {
+            self.update_looked = unix_now();
+            let proxy = cx.proxy();
+            updater::spawn_check(update::APP, manual, update::fetch, move |e| {
+                proxy.send(Msg::Update(e));
+            });
+        }
+    }
+
+    /// The hourly timer's look for a newer Sözlük, once a day, for a window left open (in the tray
+    /// above all), which otherwise only looked when it was started.
+    fn update_if_due(&mut self, cx: &mut Cx<'_, Msg>) {
+        let demo = crate::prefs::DEMO.load(std::sync::atomic::Ordering::Relaxed);
+        if !demo
+            && update_due(
+                self.prefs.update_check,
+                Prefs::path().is_some(),
+                self.update_looked,
+                unix_now(),
+            )
+        {
+            self.look_for_update(cx, false);
+        }
+    }
+
+    fn install_update(&mut self, cx: &mut Cx<'_, Msg>) {
+        let Some((offer, files)) = self.updater.as_mut().and_then(Updater::begin_install) else {
+            return;
+        };
+        let proxy = cx.proxy();
+        update::spawn_install(offer, files, move |e| {
+            proxy.send(Msg::Update(e));
+        });
+    }
+
+    /// What an updater thread said. An installed update closes the window as the close button
+    /// does when it quits (the settings are saved), and `main` then starts the new version.
+    fn update_event(&mut self, cx: &mut Cx<'_, Msg>, e: updater::Event) {
+        let Some(u) = &mut self.updater else {
+            return;
+        };
+        match e {
+            updater::Event::Checked { manual, result } => {
+                if let Some(v) = u.checked(manual, result) {
+                    let text = tf!(
+                        "Yeni sürüm {v}: Ayarlar'dan güncelleyin",
+                        "New version {v}: update from Settings"
+                    );
+                    self.toast(cx, &text);
+                }
+            }
+            updater::Event::Installed(result) => {
+                if let Some(restart) = u.installed(result) {
+                    self.restart.set(Some(restart));
+                    return self.quit(cx);
+                }
+            }
+        }
+        cx.request_redraw_all();
+    }
+
     /// Opens a headword. `push` keeps the one open now for Back.
     pub fn open_word(&mut self, w: &str, push: bool) {
-        if self.current.as_deref() == Some(w) {
+        self.open_scoped(w, self.scope(), push, push);
+    }
+
+    fn open_scoped(&mut self, w: &str, scope: Scope, push: bool, explicit: bool) {
+        let scope = scope.effective(self.prefs.ozel, self.prefs.ozel_mask);
+        if self.prefs.ozel {
+            self.other.scope = scope;
+        }
+        if self.current.as_deref() == Some(w) && self.other.shown_in == scope {
             self.results_for = self.search.text().to_string();
             self.search.select_all();
+            if explicit
+                && self.prefs.ozel
+                && !self
+                    .other
+                    .rows
+                    .iter()
+                    .any(|r| matches!(r.state, other::State::Pending))
+                && self
+                    .other
+                    .rows
+                    .iter()
+                    .any(|r| matches!(r.state, other::State::Missing | other::State::Failed))
+            {
+                self.other.reload(Some(w), self.prefs.ozel_mask, true);
+            }
             return;
         }
         if push && let Some(c) = self.current.take() {
-            self.back.push(c);
+            self.back.push((c, self.other.shown_in));
             self.forward.clear();
         }
+        self.other.shown_in = scope;
         self.current = Some(w.to_string());
+        // The existing subtitle tools can still use a local GTS entry. The entry column,
+        // suggestions and network queries, however, follow the requested scope.
         self.lookup = self.store.lookup(w);
+        self.refresh_notes();
         self.live_error = None;
-        self.prefs.visited(w);
+        self.live_detail = false;
+        self.sync_gts_none();
+        if scope == Scope::All {
+            self.prefs.visited(w);
+        } else {
+            self.prefs.visited_in(w, scope);
+        }
         self.search.set_text(w);
         // Selected, so the next word typed replaces it; End or an arrow edits it instead.
         self.search.select_all();
@@ -397,18 +830,185 @@ impl Sozluk {
         self.scroll[0] = 0.0;
         self.page_dir = 0.0;
         self.page_epoch += 1;
+        if self.prefs.ozel {
+            self.other.reload(Some(w), self.prefs.ozel_mask, explicit);
+        }
         self.ask_live_if_missing();
+    }
+
+    /// Tells the other dictionaries whether the Güncel Türkçe Sözlük has nothing under the open
+    /// word: then their rows with matches open by themselves, and close again when an entry
+    /// turns up.
+    pub fn sync_gts_none(&mut self) {
+        let none = matches!(self.shown(), Lookup::Missing | Lookup::NotFound);
+        self.other.set_gts_none(none);
+    }
+
+    /// What the page shows for the open word: TDK's entry, or, for a word TDK no longer has, the
+    /// last entry the server saw (under a notice).
+    pub fn shown(&self) -> &Lookup {
+        match (&self.lookup, &self.removed) {
+            (Lookup::NotFound, Some(r)) => &r.lookup,
+            _ => &self.lookup,
+        }
+    }
+
+    /// Puts downloaded `replaced.sqlite` and `history.sqlite` in place, closing the open ones first.
+    /// Whether either was.
+    fn reload_extras(&mut self) -> bool {
+        let Some(dir) = self.data_dir.clone() else {
+            return false;
+        };
+        let replaced = download::extra_pending(&dir, &download::REPLACED).is_some();
+        let history = download::extra_pending(&dir, &download::HISTORY).is_some();
+        let gtsy = download::extra_pending(&dir, &download::GTSY).is_some();
+        if replaced {
+            self.replaced = None;
+            let _ = download::install_extra(&dir, &download::REPLACED);
+            self.replaced = Replaced::open(Some(&dir));
+        }
+        if history {
+            self.history = None;
+            let _ = download::install_extra(&dir, &download::HISTORY);
+            self.history = History::open(Some(&dir));
+        }
+        if gtsy {
+            // Windows does not rename a file SQLite has open.
+            self.store = Store::closed();
+            let _ = download::install_extra(&dir, &download::GTSY);
+            // Never before the new file is in place; then the old one goes.
+            download::retire_old(&dir);
+            self.refresh_counts();
+            if let Some(w) = self.current.clone() {
+                self.lookup = self.store.lookup(&w);
+            }
+        }
+        replaced || history || gtsy
+    }
+
+    /// Reads what the history says of the open word. Done when the lookup changes, not per frame.
+    pub fn refresh_notes(&mut self) {
+        self.notes.clear();
+        self.notes_open.clear();
+        self.old_spelling = None;
+        self.removed = None;
+        if !self.other.shown_in.gts() {
+            return;
+        }
+        let Some(w) = self.current.clone() else {
+            return;
+        };
+        if matches!(self.lookup, Lookup::NotFound) {
+            self.removed = self.replaced.as_ref().and_then(|r| r.removed(&w));
+        }
+        if !self.prefs.history_notes {
+            return;
+        }
+        let lookup = |n: &str| match self.store.lookup(n) {
+            Lookup::Found(es) => es,
+            _ => Vec::new(),
+        };
+        let is_headword =
+            |n: &str| self.ix.contains_spelling(n) || lookup(n).iter().any(|e| e.headword == n);
+        match &self.lookup {
+            Lookup::Found(es) => {
+                self.notes = history::notes(
+                    self.history.as_ref(),
+                    self.replaced.as_ref(),
+                    &w,
+                    es,
+                    history::Current {
+                        fetched: &self.store.observed_at(&w),
+                        is_headword: &is_headword,
+                        sibling_names: &|n| {
+                            self.ix
+                                .exact(n)
+                                .into_iter()
+                                .chain(self.ix.variants(n))
+                                .map(str::to_owned)
+                                .collect()
+                        },
+                        lookup: &lookup,
+                    },
+                );
+            }
+            Lookup::NotFound | Lookup::Missing if !self.ix.contains_spelling(&w) => {
+                self.old_spelling = self
+                    .history
+                    .as_ref()
+                    .and_then(|h| h.old_spelling(&w, is_headword));
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether the speaker of an entry is shown: when TDK gave a code, or, for an entry of the old
+    /// file (which has none), until a click asked and TDK had none.
+    pub fn has_audio(&self, e: &crate::dict::Entry) -> bool {
+        // A removed entry (shown under a notice) is not TDK's today.
+        (self.removed.is_none() || !e.audio.is_empty()) && self.audio.shown(e)
+    }
+
+    /// A click on an entry's speaker. An entry with a code plays it; one of the old file makes
+    /// one request to `/gts-yeni` for its word (only a click does), then plays.
+    fn gts_audio(&mut self, cx: &mut Cx<'_, Msg>, i: usize) {
+        if crate::prefs::DEMO.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(w) = self.current.clone() else {
+            return;
+        };
+        let Lookup::Found(es) = self.shown() else {
+            return;
+        };
+        let Some(e) = es.get(i).cloned() else {
+            return;
+        };
+        let id = e.id.clone();
+        let blocked = self.live_blocked_until.is_some_and(|t| t > Instant::now());
+        let click = self.audio.click(&w, &e, blocked);
+        match click {
+            Click::Play(code) => self.play_gts(cx, code),
+            Click::Ask => {
+                let proxy = cx.proxy();
+                std::thread::spawn(move || {
+                    let r = fetch_live(&w);
+                    proxy.send(Msg::GtsAudio(w, id, r));
+                });
+            }
+            Click::Wait => self.toast(
+                cx,
+                tl(
+                    "sozluk.gov.tr bir süre beklemeyi istedi; birazdan yeniden deneyin",
+                    "sozluk.gov.tr asked us to wait; try again shortly",
+                ),
+            ),
+            Click::Nothing => {}
+        }
+    }
+
+    fn play_gts(&mut self, cx: &mut Cx<'_, Msg>, code: String) {
+        if code.is_empty() || crate::prefs::DEMO.load(Ordering::Relaxed) {
+            return;
+        }
+        let proxy = cx.proxy();
+        std::thread::spawn(move || {
+            if ozel::play_gts(&code).is_err() {
+                proxy.send(Msg::OzelAudioFailed);
+            }
+        });
     }
 
     pub fn ask_live_if_missing(&mut self) {
         let Some(w) = self.current.clone() else {
             return;
         };
-        if !matches!(self.lookup, Lookup::Missing) || !self.prefs.live {
+        if !self.other.shown_in.gts() || !matches!(self.lookup, Lookup::Missing) || !self.prefs.live
+        {
             return;
         }
         if self.live_blocked_until.is_some_and(|t| t > Instant::now()) {
-            self.live_error = Some("sozluk.gov.tr asked us to wait (rate limit)".into());
+            self.live_error = Some("429 rate limit".into());
             return;
         }
         if let Some(tx) = &self.live_tx
@@ -419,35 +1019,46 @@ impl Sozluk {
     }
 
     pub fn go_back(&mut self) {
-        if let Some(w) = self.back.pop() {
+        if let Some((w, scope)) = self.back.pop() {
             if let Some(c) = self.current.take() {
-                self.forward.push(c);
+                self.forward.push((c, self.other.shown_in));
             }
-            self.open_word(&w, false);
+            self.open_scoped(&w, scope, false, true);
         }
     }
 
     pub fn go_forward(&mut self) {
-        if let Some(w) = self.forward.pop() {
+        if let Some((w, scope)) = self.forward.pop() {
             if let Some(c) = self.current.take() {
-                self.back.push(c);
+                self.back.push((c, self.other.shown_in));
             }
-            self.open_word(&w, false);
+            self.open_scoped(&w, scope, false, true);
         }
     }
 
     pub fn update_results(&mut self) {
-        let q = self.search.text().to_string();
-        self.results = self
-            .ix
-            .search(&q, 60)
-            .into_iter()
-            .map(str::to_string)
-            .collect();
-        self.sel = 0;
-        self.results_for = String::new();
+        self.rebuild_results();
         if self.tab != Tab::Lookup {
             self.set_tab(Tab::Lookup);
+        }
+    }
+
+    fn rebuild_results(&mut self) {
+        let q = self.search.text().to_string();
+        self.results = if self.prefs.ozel {
+            self.other.scope = self.scope();
+            self.other.suggestions(&self.ix, &q, self.prefs.ozel_mask)
+        } else {
+            self.ix
+                .search(&q, 60)
+                .into_iter()
+                .map(str::to_string)
+                .collect()
+        };
+        self.sel = 0;
+        self.results_for = String::new();
+        if self.prefs.ozel {
+            self.other.preview_visible(&self.results);
         }
     }
 
@@ -477,11 +1088,179 @@ impl Sozluk {
         }
     }
 
+    // ---- launch options -----------------------------------------------------------------------
+
+    /// Does what a command line asks, at start or when a second launch hands one over. `--demo`
+    /// and `--demo-switch` are the start's own and are not read here.
+    pub fn apply_launch(&mut self, l: &Launch) {
+        if l.demo {
+            self.demo_shot.clone_from(&l.demo_shot);
+            self.demo_action.clone_from(&l.demo_action);
+            if l.demo_shot.is_some() {
+                self.prefs.full_size = Some((1120.0, 900.0));
+            }
+        }
+        if l.demo && l.demo_lookup_key {
+            self.prefs.lookup_key = true;
+        }
+        if l.demo && l.demo_ozel {
+            self.prefs.ozel = true;
+            self.prefs.live = false;
+            self.other.enabled.store(true, Ordering::Relaxed);
+            self.other.demo_pending = l.demo_ozel_pending;
+            if l.demo_ozel_progress {
+                self.other.update = Some(download::OzelEvent::Progress(69 << 20, Some(100 << 20)));
+            }
+            self.other.load(self.data_dir.as_deref());
+        }
+        if let Some(lang) = l.lang {
+            self.prefs.lang = lang;
+            crate::lang::set(lang);
+        }
+        if let Some(mode) = l.theme {
+            self.prefs.mode = mode;
+        }
+        if let Some(full) = l.full {
+            self.prefs.full = full;
+        }
+        if let Some(w) = &l.word {
+            self.set_tab(Tab::Lookup);
+            // So that the word open already also replaces a query typed since.
+            self.search.set_text(w);
+            self.open_word(w, true);
+            self.set_focus(None);
+        }
+        if let Some(t) = &l.check {
+            self.check_field.set_text(t.lines().next().unwrap_or(""));
+            self.set_check_text(t);
+            self.scroll[Tab::Check.index()] = 0.0;
+        }
+        if let Some(tab) = l.tab {
+            self.set_tab(tab);
+            self.set_focus(None);
+        }
+        if let Some(q) = &l.search {
+            self.search.set_text(q);
+            self.update_results();
+        }
+        // The page of the tab chosen above, scrolled down.
+        if let Some(y) = l.scroll {
+            self.scroll[self.tab.index()] = y as f32;
+        }
+    }
+
+    /// A second launch while this window runs: it comes forward and does what that command line
+    /// asks. A text to check with nothing else that picks a page shows the check page, so that
+    /// the launch has something to show.
+    fn handed_over(&mut self, cx: &mut Cx<'_, Msg>, args: &[String]) {
+        let l = Launch::parse(args);
+        // A start at sign-in while Sözlük already runs leaves the window where it is.
+        if !l.tray {
+            self.surface(cx);
+        }
+        if l == (Launch {
+            tray: l.tray,
+            ..Launch::default()
+        }) {
+            return;
+        }
+        self.cancel_pointers(cx);
+        self.close_field_menus();
+        self.pressed = None;
+        let full = self.prefs.full;
+        self.apply_launch(&l);
+        if l.check.is_some() && l.tab.is_none() && l.word.is_none() && l.search.is_none() {
+            self.set_tab(Tab::Check);
+        }
+        if l.search.is_some() && l.tab.is_none() && l.word.is_none() {
+            self.set_focus(Some(Field::Search));
+        }
+        if l.theme.is_some() {
+            cx.set_dark(self.dark());
+        }
+        if l.lang.is_some() {
+            self.tray_menu();
+        }
+        if self.prefs.full != full {
+            self.apply_size(cx);
+            self.page_epoch += 1;
+        }
+        cx.request_redraw_all();
+    }
+
+    /// Brings the window to the person: out of the tray, out of the taskbar, to the front.
+    fn surface(&mut self, cx: &mut Cx<'_, Msg>) {
+        if self.in_tray {
+            self.show_from_tray(cx);
+        }
+        // `None` is a system that cannot tell.
+        if cx.window().is_minimized() != Some(false) {
+            cx.window().set_minimized(false);
+        }
+        cx.timer_at(RAISE, cx.now());
+        cx.request_redraw_all();
+    }
+
     // ---- check --------------------------------------------------------------------------------
 
     pub fn set_check_text(&mut self, text: &str) {
         self.check_text = text.replace("\r\n", "\n");
+        self.recheck();
+    }
+
+    fn recheck(&mut self) {
         self.check_tokens = check::check(&self.ix, &self.check_text, &self.prefs.ignore);
+    }
+
+    fn ignored_names_changed(&mut self) {
+        self.prefs.save();
+        self.recheck();
+    }
+
+    fn clear_name_editor(&mut self) {
+        self.name_editing = None;
+        self.name_field.clear();
+        if self.focus == Some(Field::Name) {
+            self.set_focus(None);
+        }
+    }
+
+    fn save_name(&mut self, cx: &mut Cx<'_, Msg>) {
+        let adding = self.name_editing.is_none();
+        match self
+            .prefs
+            .set_ignored_name(self.name_editing.as_deref(), self.name_field.text())
+        {
+            Ok(changed) => {
+                if changed {
+                    if let Some(old) = &self.name_editing {
+                        self.kept.remove(&crate::turkish::lower(old));
+                    }
+                    self.ignored_names_changed();
+                }
+                self.clear_name_editor();
+                if adding {
+                    self.set_focus(Some(Field::Name));
+                }
+            }
+            Err(err) => {
+                self.set_focus(Some(Field::Name));
+                let message = match err {
+                    NameError::NotAWord => tl("Tek bir sözcük girin.", "Enter a single word."),
+                    NameError::Duplicate => {
+                        tl("Bu ad zaten kayıtlı.", "This name is already saved.")
+                    }
+                    NameError::Missing => {
+                        self.clear_name_editor();
+                        tl(
+                            "Bu ad artık kayıtlı değil.",
+                            "This name is no longer saved.",
+                        )
+                    }
+                };
+                self.toast(cx, message);
+            }
+        }
     }
 
     pub fn findings(&self) -> Vec<usize> {
@@ -521,11 +1300,14 @@ impl Sozluk {
 
     // ---- window -------------------------------------------------------------------------------
 
+    /// Asks for the current view's size. The size kept is the content's (what the person sees);
+    /// winit's `request_inner_size` takes the surface's, which on Linux's client-drawn shadow is
+    /// larger by the margin on each side, so the margin in force is added back.
     pub fn apply_size(&self, cx: &mut Cx<'_, Msg>) {
-        let (w, h) = self.prefs.window_size();
-        let _ = cx
-            .window()
-            .request_inner_size(LogicalSize::new(w as f64, h as f64));
+        let want = self.prefs.window_size();
+        let s = cx.window().inner_size();
+        let (w, h) = surface_request(want, (s.width, s.height), cx.size(), cx.scale());
+        let _ = cx.window().request_inner_size(PhysicalSize::new(w, h));
     }
 
     /// Puts the window back where it was, while it is still hidden, if that place is still on a
@@ -587,21 +1369,98 @@ impl Sozluk {
             .map(|(_, h)| h.clone())
     }
 
-    fn field_hit(&self, f: Field, scale: f32) -> FieldHit {
-        FieldHit {
-            area: match f {
-                Field::Search => self.search_area,
-                Field::Check => self.check_area,
-            },
+    fn field_area(&self, f: Field, scale: f32) -> FieldArea {
+        let (text, frame) = match f {
+            Field::Search => (self.search_area, self.search_frame),
+            Field::Check => (self.check_area, self.check_frame),
+            Field::Name => (self.name_area, self.name_frame),
+        };
+        let hit = FieldHit {
+            area: text,
             face: Face::Ui,
             size: 14.0,
             scale,
+        };
+        FieldArea::new(frame, hit)
+    }
+
+    fn field_mut(&mut self, f: Field) -> &mut TextField {
+        match f {
+            Field::Search => &mut self.search,
+            Field::Check => &mut self.check_field,
+            Field::Name => &mut self.name_field,
         }
     }
 
-    /// Keeps the drag's edge scroll going while the pointer rests past a field's end.
+    fn field_io(&mut self, f: Field) -> (&mut TextField, &mut FieldInput, &mut Gfx) {
+        let field = match f {
+            Field::Search => &mut self.search,
+            Field::Check => &mut self.check_field,
+            Field::Name => &mut self.name_field,
+        };
+        (field, &mut self.field_inputs[f as usize], &mut self.gfx)
+    }
+
+    /// The field whose edit menu is open, if one is.
+    pub fn menu_field(&self) -> Option<Field> {
+        Field::ALL
+            .into_iter()
+            .find(|f| self.field_inputs[*f as usize].menu_open())
+    }
+
+    /// Closes any field's edit menu.
+    pub fn close_field_menus(&mut self) {
+        for input in &mut self.field_inputs {
+            input.close_menu();
+        }
+    }
+
+    /// What a field's input did: draw again, and act on new text as after typing.
+    fn field_outcome(&mut self, cx: &mut Cx<'_, Msg>, f: Field, outcome: FieldOutcome) {
+        if outcome == FieldOutcome::Edited {
+            self.field_changed(f);
+        }
+        if outcome.redraw() {
+            cx.request_redraw_all();
+        }
+    }
+
+    fn field_key(&mut self, cx: &mut Cx<'_, Msg>, f: Field, event: &Event) -> bool {
+        let area = self.field_area(f, cx.scale());
+        let focused = self.focus == Some(f);
+        let (field, input, gfx) = self.field_io(f);
+        input.set_labels(edit_labels());
+        let outcome = input.event(cx, field, gfx, area, focused, event);
+        if input.menu_open() {
+            self.hover = None;
+            cx.set_cursor(mdshared_ui::cursor::Cursor::Default);
+        }
+        if outcome == FieldOutcome::Edited {
+            self.field_changed(f);
+        }
+        self.arm_field_scroll(cx);
+        outcome.taken()
+    }
+
+    fn move_field_pointers(&mut self, cx: &mut Cx<'_, Msg>, x: f32, y: f32) {
+        let (now, scale) = (cx.now(), cx.scale());
+        for f in Field::ALL {
+            let area = self.field_area(f, scale);
+            let (field, input, gfx) = self.field_io(f);
+            if input.pointer_move(field, gfx, area, (x, y), now).redraw() {
+                cx.request_redraw_all();
+            }
+        }
+    }
+
+    /// Keeps a drag's edge scroll going while the pointer rests past a field's end.
     fn arm_field_scroll(&self, cx: &mut Cx<'_, Msg>) {
-        match self.search_ptr.deadline().or(self.check_ptr.deadline()) {
+        match self
+            .field_inputs
+            .iter()
+            .filter_map(FieldInput::deadline)
+            .min()
+        {
             Some(at) => cx.timer_at(FIELD_SCROLL, at),
             None => {
                 cx.cancel_timer(FIELD_SCROLL);
@@ -609,13 +1468,15 @@ impl Sozluk {
         }
     }
 
+    /// Ends every field's drag and closes its edit menu.
     fn cancel_pointers(&mut self, cx: &mut Cx<'_, Msg>) {
-        self.search_ptr.cancel();
-        self.check_ptr.cancel();
+        for input in &mut self.field_inputs {
+            input.cancel();
+        }
         self.arm_field_scroll(cx);
     }
 
-    /// The field's text changed: search, or check the line again.
+    /// The field's text changed: search, check the line again, or leave the name draft unsaved.
     fn field_changed(&mut self, f: Field) {
         match f {
             Field::Search => self.update_results(),
@@ -623,67 +1484,36 @@ impl Sozluk {
                 let t = self.check_field.text().to_string();
                 self.set_check_text(&t);
             }
+            Field::Name => {}
         }
     }
 
-    fn open_field_menu(&mut self, f: Field, x: f32, y: f32) {
-        let field = match f {
-            Field::Search => &self.search,
-            Field::Check => &self.check_field,
-        };
-        let nodes = field
-            .context_menu()
-            .into_iter()
-            .map(|mut it: Item<ContextAction>| {
-                it.label = match it.id {
-                    ContextAction::Cut => tl("Kes", "Cut"),
-                    ContextAction::Copy => tl("Kopyala", "Copy"),
-                    ContextAction::Paste => tl("Yapıştır", "Paste"),
-                    ContextAction::SelectAll => tl("Tümünü seç", "Select all"),
-                }
-                .to_string();
-                it.into()
-            })
-            .collect();
-        self.popup = Some((Cascade::at(nodes, x, y), f));
-    }
-
-    fn popup_result(&mut self, outcome: Outcome<ContextAction>) {
-        match outcome {
-            Outcome::Chosen(action) => {
-                if let Some((_, f)) = self.popup.take() {
-                    let before = match f {
-                        Field::Search => self.search.text().to_string(),
-                        Field::Check => self.check_field.text().to_string(),
-                    };
-                    let field = match f {
-                        Field::Search => &mut self.search,
-                        Field::Check => &mut self.check_field,
-                    };
-                    field.apply_context_action(action);
-                    if field.text() != before {
-                        self.field_changed(f);
-                    }
-                }
+    pub fn set_focus(&mut self, focus: Option<Field>) {
+        if self.focus != focus {
+            if let Some(old) = self.focus {
+                self.field_mut(old).set_preedit(None);
             }
-            Outcome::Close | Outcome::Outside => self.popup = None,
-            _ => {}
+            self.focus = focus;
         }
     }
 
     fn focus_search(&mut self) {
-        self.search_focus = true;
-        self.check_focus = false;
+        self.set_focus(Some(Field::Search));
         self.search.select_all();
     }
 
     fn activate(&mut self, cx: &mut Cx<'_, Msg>, h: Hit) {
+        let h = match h {
+            Hit::Alt(h) => *h,
+            h => h,
+        };
         match h {
-            Hit::Close => {
-                self.prefs.save();
-                cx.exit();
+            Hit::Close => return self.close(cx),
+            Hit::Min => {
+                if !self.prefs.tray_min || !self.hide_to_tray(cx) {
+                    cx.minimize();
+                }
             }
-            Hit::Min => cx.minimize(),
             Hit::Max => cx.toggle_maximize(),
             Hit::Theme(i) => self.set_mode(cx, Mode::ALL[i]),
             Hit::Backdrop(i) => self.set_backdrop(cx, Backdrop::from_index(i)),
@@ -692,6 +1522,7 @@ impl Sozluk {
                 self.prefs.lang = l;
                 crate::lang::set(l);
                 self.prefs.save();
+                self.tray_menu();
                 self.toast(cx, l.name());
                 cx.request_redraw_all();
             }
@@ -719,7 +1550,7 @@ impl Sozluk {
             Hit::ClearSearch => {
                 self.search.clear();
                 self.results.clear();
-                self.search_focus = true;
+                self.set_focus(Some(Field::Search));
             }
             Hit::Tab(t) => self.set_tab(t),
             Hit::Result(i) => {
@@ -731,6 +1562,23 @@ impl Sozluk {
                 self.set_tab(Tab::Lookup);
                 self.open_word(&w, true);
             }
+            Hit::Recent(w, scope) => {
+                self.set_tab(Tab::Lookup);
+                self.open_scoped(&w, scope, true, true);
+            }
+            Hit::ScopeMenu
+            | Hit::ScopeClear
+            | Hit::OzelToggle
+            | Hit::OzelDelete
+            | Hit::OzelShow(_)
+            | Hit::OzelRow(_)
+            | Hit::OzelMore(_)
+            | Hit::OzelSite
+            | Hit::OzelAudio(_) => {
+                self.activate_ozel(cx, h);
+            }
+            Hit::LiveDetail => self.live_detail = !self.live_detail,
+            Hit::GtsAudio(i) => self.gts_audio(cx, i),
             Hit::CopyHead => {
                 if let Some(w) = self.current.clone() {
                     self.copy(cx, &w);
@@ -763,8 +1611,7 @@ impl Sozluk {
             Hit::CheckClear => {
                 self.check_field.clear();
                 self.set_check_text("");
-                self.check_focus = true;
-                self.search_focus = false;
+                self.set_focus(Some(Field::Check));
             }
             Hit::CheckWatch => {
                 self.prefs.watch_clipboard = !self.prefs.watch_clipboard;
@@ -789,13 +1636,32 @@ impl Sozluk {
                 self.kept.insert(crate::turkish::lower(&w));
             }
             Hit::Ignore(w) => {
-                if !self.prefs.ignore.contains(&w) {
-                    self.prefs.ignore.push(w);
-                    self.prefs.save();
+                if self.prefs.set_ignored_name(None, &w) == Ok(true) {
+                    self.ignored_names_changed();
                 }
-                let t = self.check_text.clone();
-                self.set_check_text(&t);
             }
+            Hit::SaveName => self.save_name(cx),
+            Hit::EditName(w) => {
+                self.name_field.set_text(&w);
+                self.name_field.select_all();
+                self.name_editing = Some(w);
+                self.set_focus(Some(Field::Name));
+            }
+            Hit::DeleteName(w) => {
+                if self.prefs.remove_ignored_name(&w) {
+                    let key = crate::turkish::lower(&w);
+                    if self
+                        .name_editing
+                        .as_ref()
+                        .is_some_and(|n| crate::turkish::lower(n) == key)
+                    {
+                        self.clear_name_editor();
+                    }
+                    self.kept.remove(&key);
+                    self.ignored_names_changed();
+                }
+            }
+            Hit::CancelName => self.clear_name_editor(),
             Hit::DbLive => {
                 self.prefs.live = !self.prefs.live;
                 self.prefs.save();
@@ -803,8 +1669,8 @@ impl Sozluk {
             Hit::DbFolder => {
                 let target = self
                     .store
-                    .crawl_path
-                    .clone()
+                    .crawl_file()
+                    .cloned()
                     .or_else(|| self.store.cache_path.clone());
                 if let Some(p) = target {
                     platform::reveal_in_file_manager(&p);
@@ -814,6 +1680,7 @@ impl Sozluk {
                 self.refresh_counts();
                 if let Some(w) = self.current.clone() {
                     self.lookup = self.store.lookup(&w);
+                    self.refresh_notes();
                 }
                 self.toast(cx, tl("Veritabanı yeniden okundu", "Database read again"));
             }
@@ -822,6 +1689,53 @@ impl Sozluk {
                 self.prefs.save();
             }
             Hit::DictCheck => self.start_dict(cx),
+            Hit::UpdateAuto => {
+                self.prefs.update_check = !self.prefs.update_check;
+                self.prefs.save();
+            }
+            Hit::UpdateCheck => self.check_for_update(cx),
+            Hit::UpdateGo => self.install_update(cx),
+            Hit::UpdatePage => {
+                platform::open_url(update::RELEASES);
+            }
+            Hit::Note(i) => {
+                if !self.notes_open.remove(&i) {
+                    self.notes_open.insert(i);
+                }
+            }
+            Hit::DbHistory => {
+                self.prefs.history_notes = !self.prefs.history_notes;
+                self.prefs.save();
+                self.refresh_notes();
+            }
+            Hit::TrayClose | Hit::TrayMin => {
+                let on = if h == Hit::TrayClose {
+                    &mut self.prefs.tray_close
+                } else {
+                    &mut self.prefs.tray_min
+                };
+                // Without a tray a switch that is on (kept from before) can be turned off, not on.
+                if !self.tray_unavailable || *on {
+                    *on = !*on;
+                    self.sync_tray(cx);
+                    self.prefs.save();
+                }
+            }
+            Hit::Autostart => match &self.autostart_sys {
+                Some(sys) => self
+                    .autostart
+                    .flip(sys, mdshared_app::autostart::launcher()),
+                None if crate::prefs::DEMO.load(std::sync::atomic::Ordering::Relaxed) => {
+                    self.autostart.flip_demo()
+                }
+                // This program's path cannot be told: nothing is written, and that is said.
+                None => self.autostart.failed = Some(crate::autostart::Failure::NoPlace),
+            },
+            Hit::LookupKey => {
+                self.prefs.lookup_key = !self.prefs.lookup_key;
+                self.prefs.save();
+                self.sync_hotkey(cx, true);
+            }
             Hit::Retry => {
                 self.live_blocked_until = None;
                 self.live_error = None;
@@ -831,20 +1745,296 @@ impl Sozluk {
                 self.ask_live_if_missing();
             }
             Hit::Search => self.focus_search(),
-            Hit::CheckField => {
-                self.check_focus = true;
-                self.search_focus = false;
-            }
-            Hit::Title | Hit::Content => {}
+            Hit::CheckField => self.set_focus(Some(Field::Check)),
+            Hit::NameField => self.set_focus(Some(Field::Name)),
+            Hit::Title | Hit::Content | Hit::Suggestions | Hit::Scrollbar | Hit::Alt(_) => {}
         }
         cx.request_redraw_all();
     }
 
-    fn key(&mut self, cx: &mut Cx<'_, Msg>, k: KeyPress) {
+    /// The window's close: quit, or to the tray when that is on and there is a tray.
+    fn close(&mut self, cx: &mut Cx<'_, Msg>) {
+        if self.prefs.tray_close && self.hide_to_tray(cx) {
+            return;
+        }
+        self.quit(cx);
+    }
+
+    fn quit(&mut self, cx: &mut Cx<'_, Msg>) {
+        self.prefs.save();
+        // A launch from now on starts afresh instead of reaching a window that is going.
+        self.instance.release();
+        cx.exit();
+    }
+
+    /// Hides the window and keeps the tray icon to bring it back. False, with the window as it
+    /// was, when there is no tray (or the system cannot hide the window): the caller closes or
+    /// minimises as usual, so a hidden window never has no way back.
+    fn hide_to_tray(&mut self, cx: &mut Cx<'_, Msg>) -> bool {
+        self.in_tray = true;
+        self.sync_tray(cx);
+        if self.tray.is_none() {
+            self.in_tray = false;
+            return false;
+        }
+        // A window the system minimised comes back hidden, not into the taskbar.
+        if cx.window().is_minimized().unwrap_or(false) {
+            cx.window().set_minimized(false);
+        }
+        cx.hide_window();
+        if !cx.hidden() {
+            // Wayland cannot hide a window.
+            self.in_tray = false;
+            self.sync_tray(cx);
+            return false;
+        }
+        self.prefs.save();
+        self.tray_menu();
+        self.release_memory();
+        true
+    }
+
+    /// The window went out of sight (minimised, or into the tray): the databases give their
+    /// page caches back. The host does the same with what it draws with
+    /// (`Config::release_when_hidden`).
+    fn release_memory(&self) {
+        self.other.release_memory();
+        self.store.release_memory();
+        if let Some(h) = &self.history {
+            h.release_memory();
+        }
+        if let Some(r) = &self.replaced {
+            r.release_memory();
+        }
+    }
+
+    /// The application was opened again while it runs: the window comes back from the tray or
+    /// the Dock, or only to the front. This takes the place of AppKit's own answer, so it is
+    /// needed with the tray switches off too.
+    fn reopen(&mut self, cx: &mut Cx<'_, Msg>) {
+        if !self.in_tray && cx.window().is_minimized().unwrap_or(false) {
+            cx.window().set_minimized(false);
+        }
+        self.show_from_tray(cx);
+    }
+
+    fn show_from_tray(&mut self, cx: &mut Cx<'_, Msg>) {
+        self.in_tray = false;
+        // macOS: a minimise still on its way to the tray is given up.
+        cx.cancel_timer(MINIMISED);
+        cx.cancel_timer(LEAVE_DOCK);
+        cx.show_window();
+        cx.window().focus_window();
+        // macOS: the host shows the window after this call, and winit focuses (and activates the
+        // application, which a click on the menu bar icon does not) only a window on screen.
+        if cfg!(target_os = "macos") {
+            cx.proxy().send(Msg::Focus);
+        }
+        self.sync_tray(cx);
+        self.tray_menu();
+        cx.request_redraw_all();
+    }
+
+    /// Makes the tray icon as the switches and the window ask: there when a switch is on or the
+    /// window is in the tray, gone otherwise. A tray that cannot be made is marked unavailable for
+    /// this run; the switches are not touched.
+    fn sync_tray(&mut self, cx: &mut Cx<'_, Msg>) {
+        let want = self.prefs.tray_close || self.prefs.tray_min || self.in_tray;
+        if !want {
+            self.tray = None;
+        } else if self.tray.is_none() && !self.tray_unavailable {
+            let proxy = cx.proxy();
+            let identity = tray::Identity {
+                name: "Sözlük",
+                id: "sozluk",
+            };
+            const SMALL: &[u8] = include_bytes!("../assets/icon-32.rgba");
+            let made = mdshared_text::image::Image::new(32, 32, SMALL.to_vec())
+                .ok_or_else(|| std::io::Error::other("the icon is damaged"))
+                .and_then(|icon| {
+                    Tray::new(&identity, &icon, move || {
+                        proxy.send(Msg::Tray);
+                    })
+                });
+            match made {
+                Ok(mut t) => {
+                    let _ = t.set_tooltip("Sözlük");
+                    // macOS: the menu bar takes a one-colour glyph, not the red application
+                    // icon. If it is refused, the icon of `Tray::new` stays.
+                    if cfg!(target_os = "macos") {
+                        let sizes: Vec<_> = [18, 36]
+                            .into_iter()
+                            .filter_map(|side| crate::draw::tray_glyph(&mut self.gfx, side))
+                            .collect();
+                        let _ = t.set_template_icon(&sizes);
+                    }
+                    self.tray = Some(t);
+                    self.tray_menu();
+                }
+                Err(_) => self.tray_unavailable = true,
+            }
+        }
+        // A tray that cannot be made (at login on Linux the watcher may not be up yet) is only
+        // missing for this run: the switches stay as they were chosen, and close and minimise
+        // behave as usual while there is no tray.
+    }
+
+    /// Registers the lookup shortcut when the switch is on and drops it when it is off. A key
+    /// another application holds is said once, when the person has just turned it on; the
+    /// switch stays as it was chosen. Only `--demo-lookup-key` turns it on in a demo run.
+    fn sync_hotkey(&mut self, cx: &mut Cx<'_, Msg>, just_turned_on: bool) {
+        if !(self.prefs.lookup_key && crate::hotkey::SUPPORTED) {
+            self.hotkey = None;
+            return;
+        }
+        if self.hotkey.is_some() {
+            return;
+        }
+        let proxy = cx.proxy();
+        match crate::hotkey::start(move |grab| {
+            proxy.send(Msg::LookupKey(grab));
+        }) {
+            Ok(h) => self.hotkey = Some(h),
+            Err(e) => {
+                eprintln!("sozluk: lookup shortcut: {e}");
+                if just_turned_on {
+                    self.toast(
+                        cx,
+                        tl(
+                            "Ctrl+Alt+K başka bir uygulamada kullanılıyor.",
+                            "Ctrl+Alt+K is taken by another application.",
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    /// The shortcut brought text: the clipboard is put back as it was, and the window comes
+    /// forward with the word (or the text to check).
+    fn looked_up(&mut self, cx: &mut Cx<'_, Msg>, grab: crate::hotkey::Grab) {
+        use crate::hotkey::Picked;
+        let Some(copied) = grab.text else {
+            return self.surface(cx);
+        };
+        use crate::hotkey::Restore;
+        let (restore, seen) = crate::hotkey::restore_plan(&copied, grab.previous);
+        match restore {
+            Restore::Text(previous) => {
+                platform::set_clipboard_text(&previous);
+            }
+            // No text before (an image, files, nothing): the word does not stay behind.
+            Restore::Clear => crate::hotkey::clear_clipboard(),
+        }
+        // Neither the copy nor the putting back is new text for "Check what I copy".
+        self.last_clip = Some(seen);
+        // `--check` turns a literal `\n` into a line break, so such a text is changed.
+        match crate::hotkey::pick(&copied) {
+            Picked::Word(w) => self.handed_over(cx, &["--word".into(), w]),
+            Picked::Text(t) => self.handed_over(cx, &["--check".into(), t]),
+            Picked::Nothing => self.surface(cx),
+        }
+    }
+
+    /// The tray's menu in the interface language: Show or Hide, and Quit.
+    fn tray_menu(&mut self) {
+        let show = if self.in_tray {
+            tl("&Göster", "&Show")
+        } else {
+            tl("&Gizle", "&Hide")
+        };
+        if let Some(t) = &mut self.tray {
+            let _ = t.set_menu(&[
+                Item::new(TRAY_SHOW, show),
+                Item::new(TRAY_QUIT, tl("&Çık", "&Quit")).sep(),
+            ]);
+        }
+    }
+
+    /// The keyboard for a window just shown (macOS). winit focuses only a window that is not
+    /// minimised, so one still on its way out of the Dock is focused when it has arrived.
+    fn focus_shown(&mut self, cx: &mut Cx<'_, Msg>) {
+        if cx.window().is_minimized().unwrap_or(false) {
+            cx.window().set_minimized(false);
+            cx.timer_at(FOCUS, cx.now() + DOCK_MOVE);
+        } else {
+            cx.window().focus_window();
+        }
+    }
+
+    /// macOS: the two steps from a minimised window to the tray. A window hidden while it is
+    /// minimised, or on its way to or from the Dock, stays in the Dock or comes back on screen.
+    /// So it first arrives there, is then taken out again, and only then hidden.
+    fn minimise_to_tray_step(&mut self, cx: &mut Cx<'_, Msg>, name: &str) {
+        if !self.prefs.tray_min || self.in_tray {
+            return;
+        }
+        let minimized = cx.window().is_minimized().unwrap_or(false);
+        if name == MINIMISED && minimized {
+            cx.window().set_minimized(false);
+            cx.timer_at(LEAVE_DOCK, cx.now() + DOCK_MOVE);
+        } else if name == LEAVE_DOCK && !minimized {
+            self.hide_to_tray(cx);
+        }
+    }
+
+    /// What the person did with the tray icon, or what the system did to it.
+    fn tray_events(&mut self, cx: &mut Cx<'_, Msg>) {
+        // The icon can be lost: Explorer restarted and did not take it back (the toolkit wakes
+        // the application for that, with no event). It is dropped, so that the next one is made
+        // anew, and a window in the tray, which has no other way back, is shown.
+        if self.tray.as_ref().is_some_and(|t| !t.is_shown()) {
+            self.tray = None;
+            if self.in_tray {
+                self.show_from_tray(cx);
+            } else {
+                self.sync_tray(cx);
+                cx.request_redraw_all();
+            }
+            return;
+        }
+        let events = self.tray.as_ref().map(Tray::events).unwrap_or_default();
+        for e in events {
+            match e {
+                tray::Event::Clicked | tray::Event::Chosen(TRAY_SHOW) => {
+                    if self.in_tray {
+                        self.show_from_tray(cx);
+                    } else if cx.window().is_minimized().unwrap_or(false) {
+                        // Minimised to the taskbar: the click brings it back, not hides it.
+                        cx.window().set_minimized(false);
+                        self.show_from_tray(cx);
+                    } else {
+                        self.hide_to_tray(cx);
+                    }
+                }
+                tray::Event::Chosen(TRAY_QUIT) => return self.quit(cx),
+                _ => {}
+            }
+        }
+    }
+
+    fn key(&mut self, cx: &mut Cx<'_, Msg>, event: &Event) {
+        if let Some(f) = self.menu_field() {
+            self.field_key(cx, f, event);
+            return;
+        }
+        let Event::Key(k) = event else {
+            if let Some(f) = self.focus {
+                self.field_key(cx, f, event);
+            }
+            return;
+        };
+        self.cancel_pointers(cx);
         let Some(name) = k.name.clone() else { return };
         let m = k.mods;
         // Shortcuts first.
         match (&name, m.ctrl, m.shift, m.alt) {
+            (KeyName::Down, false, false, true)
+                if self.prefs.ozel && self.focus == Some(Field::Search) =>
+            {
+                self.open_scope_menu();
+                return;
+            }
             (KeyName::Char('k' | 'l'), true, false, false)
             | (KeyName::F(3), false, false, false) => {
                 self.set_tab(Tab::Lookup);
@@ -855,8 +2045,7 @@ impl Sozluk {
                 let i = (*c as usize) - ('1' as usize);
                 self.set_tab(Tab::ALL[i]);
                 if self.tab == Tab::Check {
-                    self.check_focus = true;
-                    self.search_focus = false;
+                    self.set_focus(Some(Field::Check));
                 }
                 return;
             }
@@ -871,8 +2060,10 @@ impl Sozluk {
                 return;
             }
             (KeyName::Char('b'), true, false, false) => {
-                let next = Backdrop::from_index((self.prefs.backdrop.index() + 1) % 3);
-                self.set_backdrop(cx, next);
+                if HAS_BACKDROP {
+                    let next = Backdrop::from_index((self.prefs.backdrop.index() + 1) % 3);
+                    self.set_backdrop(cx, next);
+                }
                 return;
             }
             (KeyName::Char('d'), true, false, false) => {
@@ -902,20 +2093,47 @@ impl Sozluk {
             }
             _ => {}
         }
-        if self.search_focus {
-            if let Some(changed) = self.search.handle_key(&name, m, k.text.as_deref(), true) {
-                if changed {
-                    self.update_results();
+        if let Some(f) = self.focus {
+            if self.field_key(cx, f, event) {
+                return;
+            }
+            if f != Field::Search {
+                match (f, name) {
+                    (Field::Name, KeyName::Enter) if !m.ctrl && !m.alt => self.save_name(cx),
+                    (Field::Name, KeyName::Escape) => self.clear_name_editor(),
+                    (Field::Check, KeyName::Escape) => self.set_focus(None),
+                    _ => {}
                 }
                 return;
             }
             match name {
                 KeyName::Down if self.showing_results() => {
-                    self.sel = (self.sel + 1).min(self.results.len().saturating_sub(1));
+                    if !self.prefs.ozel || self.other.suggestion_picked {
+                        self.sel = (self.sel + 1).min(self.results.len().saturating_sub(1));
+                    }
+                    self.reveal_suggestion();
                 }
-                KeyName::Up if self.showing_results() => self.sel = self.sel.saturating_sub(1),
+                KeyName::Up if self.showing_results() => {
+                    self.sel = self.sel.saturating_sub(1);
+                    self.reveal_suggestion();
+                }
                 KeyName::Enter => {
-                    if self.showing_results() {
+                    if self.prefs.ozel {
+                        let selected = self
+                            .showing_results()
+                            .then(|| self.results.get(self.sel))
+                            .flatten()
+                            .map(String::as_str);
+                        if let Some(w) = self.other.submitted(
+                            &self.ix,
+                            self.search.text(),
+                            selected,
+                            self.prefs.ozel_mask,
+                        ) {
+                            self.set_tab(Tab::Lookup);
+                            self.open_word(&w, true);
+                        }
+                    } else if self.showing_results() {
                         if let Some(w) = self.results.get(self.sel).cloned() {
                             self.open_word(&w, true);
                         }
@@ -933,28 +2151,14 @@ impl Sozluk {
                         self.search.clear();
                         self.results.clear();
                     } else {
-                        self.search_focus = false;
+                        self.set_focus(None);
+                        // Nothing left to clear: Escape puts the window away.
+                        self.hide_to_tray(cx);
                     }
                 }
                 KeyName::PageDown => self.scroll_by(self.view_h * 0.85),
                 KeyName::PageUp => self.scroll_by(-self.view_h * 0.85),
                 _ => {}
-            }
-            return;
-        }
-        if self.check_focus {
-            if let Some(changed) = self
-                .check_field
-                .handle_key(&name, m, k.text.as_deref(), true)
-            {
-                if changed {
-                    let t = self.check_field.text().to_string();
-                    self.set_check_text(&t);
-                }
-                return;
-            }
-            if name == KeyName::Escape {
-                self.check_focus = false;
             }
             return;
         }
@@ -971,6 +2175,9 @@ impl Sozluk {
             }),
             KeyName::Home => self.scroll[self.tab.index()] = 0.0,
             KeyName::Backspace if self.tab == Tab::Lookup => self.go_back(),
+            KeyName::Escape => {
+                self.hide_to_tray(cx);
+            }
             _ => {
                 // Type to search: a letter typed with nothing focused starts a search.
                 if let Some(t) = k
@@ -981,7 +2188,7 @@ impl Sozluk {
                     && !m.alt
                 {
                     self.set_tab(Tab::Lookup);
-                    self.search_focus = true;
+                    self.set_focus(Some(Field::Search));
                     self.search.clear();
                     self.search.insert(t);
                     self.update_results();
@@ -990,10 +2197,34 @@ impl Sozluk {
         }
     }
 
+    /// The scrollbar is pressed or dragged at `y`: the thumb follows it, held where it was
+    /// taken (a press off the thumb takes it by its middle).
+    fn scroll_to_pointer(&mut self, y: f32) {
+        let (Some((top, h, th)), Some(grab)) = (self.scroll_track, self.scroll_grab) else {
+            return;
+        };
+        let i = self.tab.index();
+        let max = (self.content_h - self.view_h).max(0.0);
+        let frac = ((y - grab - top) / (h - th).max(1.0)).clamp(0.0, 1.0);
+        self.scroll[i] = frac * max;
+    }
+
     pub fn scroll_by(&mut self, dy: f32) {
         let i = self.tab.index();
         let max = (self.content_h - self.view_h).max(0.0);
         self.scroll[i] = (self.scroll[i] + dy).clamp(0.0, max);
+    }
+
+    fn reveal_suggestion(&mut self) {
+        if self.prefs.ozel {
+            self.other.suggestion_picked = true;
+            self.other.suggestion_start = self
+                .other
+                .suggestion_start
+                .min(self.sel)
+                .max(self.sel.saturating_sub(4));
+            self.other.preview_visible(&self.results);
+        }
     }
 }
 
@@ -1016,7 +2247,50 @@ fn set_icons(cx: &mut Cx<'_, Msg>) {
     let _ = BIG;
 }
 
-fn unix_now() -> u64 {
+/// The surface size, device px, to request for a content of `want` logical px, given the surface
+/// and the content as they are now (`surface` device px, `content` logical px, at `scale`). The
+/// difference is the shadow's margin on Linux (zero elsewhere, and while maximized or minimized),
+/// which the window keeps around the content.
+fn surface_request(
+    want: (f32, f32),
+    surface: (u32, u32),
+    content: (f32, f32),
+    scale: f32,
+) -> (u32, u32) {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let side = |want: f32, surface: u32, content: f32| {
+        let content = (content.max(0.0) * scale).round();
+        let margins = if content > 0.0 {
+            (surface as f32 - content).max(0.0)
+        } else {
+            0.0
+        };
+        ((want.max(1.0) * scale).round() + margins) as u32
+    };
+    (
+        side(want.0, surface.0, content.0),
+        side(want.1, surface.1, content.1),
+    )
+}
+
+/// The window events after which a minimise by the system shows in `is_minimized`. macOS sends
+/// no resize for one: the window loses the keyboard and, once in the Dock, is reported occluded.
+fn may_follow_a_minimise(event: &winit::event::WindowEvent) -> bool {
+    use winit::event::WindowEvent as E;
+    matches!(event, E::Resized(_))
+        || (cfg!(target_os = "macos") && matches!(event, E::Occluded(true) | E::Focused(false)))
+}
+
+/// Until when the live endpoint is left alone after an error: 90 s for a rate limit (429).
+fn rate_limit_block(error: &str, now: Instant) -> Option<Instant> {
+    error.contains("429").then(|| now + Duration::from_secs(90))
+}
+
+pub(crate) fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -1042,10 +2316,23 @@ impl App for Sozluk {
 
     fn start(&mut self, cx: &mut Cx<'_, Msg>) {
         self.live_tx = Some(spawn_live(cx.proxy()));
+        self.other.attach(cx.proxy());
+        if self.prefs.ozel {
+            self.reload_ozel();
+            self.other.resume_at_start(self.current.as_deref());
+        }
+        let proxy = cx.proxy();
+        self.instance.attach(cx.window(), move || {
+            proxy.send(Msg::Handover);
+        });
+        // macOS: a window hidden to the tray comes back when the application is opened again.
+        // Elsewhere this does nothing.
+        let proxy = cx.proxy();
+        mdshared_ui::open_documents::on_reopen(move || {
+            proxy.send(Msg::Reopen);
+        });
         self.blink = platform::caret_blink_time();
         // The double-click distance is in device px: made for the window's real scale.
-        self.search_ptr = Pointer::system(cx.scale());
-        self.check_ptr = Pointer::system(cx.scale());
         cx.set_dark(self.dark());
         cx.set_backdrop(self.prefs.backdrop, &Colors::of(self.dark()).pal);
         set_icons(cx);
@@ -1058,42 +2345,157 @@ impl App for Sozluk {
         }
         self.refresh_counts();
         // The offline dictionary: once a day, or now when there is none at all.
-        if self.prefs.auto_dict
-            && !crate::prefs::DEMO.load(std::sync::atomic::Ordering::Relaxed)
-            && (!self.store.has_crawl()
-                || unix_now().saturating_sub(self.prefs.dict_checked) >= 86_400)
-        {
-            self.start_dict(cx);
+        if self.dict_is_due(!self.store.has_crawl()) {
+            self.start_dict_auto(cx);
+        }
+        // An app left open looks again every hour (the day's rule still holds).
+        cx.timer_at(DICT_CHECK, cx.now() + DICT_LOOK);
+        self.updates_at_launch(cx);
+        self.sync_tray(cx);
+        self.sync_hotkey(cx, false);
+        if !crate::prefs::DEMO.load(std::sync::atomic::Ordering::Relaxed) {
+            self.autostart_sys = crate::autostart::Real::new();
+        }
+        self.refresh_autostart();
+        // Started at sign-in: straight to the tray, before the first frame (the host does not
+        // show a window hidden here). Without a tray, or where the window cannot be hidden
+        // (Wayland), it opens as usual, so it is never out of reach.
+        if self.start_in_tray {
+            self.hide_to_tray(cx);
         }
         if self.demo_switch {
             cx.timer_at("demo-switch", cx.now() + Duration::from_millis(1500));
+        }
+        if self.demo_shot.is_some() {
+            cx.timer_at("demo-action", cx.now() + Duration::from_millis(450));
+            cx.timer_at("demo-shot", cx.now() + Duration::from_millis(1050));
         }
     }
 
     fn timer_fired(&mut self, cx: &mut Cx<'_, Msg>, name: &str) {
         if name == FIELD_SCROLL {
             let (now, scale) = (cx.now(), cx.scale());
-            let (sh, ch) = (
-                self.field_hit(Field::Search, scale),
-                self.field_hit(Field::Check, scale),
-            );
-            if self
-                .search_ptr
-                .tick(&mut self.search, &mut self.gfx, sh, now)
-                | self
-                    .check_ptr
-                    .tick(&mut self.check_field, &mut self.gfx, ch, now)
-            {
-                cx.request_redraw_all();
+            for f in Field::ALL {
+                let area = self.field_area(f, scale);
+                let (field, input, gfx) = self.field_io(f);
+                if input.tick(field, gfx, area, now).redraw() {
+                    cx.request_redraw_all();
+                }
             }
             self.arm_field_scroll(cx);
+        }
+        if name == DICT_CHECK {
+            if self.dict_is_due(false) {
+                self.start_dict_auto(cx);
+            }
+            self.update_if_due(cx);
+            cx.timer_at(DICT_CHECK, cx.now() + DICT_LOOK);
+        }
+        if name == MINIMISED || name == LEAVE_DOCK {
+            self.minimise_to_tray_step(cx, name);
+        }
+        if name == FOCUS {
+            cx.window().focus_window();
         }
         if name == "clipboard" {
             self.poll_clipboard(cx);
         }
+        if name == crate::draw::FULL_SCREEN_LOOK {
+            // Still in full screen: look again later. Left: the title row is drawn again, for
+            // the system's buttons that came back over it.
+            if cx.window().fullscreen().is_some() {
+                cx.timer_at(
+                    crate::draw::FULL_SCREEN_LOOK,
+                    cx.now() + crate::draw::FULL_SCREEN_EVERY,
+                );
+            } else {
+                cx.request_redraw_all();
+            }
+        }
+        if name == RAISE {
+            // Windows lets this through for the launch the person started; Wayland does not let
+            // a window take the keyboard at all, so it also asks for attention there.
+            cx.window().focus_window();
+            #[cfg(not(windows))]
+            cx.window()
+                .request_user_attention(Some(winit::window::UserAttentionType::Informational));
+        }
         if name == "demo-switch" {
             let next = if self.dark() { Mode::Light } else { Mode::Dark };
             self.set_mode(cx, next);
+            cx.request_redraw_all();
+        }
+        if name == "demo-action" && self.prefs.ozel {
+            match self.demo_action.as_deref() {
+                Some(action)
+                    if action
+                        .strip_prefix("open-")
+                        .and_then(Dict::from_id)
+                        .is_some() =>
+                {
+                    // Leaves that row open, then scrolls to it once a frame has placed it.
+                    let d = Dict::from_id(&action["open-".len()..]).unwrap_or(Dict::Ads);
+                    if self.other.rows.iter().any(|r| r.dict == d && !r.open) {
+                        self.activate(cx, Hit::OzelRow(d));
+                    }
+                    self.demo_scroll = Some(d);
+                    cx.timer_at("demo-scroll", cx.now() + Duration::from_millis(250));
+                }
+                Some("other-only") => {
+                    if let Some(dict) = self
+                        .other
+                        .rows
+                        .iter()
+                        .find(|r| r.count() > 0)
+                        .map(|r| r.dict)
+                    {
+                        self.activate(cx, Hit::OzelRow(dict));
+                    }
+                }
+                Some("live-fail") => {
+                    self.prefs.live = true;
+                    self.live_error = Some(
+                        "https://sozluk.gov.tr/gts?ara=x: Connection Failed: Connect error: A connection attempt failed because the connected party did not properly respond (os error 10060)".into(),
+                    );
+                }
+                Some("scope-menu") => self.activate(cx, Hit::ScopeMenu),
+                Some("scope-ads") => self.choose_scope(Scope::One(Dict::Ads)),
+                Some("scope-typing") => {
+                    self.search.set_text("kaleme");
+                    self.search
+                        .key(mdshared_ui::textfield::EditKey::End, false, false);
+                    self.choose_scope(Scope::One(Dict::Ads));
+                }
+                Some("scope-public-typing") => {
+                    self.search.set_text("kalem bal");
+                    self.search
+                        .key(mdshared_ui::textfield::EditKey::End, false, false);
+                    self.choose_scope(Scope::Other);
+                }
+                Some("scope-other") => self.choose_scope(Scope::Other),
+                Some("scope-gts") => self.choose_scope(Scope::Gts),
+                Some(action) => {
+                    if let Some(d) = action.strip_prefix("scope:").and_then(Dict::from_id) {
+                        // A dictionary switched off shows too (a demo run never saves the mask).
+                        self.prefs.ozel_mask |= d.bit();
+                        self.other
+                            .refresh_local(self.current.as_deref(), self.prefs.ozel_mask);
+                        self.choose_scope(Scope::One(d));
+                    }
+                }
+                _ => {}
+            }
+            cx.request_redraw_all();
+        }
+        if name == "demo-scroll"
+            && let Some(d) = self.demo_scroll.take()
+            && let Some(y) = self.rows_y.iter().find_map(|&(r, y)| (r == d).then_some(y))
+        {
+            self.scroll[Tab::Lookup.index()] = (y - 150.0).max(0.0);
+            cx.request_redraw_all();
+        }
+        if name == "demo-shot" && self.demo_shot.is_some() {
+            self.take_demo_shot = true;
             cx.request_redraw_all();
         }
     }
@@ -1102,19 +2504,78 @@ impl App for Sozluk {
         let (w, r) = match m {
             Msg::Live(w, r) => (w, r),
             Msg::Dict(e) => return self.dict_event(cx, e),
+            Msg::OzelDownload(e) => return self.ozel_event(cx, e),
+            Msg::OzelIndex(id, index) => {
+                if self.other.accept_index(id, index) && self.showing_results() {
+                    self.rebuild_results();
+                    cx.request_redraw_all();
+                }
+                if self.finish_ozel_delete() {
+                    cx.request_redraw_all();
+                }
+                return;
+            }
+            Msg::OzelLive(id, w, d, answer) => {
+                self.other.answer(id, &w, d, answer);
+                cx.request_redraw_all();
+                return;
+            }
+            Msg::GtsAudio(w, id, r) => {
+                match r {
+                    Ok(json) => {
+                        self.store.remember(&w, json.as_deref());
+                        let es = json
+                            .as_deref()
+                            .and_then(crate::dict::parse)
+                            .unwrap_or_default();
+                        match self.audio.answer(&w, &id, &es) {
+                            Some(code) => self.play_gts(cx, code),
+                            None => self.toast(cx, tl("Ses kaydı yok", "No recording")),
+                        }
+                    }
+                    Err(e) => {
+                        self.audio.failed(&w);
+                        // The same limit the lookups keep.
+                        if let Some(until) = rate_limit_block(&e, Instant::now()) {
+                            self.live_blocked_until = Some(until);
+                        }
+                        self.toast(cx, tl("Ses çalınamadı", "Could not play audio"));
+                    }
+                }
+                cx.request_redraw_all();
+                return;
+            }
+            Msg::OzelAudioFailed => {
+                self.toast(cx, tl("Ses çalınamadı", "Could not play audio"));
+                cx.request_redraw_all();
+                return;
+            }
+            Msg::Update(e) => return self.update_event(cx, e),
+            Msg::Tray => return self.tray_events(cx),
+            Msg::Handover => {
+                for args in self.instance.take(cx.window()) {
+                    self.handed_over(cx, &args);
+                }
+                return;
+            }
+            Msg::LookupKey(grab) => return self.looked_up(cx, grab),
+            Msg::Reopen => return self.reopen(cx),
+            Msg::Focus => return self.focus_shown(cx),
         };
         self.live_pending.remove(&w);
         match r {
             Ok(json) => {
                 self.store.remember(&w, json.as_deref());
-                if self.current.as_deref() == Some(w.as_str()) {
+                if self.other.shown_in.gts() && self.current.as_deref() == Some(w.as_str()) {
                     self.lookup = self.store.lookup(&w);
+                    self.sync_gts_none();
+                    self.refresh_notes();
                     self.page_epoch += 1;
                 }
             }
             Err(e) => {
-                if e.contains("429") {
-                    self.live_blocked_until = Some(Instant::now() + Duration::from_secs(90));
+                if let Some(until) = rate_limit_block(&e, Instant::now()) {
+                    self.live_blocked_until = Some(until);
                 }
                 if self.current.as_deref() == Some(w.as_str()) {
                     self.live_error = Some(e);
@@ -1128,42 +2589,42 @@ impl App for Sozluk {
         match event {
             Event::PointerMove { x, y } => {
                 self.pointer = (x, y);
-                if let Some((menu, _)) = &mut self.popup {
-                    if menu.pointer(x, y, cx.now()) {
+                if let Some(menu) = &mut self.other.menu {
+                    if menu.route_pointer(x, y).changed {
                         cx.request_redraw_all();
                     }
                     cx.set_cursor(mdshared_ui::cursor::Cursor::Default);
                     return;
                 }
-                // A held drag extends the selection, inside the field or past its ends.
-                let (now, scale) = (cx.now(), cx.scale());
-                let (sh, ch) = (
-                    self.field_hit(Field::Search, scale),
-                    self.field_hit(Field::Check, scale),
-                );
-                let moved =
-                    self.search_ptr
-                        .pointer_move(&mut self.search, &mut self.gfx, sh, (x, y), now)
-                        | self.check_ptr.pointer_move(
-                            &mut self.check_field,
-                            &mut self.gfx,
-                            ch,
-                            (x, y),
-                            now,
-                        );
-                if moved {
-                    cx.request_redraw_all();
+                if let Some(f) = self.menu_field() {
+                    let (now, area) = (cx.now(), self.field_area(f, cx.scale()));
+                    let (field, input, gfx) = self.field_io(f);
+                    if input.pointer_move(field, gfx, area, (x, y), now).redraw() {
+                        cx.request_redraw_all();
+                    }
+                    cx.set_cursor(mdshared_ui::cursor::Cursor::Default);
+                    return;
                 }
+                if self.scroll_grab.is_some() {
+                    self.scroll_to_pointer(y);
+                    cx.request_redraw_all();
+                    return;
+                }
+                // A held drag extends the selection, inside the field or past its ends.
+                self.move_field_pointers(cx, x, y);
                 self.arm_field_scroll(cx);
                 let h = self.hit_at(x, y);
                 if h != self.hover {
                     self.hover = h;
                     cx.request_redraw_all();
                 }
-                let text = matches!(self.hover, Some(Hit::Search | Hit::CheckField));
+                let text = self.hover.as_ref().and_then(Field::from_hit).is_some();
                 cx.set_cursor(if text {
                     mdshared_ui::cursor::Cursor::Text
-                } else if matches!(self.hover, None | Some(Hit::Title | Hit::Content)) {
+                } else if matches!(
+                    self.hover,
+                    None | Some(Hit::Title | Hit::Content | Hit::Scrollbar)
+                ) {
                     mdshared_ui::cursor::Cursor::Default
                 } else {
                     mdshared_ui::cursor::Cursor::Hand
@@ -1171,6 +2632,9 @@ impl App for Sozluk {
             }
             Event::PointerLeave => {
                 self.hover = None;
+                if let Some(menu) = &mut self.other.menu {
+                    let _ = menu.route_pointer(-1.0, -1.0);
+                }
                 cx.request_redraw_all();
             }
             Event::Press {
@@ -1178,10 +2642,34 @@ impl App for Sozluk {
                 y,
                 button: Button::Left,
                 ..
-            } if self.popup.is_some() => {
-                if let Some((menu, _)) = &mut self.popup {
-                    let outcome = menu.click(x, y);
-                    self.popup_result(outcome);
+            } if self.other.menu.is_some() => {
+                if let Some(menu) = &mut self.other.menu {
+                    match menu.click(x, y) {
+                        Outcome::Chosen(scope) => self.choose_scope(scope),
+                        Outcome::Close | Outcome::Outside => self.other.menu = None,
+                        _ => {}
+                    }
+                }
+                cx.request_redraw_all();
+            }
+            Event::Press {
+                button: Button::Right,
+                ..
+            } if self.other.menu.is_some() => {
+                self.other.menu = None;
+                cx.request_redraw_all();
+            }
+            Event::Press {
+                x,
+                y,
+                button: Button::Left,
+                ..
+            } if self.menu_field().is_some() => {
+                if let Some(f) = self.menu_field() {
+                    let (mods, now, area) = (cx.mods(), cx.now(), self.field_area(f, cx.scale()));
+                    let (field, input, gfx) = self.field_io(f);
+                    let outcome = input.press(field, gfx, area, (x, y), mods, now);
+                    self.field_outcome(cx, f, outcome);
                 }
                 cx.request_redraw_all();
             }
@@ -1191,34 +2679,15 @@ impl App for Sozluk {
                 button: Button::Right,
                 ..
             } => {
-                self.popup = None;
+                self.pressed = None;
                 self.cancel_pointers(cx);
-                let field = match self.hit_at(x, y) {
-                    Some(Hit::Search) => {
-                        self.search_focus = true;
-                        self.check_focus = false;
-                        Some(Field::Search)
-                    }
-                    Some(Hit::CheckField) => {
-                        self.check_focus = true;
-                        self.search_focus = false;
-                        Some(Field::Check)
-                    }
-                    _ => None,
-                };
-                if let Some(f) = field {
-                    let hit = self.field_hit(f, cx.scale());
-                    let now = cx.now();
-                    let (text, ptr) = match f {
-                        Field::Search => (&mut self.search, &mut self.search_ptr),
-                        Field::Check => (&mut self.check_field, &mut self.check_ptr),
-                    };
-                    if !text.has_selection() {
-                        let at = nearest_in(hit.area, (x, y));
-                        ptr.press(text, &mut self.gfx, hit, at, Default::default(), now);
-                        ptr.cancel();
-                    }
-                    self.open_field_menu(f, x, y);
+                if let Some(f) = self.hit_at(x, y).as_ref().and_then(Field::from_hit) {
+                    self.set_focus(Some(f));
+                    let (now, area) = (cx.now(), self.field_area(f, cx.scale()));
+                    let (field, input, gfx) = self.field_io(f);
+                    input.set_labels(edit_labels());
+                    let _ = input.secondary_press(field, gfx, area, (x, y), now);
+                    self.hover = None;
                 }
                 cx.set_cursor(mdshared_ui::cursor::Cursor::Default);
                 cx.request_redraw_all();
@@ -1230,64 +2699,42 @@ impl App for Sozluk {
                 clicks,
             } => {
                 let h = self.hit_at(x, y);
-                // The other field's drag ends; the pressed field keeps its run of clicks, which
-                // makes the double and triple click.
-                match h {
-                    Some(Hit::Search) => self.check_ptr.cancel(),
-                    Some(Hit::CheckField) => self.search_ptr.cancel(),
-                    _ => {
-                        self.search_ptr.cancel();
-                        self.check_ptr.cancel();
+                let field = h.as_ref().and_then(Field::from_hit);
+                // Only the pressed field keeps its run of clicks, for double and triple click.
+                for f in Field::ALL {
+                    if Some(f) != field {
+                        let _ = self.field_inputs[f as usize].other_press((x, y));
+                    }
+                }
+                if let Some(f) = field {
+                    self.set_focus(Some(f));
+                    let (mods, now, area) = (cx.mods(), cx.now(), self.field_area(f, cx.scale()));
+                    let (text, input, gfx) = self.field_io(f);
+                    let _ = input.press(text, gfx, area, (x, y), mods, now);
+                } else {
+                    match h {
+                        Some(Hit::Title) => {
+                            if clicks == 2 && self.prefs.full {
+                                cx.title_double_click();
+                            } else {
+                                cx.drag_window();
+                            }
+                        }
+                        Some(Hit::Content) => self.set_focus(None),
+                        Some(Hit::Scrollbar) => {
+                            if let Some((top, h, th)) = self.scroll_track {
+                                let max = (self.content_h - self.view_h).max(1.0);
+                                let ty = top + (h - th) * (self.scroll[self.tab.index()] / max);
+                                let on_thumb = y >= ty && y <= ty + th;
+                                self.scroll_grab = Some(if on_thumb { y - ty } else { th / 2.0 });
+                                self.scroll_to_pointer(y);
+                            }
+                        }
+                        Some(h) => self.pressed = Some(h),
+                        None => {}
                     }
                 }
                 self.arm_field_scroll(cx);
-                match h {
-                    Some(Hit::Title) => {
-                        if clicks == 2 && self.prefs.full {
-                            cx.title_double_click();
-                        } else {
-                            cx.drag_window();
-                        }
-                    }
-                    // Click places the caret, drag selects, double click a word, triple all.
-                    Some(Hit::Search) => {
-                        self.search_focus = true;
-                        self.check_focus = false;
-                        let hit = self.field_hit(Field::Search, cx.scale());
-                        let (mods, now) = (cx.mods(), cx.now());
-                        self.search_ptr.press(
-                            &mut self.search,
-                            &mut self.gfx,
-                            hit,
-                            nearest_in(hit.area, (x, y)),
-                            mods,
-                            now,
-                        );
-                    }
-                    Some(Hit::CheckField) => {
-                        self.check_focus = true;
-                        self.search_focus = false;
-                        let hit = self.field_hit(Field::Check, cx.scale());
-                        let (mods, now) = (cx.mods(), cx.now());
-                        self.check_ptr.press(
-                            &mut self.check_field,
-                            &mut self.gfx,
-                            hit,
-                            nearest_in(hit.area, (x, y)),
-                            mods,
-                            now,
-                        );
-                    }
-                    Some(h) => {
-                        if !matches!(h, Hit::Content) {
-                            self.pressed = Some(h);
-                        } else {
-                            self.search_focus = false;
-                            self.check_focus = false;
-                        }
-                    }
-                    None => {}
-                }
                 cx.request_redraw_all();
             }
             Event::Press {
@@ -1309,27 +2756,18 @@ impl App for Sozluk {
                 y,
                 button: Button::Left,
             } => {
-                let (now, scale) = (cx.now(), cx.scale());
-                let (sh, ch) = (
-                    self.field_hit(Field::Search, scale),
-                    self.field_hit(Field::Check, scale),
-                );
-                // A release where no move came still selects up to it.
-                if self
-                    .search_ptr
-                    .pointer_move(&mut self.search, &mut self.gfx, sh, (x, y), now)
-                    | self.check_ptr.pointer_move(
-                        &mut self.check_field,
-                        &mut self.gfx,
-                        ch,
-                        (x, y),
-                        now,
-                    )
-                {
+                if self.scroll_grab.take().is_some() {
                     cx.request_redraw_all();
                 }
-                self.search_ptr.release();
-                self.check_ptr.release();
+                // A release where no move came still selects up to it.
+                let (now, scale) = (cx.now(), cx.scale());
+                for f in Field::ALL {
+                    let area = self.field_area(f, scale);
+                    let (field, input, gfx) = self.field_io(f);
+                    if input.release(field, gfx, area, (x, y), now).redraw() {
+                        cx.request_redraw_all();
+                    }
+                }
                 self.arm_field_scroll(cx);
                 if let Some(p) = self.pressed.take() {
                     if self.hit_at(x, y).as_ref() == Some(&p) {
@@ -1338,32 +2776,78 @@ impl App for Sozluk {
                     cx.request_redraw_all();
                 }
             }
-            Event::Wheel { dy, precise, .. } => {
-                let step = if precise { dy } else { dy * 1.0 };
-                self.scroll_by(-step);
-                cx.request_redraw_all();
-            }
-            Event::Key(k) => {
-                if let Some((menu, _)) = &mut self.popup {
-                    if let Some(name) = &k.name {
-                        let outcome = menu.key(name);
-                        self.popup_result(outcome);
+            Event::Wheel { dy, .. } => {
+                if let Some(menu) = &mut self.other.menu {
+                    let (x, y) = self.pointer;
+                    if menu.route_wheel(x, y, -dy).changed {
+                        cx.request_redraw_all();
                     }
+                    return;
+                }
+                if let Some(f) = self.menu_field() {
+                    let at = self.pointer;
+                    if self.field_inputs[f as usize].wheel(at, -dy).redraw() {
+                        cx.request_redraw_all();
+                    }
+                    return;
+                }
+                if self.prefs.ozel
+                    && self.showing_results()
+                    && self
+                        .hit_at(self.pointer.0, self.pointer.1)
+                        .is_some_and(|h| matches!(h, Hit::Result(_) | Hit::Suggestions))
+                {
+                    let start = &mut self.other.suggestion_start;
+                    *start = if dy < 0.0 {
+                        (*start + 1).min(self.results.len().saturating_sub(5))
+                    } else {
+                        start.saturating_sub(1)
+                    };
+                    self.other.preview_visible(&self.results);
                     cx.request_redraw_all();
                     return;
                 }
-                self.cancel_pointers(cx);
-                self.key(cx, k);
+                self.scroll_by(-dy);
+                cx.request_redraw_all();
+            }
+            Event::Key(k) if self.other.menu.is_some() => {
+                if let Some(menu) = &mut self.other.menu {
+                    match k.name {
+                        Some(KeyName::Down) if !k.mods.alt => menu.step(true),
+                        Some(KeyName::Up) => menu.step(false),
+                        Some(KeyName::Enter) => {
+                            if let Some(scope) = menu.chosen() {
+                                self.choose_scope(scope);
+                            }
+                        }
+                        Some(KeyName::Escape | KeyName::Down) => self.other.menu = None,
+                        _ => {}
+                    }
+                }
+                cx.request_redraw_all();
+            }
+            Event::Key(_) | Event::MenuKey { .. } if self.other.menu.is_none() => {
+                self.key(cx, &event);
                 cx.request_redraw_all();
             }
             Event::Text(t) => {
-                if self.search_focus && self.search.insert(&t) {
-                    self.update_results();
-                } else if self.check_focus && self.check_field.insert(&t) {
-                    let tx = self.check_field.text().to_string();
-                    self.set_check_text(&tx);
+                if self.other.menu.is_none()
+                    && self.menu_field().is_none()
+                    && let Some(f) = self.focus
+                    && self.field_mut(f).insert(&t)
+                {
+                    self.field_changed(f);
                 }
                 cx.request_redraw_all();
+            }
+            Event::Preedit(preedit) => {
+                if self.other.menu.is_none()
+                    && self.menu_field().is_none()
+                    && let Some(f) = self.focus
+                    && self.field_mut(f).set_preedit(preedit)
+                {
+                    cx.request_redraw_all();
+                }
             }
             Event::Wake(now) => {
                 let _ = now;
@@ -1375,45 +2859,86 @@ impl App for Sozluk {
                 cx.request_redraw_all();
             }
             Event::Focus(on) => {
+                // The attention asked for by a second launch has been given (X11 keeps the
+                // urgency mark otherwise).
+                #[cfg(not(windows))]
+                if on {
+                    cx.window().request_user_attention(None);
+                }
                 self.cancel_pointers(cx);
-                self.popup = None;
+                self.other.menu = None;
                 // A button held when the window lost the mouse does not act on a later release.
                 self.pressed = None;
+                if !on && let Some(f) = self.focus {
+                    self.field_mut(f).set_preedit(None);
+                }
                 // Back from another window with the open word in the box: typing replaces it.
-                if on && self.search_focus && !self.showing_results() {
+                if on && self.focus == Some(Field::Search) && !self.showing_results() {
                     self.search.select_all();
                 }
                 cx.request_redraw_all();
             }
-            Event::Scale(scale) => {
-                self.search_ptr = Pointer::system(scale);
-                self.check_ptr = Pointer::system(scale);
-                self.arm_field_scroll(cx);
+            Event::PressLost { .. } => {
+                self.scroll_grab = None;
+                self.cancel_pointers(cx);
+                self.pressed = None;
+            }
+            Event::Scale(_) => {
+                // Each input makes its pointer again for the new scale; a drag ends here.
+                self.cancel_pointers(cx);
                 cx.request_redraw_all();
             }
-            Event::Resize { .. } => cx.request_redraw_all(),
-            Event::CloseRequested => {
-                self.prefs.save();
-                cx.exit();
+            Event::Resize { w, h } => {
+                // The Full view's size is kept as the content's (logical px), so the shadow's
+                // margin is not added again at every start. Not while maximized, minimized or in
+                // full screen: the screen's rectangle is not the window's. winit says full screen
+                // from before the way in until after the way out, so the resizes in between are
+                // left too.
+                let win = cx.window();
+                let parked = win.is_minimized().unwrap_or(false)
+                    || win.is_maximized()
+                    || win.fullscreen().is_some();
+                if !parked && self.prefs.full && w > 0.0 && h > 0.0 {
+                    self.prefs.full_size = Some((w.round(), h.round()));
+                }
+                cx.request_redraw_all();
             }
+            Event::CloseRequested => self.close(cx),
             _ => {}
         }
     }
 
     fn raw(&mut self, cx: &mut Cx<'_, Msg>, event: &winit::event::WindowEvent) {
-        // Position (both views) and the Full view's size are kept; saved on close. Not while
-        // minimized (Windows parks the window at -32000) or maximized.
+        // The position (both views) is kept here, the Full view's size in `event`; saved on
+        // close. Not while minimized (Windows parks the window at -32000), maximized or in full
+        // screen (macOS's green button): the screen's rectangle is not the window's.
         let w = cx.window();
-        let parked = w.is_minimized().unwrap_or(false) || w.is_maximized();
-        match event {
-            winit::event::WindowEvent::Moved(p) if !parked && p.x > -30000 && p.y > -30000 => {
-                self.prefs.pos = Some((p.x, p.y));
+        let minimized = w.is_minimized().unwrap_or(false);
+        let parked = minimized || w.is_maximized() || w.fullscreen().is_some();
+        // The system's own minimise, with the tray asked for: to the tray instead.
+        if self.prefs.tray_min
+            && !self.tray_unavailable
+            && !self.in_tray
+            && minimized
+            && may_follow_a_minimise(event)
+        {
+            if cfg!(target_os = "macos") {
+                cx.timer_at(MINIMISED, cx.now() + DOCK_MOVE);
+            } else {
+                self.hide_to_tray(cx);
             }
-            winit::event::WindowEvent::Resized(s) if !parked && self.prefs.full && s.width > 0 => {
-                let l = s.to_logical::<f32>(w.scale_factor());
-                self.prefs.full_size = Some((l.width.round(), l.height.round()));
-            }
-            _ => {}
+            return;
+        }
+        // Minimised to the taskbar. (Windows says so with a `Resized`.)
+        if minimized && matches!(event, winit::event::WindowEvent::Resized(_)) {
+            self.release_memory();
+        }
+        if let winit::event::WindowEvent::Moved(p) = event
+            && !parked
+            && p.x > -30000
+            && p.y > -30000
+        {
+            self.prefs.pos = Some((p.x, p.y));
         }
         // A subtitle or text file dropped on the window is checked. Not a film dropped by
         // mistake: it would be read whole on this thread.
@@ -1448,6 +2973,14 @@ impl App for Sozluk {
 
     fn draw(&mut self, cx: &mut Cx<'_, Msg>, p: &mut mdshared_ui::gfx::Painter, _damage: Rect) {
         crate::draw::frame(self, cx, p);
+        if std::mem::take(&mut self.take_demo_shot)
+            && let Some(path) = &self.demo_shot
+        {
+            if let Err(error) = p.bmp.write_png(path) {
+                eprintln!("sozluk: could not capture demo frame: {error}");
+            }
+            self.quit(cx);
+        }
     }
 }
 
@@ -1456,21 +2989,138 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_press_beside_the_text_goes_to_its_nearest_end() {
-        let text = Rect::new(100.0, 10.0, 200.0, 20.0);
-        // Over the magnifier, left of the text: its start, on the text's middle line.
-        assert_eq!(nearest_in(text, (80.0, 5.0)), (100.0, 20.0));
-        // Right of the text: just inside its end.
-        assert_eq!(nearest_in(text, (320.0, 25.0)), (299.5, 20.0));
-        // Inside: unchanged.
-        assert_eq!(nearest_in(text, (150.0, 15.0)), (150.0, 15.0));
+    fn only_macos_looks_for_a_minimise_beyond_a_resize() {
+        use winit::event::WindowEvent as E;
+        let size = winit::dpi::PhysicalSize::new(1, 1);
+        assert!(may_follow_a_minimise(&E::Resized(size)));
+        for event in [E::Occluded(true), E::Focused(false)] {
+            assert_eq!(may_follow_a_minimise(&event), cfg!(target_os = "macos"));
+        }
+        for event in [E::Occluded(false), E::Focused(true)] {
+            assert!(!may_follow_a_minimise(&event));
+        }
     }
 
     #[test]
-    fn a_text_rectangle_not_drawn_yet_leaves_the_press_alone() {
-        let none = Rect::new(0.0, 0.0, 0.0, 0.0);
-        assert_eq!(nearest_in(none, (5.0, 6.0)), (5.0, 6.0));
-        let nan = Rect::new(f32::NAN, 0.0, 10.0, 10.0);
-        assert_eq!(nearest_in(nan, (5.0, 6.0)), (5.0, 6.0));
+    fn a_size_is_asked_for_with_the_margin_the_window_keeps_around_its_content() {
+        // No margin (Windows, macOS, KWin's shadow, maximized): the content's size.
+        assert_eq!(
+            surface_request((1120.0, 740.0), (420, 660), (420.0, 660.0), 1.0),
+            (1120, 740)
+        );
+        // Linux's client shadow: 36 logical px a side, so 72 more each way, at both scales.
+        assert_eq!(
+            surface_request((1120.0, 740.0), (492, 732), (420.0, 660.0), 1.0),
+            (1192, 812)
+        );
+        assert_eq!(
+            surface_request((420.0, 660.0), (1192, 812), (1120.0, 740.0), 1.0),
+            (492, 732)
+        );
+        assert_eq!(
+            surface_request((420.0, 660.0), (984, 1464), (420.0, 660.0), 2.0),
+            (984, 1464)
+        );
+        assert_eq!(
+            surface_request((420.0, 660.0), (738, 1098), (420.0, 660.0), 1.5),
+            (738, 1098)
+        );
+        assert_eq!(
+            surface_request((1120.0, 740.0), (738, 1098), (420.0, 660.0), 1.5),
+            (1788, 1218)
+        );
+    }
+
+    #[test]
+    fn a_window_with_no_area_or_a_nonsense_scale_asks_for_the_plain_size() {
+        // Minimized: no content to measure the margin by.
+        assert_eq!(
+            surface_request((1120.0, 740.0), (0, 0), (0.0, 0.0), 1.0),
+            (1120, 740)
+        );
+        assert_eq!(
+            surface_request((1120.0, 740.0), (0, 0), (420.0, 660.0), 1.0),
+            (1120, 740)
+        );
+        assert_eq!(
+            surface_request((420.0, 660.0), (420, 660), (420.0, 660.0), f32::NAN),
+            (420, 660)
+        );
+        assert_eq!(
+            surface_request((f32::NAN, -5.0), (420, 660), (420.0, 660.0), 0.0),
+            (1, 1)
+        );
+    }
+
+    #[test]
+    fn the_dictionary_is_checked_once_a_day() {
+        let day = 86_400;
+        let now = 10 * day;
+        // A day since the last check: due. Less than that: not.
+        assert!(dict_due(now, now - day, 0, true, false, false, false));
+        assert!(!dict_due(now, now - day + 1, 0, true, false, false, false));
+        // Never checked.
+        assert!(dict_due(now, 0, 0, true, false, false, false));
+        // A clock that went back is not a day.
+        assert!(!dict_due(now, now + 5, 0, true, false, false, false));
+    }
+
+    #[test]
+    fn a_window_left_open_looks_for_an_update_once_a_day() {
+        let day = 86_400;
+        let now = 10 * day;
+        assert!(update_due(true, true, now - day, now));
+        assert!(!update_due(true, true, now - day + 1, now));
+        // Never looked (the launch did not, its switch was off then): due.
+        assert!(update_due(true, true, 0, now));
+        // The switch off, or no settings file: never.
+        assert!(!update_due(false, true, 0, now));
+        assert!(!update_due(true, false, 0, now));
+        // A clock that went back is not a day.
+        assert!(!update_due(true, true, now + 5, now));
+    }
+
+    #[test]
+    fn a_failed_check_is_not_repeated_every_hour() {
+        let (hour, day) = (3600, 86_400);
+        let now = 10 * day;
+        let due =
+            |checked, tried, missing| dict_due(now, checked, tried, true, false, false, missing);
+        // Tried an hour ago and no check came of it: wait for six hours.
+        assert!(!due(now - 2 * day, now - hour, false));
+        assert!(!due(now - 2 * day, now - 6 * hour + 1, false));
+        assert!(due(now - 2 * day, now - 6 * hour, false));
+        // A try that ended in a check is no failure: only the day counts.
+        assert!(due(now - day, now - day - 5, false));
+        assert!(due(now - day, now - day, false));
+        // No dictionary at all: the start asks anyway.
+        assert!(due(0, now - hour, true));
+        // Not asked by anyone yet: as before.
+        assert!(due(now - 2 * day, 0, false));
+    }
+
+    #[test]
+    fn the_dictionary_check_waits_for_its_switch_demo_and_a_running_check() {
+        let now = 10 * 86_400;
+        assert!(!dict_due(now, 0, 0, false, false, false, false));
+        assert!(!dict_due(now, 0, 0, true, true, false, false));
+        assert!(!dict_due(now, 0, 0, true, false, true, false));
+        // No dictionary at all: now, even though it was checked an hour ago, but not while one
+        // is running, or in demo, or with the switch off.
+        assert!(dict_due(now, now - 3600, 0, true, false, false, true));
+        assert!(!dict_due(now, now - 3600, 0, true, false, true, true));
+        assert!(!dict_due(now, now - 3600, 0, true, true, false, true));
+        assert!(!dict_due(now, now - 3600, 0, false, false, false, true));
+    }
+
+    #[test]
+    fn a_429_blocks_the_live_endpoint_for_ninety_seconds_and_other_errors_do_not() {
+        let now = Instant::now();
+        assert_eq!(
+            rate_limit_block("HTTP 429", now),
+            Some(now + Duration::from_secs(90))
+        );
+        assert_eq!(rate_limit_block("HTTP 404", now), None);
+        assert_eq!(rate_limit_block("timed out", now), None);
     }
 }

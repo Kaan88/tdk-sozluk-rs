@@ -1,6 +1,6 @@
 [package]
 name = "sozluk"
-version = "0.5.0"
+version = "0.9.0"
 edition = "2024"
 publish = false
 description = "Offline TDK Güncel Türkçe Sözlük: look up, line check, compact and full windows"
@@ -12,14 +12,23 @@ path = "src/main.rs"
 
 [dependencies]
 # The toolkit, pinned like the Markdown apps pin it.
-mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "ffffe3e77860fc393b81c52e9a170b3a6e827013", features = ["host"] }
-mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "ffffe3e77860fc393b81c52e9a170b3a6e827013" }
+mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "7fb58a231d75bc8c8988b0923d9d5e3c8e58f179", features = ["host", "host-shadow", "client-margin"] }
+mdshared-text = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "7fb58a231d75bc8c8988b0923d9d5e3c8e58f179" }
+mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "7fb58a231d75bc8c8988b0923d9d5e3c8e58f179" }
 # The toolkit's own winit, for the window level and the window size.
 winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde_json = "1"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 ureq = { version = "2", default-features = false, features = ["tls"] }
+# TDK sends MP3 under a WAV name. Decode just MP3 to PCM for the existing native players.
+symphonia = { version = "0.6.1", default-features = false, features = ["mp3"] }
+# The updater's transport: WinHTTP on Windows, the system libcurl loaded at run time elsewhere.
+mdshared-fetch = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "7fb58a231d75bc8c8988b0923d9d5e3c8e58f179" }
+
+# The system-wide lookup shortcut: only Windows has it so far.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 opt-level = 3
@@ -29,3 +38,11 @@ strip = "symbols"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
+
+# The Linux window shadow drawn by the toolkit's host (mdshared-ui `host-shadow`): its rounded,
+# client-drawn route (`client-margin`) needs these winit and softbuffer forks, which add a content
+# margin and premultiplied alpha (markdown-shared-rs docs/LINUX.md). Drop the two lines below and
+# `client-margin` to build against stock crates: KDE then keeps KWin's square shadow.
+[patch.crates-io]
+winit = { git = "https://github.com/Kaan88/winit", rev = "89ace86e65387b44cec55730e5691e894b451722" }
+softbuffer = { git = "https://github.com/Kaan88/softbuffer", rev = "dd18fec9d08e2f466c42d4c2cece62aa0ee1eba9" }

@@ -1,0 +1,146 @@
+# Builds the Linux AppImage and the macOS disk image (the Windows installer is still built by hand,
+# see tools/build-installer.ps1), and the update manifests the installed copies read: the zip and
+# sozluk-update-macos.txt for macOS, and sozluk-update.txt for Windows and Linux (the setup and
+# the AppImage). The setup is not built here, so it must be attached to the release, with hub.txt,
+# before the release is published; if it is not, the manifest is written with the Linux entry
+# only and Windows copies are offered nothing until this job is re-run after the setup is
+# uploaded. On a published release the files are attached to it; on a manual run they are only
+# kept as workflow artifacts. Neither package is signed with a developer certificate or notarised.
+name: package
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Attach the packages to this published release (e.g. v0.8.5); empty keeps them as artifacts only. Run it from the tag's commit or one whose Cargo.toml has the same version."
+        required: false
+        default: ""
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_TOOLCHAIN: 1.100.0
+
+jobs:
+  appimage:
+    # The oldest Ubuntu runner: the binary links the glibc it is built on, so older is wider.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake pkg-config fonts-dejavu-core libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: tools/package-appimage.sh
+      - run: ldd target/release/sozluk
+      # The release job writes the real manifest; here only that the script accepts the image.
+      - name: The update manifest accepts the AppImage
+        run: tools/write-update-manifest.sh "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)" "$RUNNER_TEMP/manifest-check" target/appimage/Sozluk-*-x86_64.AppImage
+      - name: "Smoke test: the AppImage opens a window under Xvfb"
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb imagemagick x11-utils
+          export DISPLAY=:99
+          Xvfb :99 -screen 0 1280x800x24 &
+          sleep 2
+          target/appimage/Sozluk-*-x86_64.AppImage --appimage-extract-and-run --demo --word kalem &
+          sleep 10
+          xwininfo -root -tree | grep -i -E "s.zl.k|sozluk" || true
+          import -window root smoke.png
+          # AppRun is a link to usr/bin/sozluk (the self-update needs it), so the process is named
+          # AppRun, not sozluk: find it by its arguments.
+          pgrep -f -- "--demo --word kalem"
+          pkill -f -- "--demo --word kalem"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: appimage-smoke
+          path: smoke.png
+      - uses: actions/upload-artifact@v7
+        with:
+          name: appimage
+          path: target/appimage/Sozluk-*-x86_64.AppImage
+          if-no-files-found: error
+
+  dmg:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: tools/package-dmg.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dmg
+          path: |
+            target/dmg/Sozluk-*.dmg
+            target/dmg/Sozluk-*-macos.zip
+            target/dmg/sozluk-update-macos.txt
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'release' || inputs.tag != ''
+    needs: [appimage, dmg]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: packages
+          merge-multiple: true
+      - run: gh release upload "$TAG" packages/*.AppImage packages/*.dmg packages/*-macos.zip --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      # Last, so that no installed copy is offered a zip that is not there yet. The manifest takes
+      # its version from Cargo.toml and its download address from that version, so it must be the
+      # release's tag.
+      - name: The macOS update manifest
+        run: |
+          grep -qx "version: ${TAG#v}" packages/sozluk-update-macos.txt ||
+            { echo "the manifest is not of $TAG (is Cargo.toml's version the tag's?)" >&2; exit 1; }
+          gh release upload "$TAG" packages/sozluk-update-macos.txt --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      # The Windows and Linux manifest, after the macOS one and last of all. The setup and hub.txt
+      # are whatever was attached to the release by hand; `gh release download` fails when a
+      # pattern matches nothing, so only the assets the release has are asked for.
+      - name: The Windows and Linux update manifest
+        run: |
+          mkdir -p from-release
+          have="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+          for asset in "Sozluk-Setup-${TAG#v}.exe" hub.txt; do
+            if printf '%s\n' "$have" | grep -qxF "$asset"; then
+              gh release download "$TAG" -p "$asset" -D from-release --clobber --repo "$GITHUB_REPOSITORY"
+            fi
+          done
+          setup="from-release/Sozluk-Setup-${TAG#v}.exe"
+          if [ -f "$setup" ]; then
+            hub=()
+            [ ! -f from-release/hub.txt ] || hub=(from-release/hub.txt)
+            tools/write-update-manifest.sh "${TAG#v}" manifest packages/Sozluk-*-x86_64.AppImage "$setup" "${hub[@]}"
+          else
+            echo "::warning::$TAG has no Sozluk-Setup-${TAG#v}.exe: Windows copies will not be offered this release until this job is re-run after the setup is uploaded."
+            tools/write-update-manifest.sh "${TAG#v}" manifest packages/Sozluk-*-x86_64.AppImage
+          fi
+          grep -qx "version: ${TAG#v}" manifest/sozluk-update.txt ||
+            { echo "the manifest is not of $TAG (is Cargo.toml's version the tag's?)" >&2; exit 1; }
+          gh release upload "$TAG" manifest/sozluk-update.txt --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}

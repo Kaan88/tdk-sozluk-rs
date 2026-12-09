@@ -1082,8 +1082,9 @@ impl Sozluk {
 
     // ---- launch options -----------------------------------------------------------------------
 
-    /// Does what a command line asks, at start or when a second launch hands one over. `--demo`
-    /// and `--demo-switch` are the start's own and are not read here.
+    /// Does what a command line asks, at start or when a second launch hands one over. The demo
+    /// options count only at start: a hand-over has them taken off
+    /// ([`Launch::without_demo`]), and `--demo-switch` is not read here.
     pub fn apply_launch(&mut self, l: &Launch) {
         if l.demo {
             self.demo_shot.clone_from(&l.demo_shot);
@@ -1145,8 +1146,13 @@ impl Sozluk {
     /// asks. A text to check with nothing else that picks a page shows the check page, so that
     /// the launch has something to show.
     fn handed_over(&mut self, cx: &mut Cx<'_, Msg>, args: &[String]) {
+        // The demo options belong to the start of a demo run, not to a window already open.
+        self.hand_over(cx, Launch::parse(args).without_demo());
+    }
+
+    /// What a second launch or the lookup shortcut asks of the window that is open.
+    fn hand_over(&mut self, cx: &mut Cx<'_, Msg>, l: Launch) {
         self.surface(cx);
-        let l = Launch::parse(args);
         if l == Launch::default() {
             return;
         }
@@ -1271,7 +1277,9 @@ impl Sozluk {
         if !self.prefs.watch_clipboard {
             return;
         }
-        if let Some(t) = platform::clipboard_text()
+        // While the lookup shortcut has the clipboard, what is on it is the shortcut's copy.
+        if !crate::hotkey::grabbing()
+            && let Some(t) = platform::clipboard_text()
             && self.last_clip.as_deref() != Some(t.as_str())
             && t.chars().count() <= 4000
         {
@@ -1911,28 +1919,32 @@ impl Sozluk {
         }
     }
 
-    /// The shortcut brought text: the clipboard is put back as it was, and the window comes
-    /// forward with the word (or the text to check).
+    /// The shortcut brought text: the window comes forward with the word (or the text to
+    /// check). The shortcut's thread has put the clipboard back already.
     fn looked_up(&mut self, cx: &mut Cx<'_, Msg>, grab: crate::hotkey::Grab) {
         use crate::hotkey::Picked;
         let Some(copied) = grab.text else {
             return self.surface(cx);
         };
-        use crate::hotkey::Restore;
-        let (restore, seen) = crate::hotkey::restore_plan(&copied, grab.previous);
-        match restore {
-            Restore::Text(previous) => {
-                platform::set_clipboard_text(&previous);
-            }
-            // No text before (an image, files, nothing): the word does not stay behind.
-            Restore::Clear => crate::hotkey::clear_clipboard(),
-        }
         // Neither the copy nor the putting back is new text for "Check what I copy".
-        self.last_clip = Some(seen);
-        // `--check` turns a literal `\n` into a line break, so such a text is changed.
-        match crate::hotkey::pick(&copied) {
-            Picked::Word(w) => self.handed_over(cx, &["--word".into(), w]),
-            Picked::Text(t) => self.handed_over(cx, &["--check".into(), t]),
+        self.last_clip = Some(crate::hotkey::seen(&copied, grab.previous, grab.restored));
+        // The launch is made here, not read from arguments: `--check` would turn a `\n` in
+        // the text into a line break.
+        match crate::hotkey::pick(&copied, |w| self.ix.contains(w)) {
+            Picked::Word(w) => self.hand_over(
+                cx,
+                Launch {
+                    word: Some(w),
+                    ..Launch::default()
+                },
+            ),
+            Picked::Text(t) => self.hand_over(
+                cx,
+                Launch {
+                    check: Some(t),
+                    ..Launch::default()
+                },
+            ),
             Picked::Nothing => self.surface(cx),
         }
     }

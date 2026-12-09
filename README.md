@@ -203,6 +203,11 @@ listelenir:
   **Ayarlar → Özel adlar** bölümünde listelenir; oradan eklenir, düzeltilir ya da silinir.
 - **"Kopyaladığımı denetle"** açıkken panoya kopyaladığınız metin kendiliğinden denetlenir
   (Ctrl+Shift+V panodakini bir kez denetler).
+- Windows'ta **Ctrl+Alt+K** (Ayarlar'da açılır) herhangi bir uygulamada seçili sözcüğü arar,
+  daha uzun bir seçimi denetler. Seçim kopyalanıp okunur, pano sonra eski hâline döner: metin,
+  biçimli metin, resim ve dosyalar korunur (`Ankara'da` gibi kesme işaretli eklerin eki atılır).
+  Konsol ve terminal pencerelerinde çalışan komutu durdurmamak için kopyalamaz, yalnızca
+  Sözlük'ü öne getirir.
 
 ![Denetle sekmesi: üç bulgu, düzeltme düğmeleri ve «Kopyaladığımı denetle» anahtarı](docs/screenshots/denetle-tam.png)
 

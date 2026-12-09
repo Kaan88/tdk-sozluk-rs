@@ -616,6 +616,155 @@ fn entity(s: &str) -> Option<char> {
     })
 }
 
+/// The HTML elements TDK's entries use, and a few more of the same kind. Anything else after a
+/// "<" is text ("a<b ise c>d").
+const TAGS: &[&str] = &[
+    "a",
+    "abbr",
+    "article",
+    "b",
+    "bdi",
+    "bdo",
+    "big",
+    "blockquote",
+    "br",
+    "caption",
+    "center",
+    "cite",
+    "code",
+    "col",
+    "colgroup",
+    "dd",
+    "del",
+    "dfn",
+    "div",
+    "dl",
+    "dt",
+    "em",
+    "figcaption",
+    "figure",
+    "font",
+    "footer",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "hr",
+    "i",
+    "img",
+    "ins",
+    "kbd",
+    "label",
+    "li",
+    "main",
+    "mark",
+    "nav",
+    "ol",
+    "p",
+    "pre",
+    "q",
+    "rp",
+    "rt",
+    "ruby",
+    "s",
+    "samp",
+    "script",
+    "section",
+    "small",
+    "span",
+    "strike",
+    "strong",
+    "style",
+    "sub",
+    "sup",
+    "table",
+    "tbody",
+    "td",
+    "tfoot",
+    "th",
+    "thead",
+    "tr",
+    "tt",
+    "u",
+    "ul",
+    "var",
+    "wbr",
+];
+
+/// The tag at the start of `after` (the text after a "<"): its name, lowercased with a "/"
+/// before it for an end tag, and the text after its ">". `None` unless it is a known element
+/// whose attributes are all `name=value` (quoted or not). Reading stops at the next "<", so a
+/// text of many "<" is read once, not once per "<".
+fn tag(after: &str) -> Option<(String, &str)> {
+    let b = after.as_bytes();
+    let mut i = usize::from(b.first() == Some(&b'/'));
+    let start = i;
+    while i < b.len() && b[i].is_ascii_alphanumeric() {
+        i += 1;
+    }
+    let name = after[start..i].to_ascii_lowercase();
+    if !TAGS.contains(&name.as_str()) {
+        return None;
+    }
+    let name = if start == 1 { format!("/{name}") } else { name };
+    loop {
+        let spaced = b.get(i).is_some_and(u8::is_ascii_whitespace);
+        while b.get(i).is_some_and(u8::is_ascii_whitespace) {
+            i += 1;
+        }
+        match b.get(i)? {
+            b'>' => return Some((name, &after[i + 1..])),
+            b'/' if b.get(i + 1) == Some(&b'>') => return Some((name, &after[i + 2..])),
+            c if spaced && (c.is_ascii_alphabetic() || *c == b'_' || *c == b':') => {}
+            _ => return None,
+        }
+        while b
+            .get(i)
+            .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b':' | b'.'))
+        {
+            i += 1;
+        }
+        while b.get(i).is_some_and(u8::is_ascii_whitespace) {
+            i += 1;
+        }
+        if b.get(i) != Some(&b'=') {
+            return None;
+        }
+        i += 1;
+        while b.get(i).is_some_and(u8::is_ascii_whitespace) {
+            i += 1;
+        }
+        match b.get(i)? {
+            q @ (b'"' | b'\'') => {
+                let q = *q;
+                i += 1;
+                while *b.get(i)? != q {
+                    if b[i] == b'<' {
+                        return None;
+                    }
+                    i += 1;
+                }
+                i += 1;
+            }
+            _ => {
+                let from = i;
+                while b
+                    .get(i)
+                    .is_some_and(|c| !c.is_ascii_whitespace() && !b"\"'<>=`".contains(c))
+                {
+                    i += 1;
+                }
+                if i == from {
+                    return None;
+                }
+            }
+        }
+    }
+}
+
 /// Drop tags, retain paragraph breaks, decode common and numeric entities. Text never becomes
 /// markup again; script/style blocks are discarded along with their contents.
 fn plain(mut s: &str) -> String {
@@ -627,15 +776,7 @@ fn plain(mut s: &str) -> String {
                 s = comment.split_once("-->").map_or("", |(_, tail)| tail);
                 continue;
             }
-            if after.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/')
-                && let Some((tag, tail)) = after.split_once('>')
-            {
-                let tag = tag
-                    .split(|c: char| c.is_ascii_whitespace())
-                    .next()
-                    .unwrap_or("")
-                    .trim_end_matches('/')
-                    .to_ascii_lowercase();
+            if let Some((tag, tail)) = tag(after) {
                 match tag.as_str() {
                     "script" => skip = Some("script"),
                     "style" => skip = Some("style"),
@@ -679,6 +820,47 @@ fn plain(mut s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{places, plain};
+
+    #[test]
+    fn only_real_tags_are_dropped_and_a_bare_less_than_is_text() {
+        assert_eq!(plain("a<b ise c>d olur"), "a<b ise c>d olur");
+        assert_eq!(plain("x < y ve y > z"), "x < y ve y > z");
+        assert_eq!(plain("3<5 ama 7>6"), "3<5 ama 7>6");
+        assert_eq!(
+            plain("<b>kalem</b> <i class=\"x\">tutmak</i>"),
+            "kalem tutmak"
+        );
+        assert_eq!(
+            plain("bir<br/>iki<BR >üç<p style='a:b'>dört"),
+            "bir\niki\nüç\ndört"
+        );
+        assert_eq!(plain("<a href=x.html>bağ</a>"), "bağ");
+        assert_eq!(plain("a<script>var x = 1 < 2;</script>b"), "ab");
+        assert_eq!(plain("<style>p{}</style>metin"), "metin");
+        assert_eq!(plain("<unknown>a"), "<unknown>a");
+    }
+
+    #[test]
+    fn many_unclosed_less_thans_are_read_in_linear_time() {
+        // 0.92 s at 400 KB before: each "<" looked for a ">" to the end of the text.
+        let text = "<b x".repeat(100_000) + ">";
+        let start = std::time::Instant::now();
+        let out = plain(&text);
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(200),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(out.starts_with("<b x<b x"));
+        let text = "a<b ".repeat(100_000) + ">";
+        let start = std::time::Instant::now();
+        plain(&text);
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(200),
+            "{:?}",
+            start.elapsed()
+        );
+    }
 
     #[test]
     fn entities_do_not_truncate_the_rest_of_the_text() {

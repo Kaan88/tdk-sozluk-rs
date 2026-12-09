@@ -159,7 +159,12 @@ pub enum Msg {
     Dict(download::Event),
     OzelDownload(download::OzelEvent),
     OzelIndex(u64, ozel::Index),
-    OzelLive(u64, String, Dict, Result<Vec<serde_json::Value>, String>),
+    OzelLive(
+        u64,
+        String,
+        Dict,
+        Result<Vec<serde_json::Value>, ozel::LiveError>,
+    ),
     OzelAudioFailed,
     /// The answer to the one request a speaker click makes for an entry of the old file: the
     /// word, the entry's number, and the live answer.
@@ -408,14 +413,20 @@ impl Sozluk {
         crate::lang::set(prefs.lang);
         let ix = Index::load();
         // A dictionary downloaded last time but not yet put in place goes in before it is opened.
-        if let Some(d) = data_dir.as_deref() {
+        // Not in a `--demo` run: it shares the data folder with a real Sözlük that may be running,
+        // whose files and downloads are its own to put in place or clean.
+        if let Some(d) = data_dir
+            .as_deref()
+            .filter(|_| !crate::prefs::DEMO.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            ozel::sweep_audio_files();
             download::install_pending(d);
             download::install_extra_pending(d, &download::REPLACED);
             download::install_extra_pending(d, &download::HISTORY);
             // The new dictionary, and the end of the old one once it is complete.
             download::install_extra_pending(d, &download::GTSY);
             download::retire_old(d);
-            download::clean_ozel_startup(d);
+            download::clean_startup(d);
             if prefs.ozel {
                 download::install_extra_pending(d, &download::OZEL);
             }
@@ -778,7 +789,7 @@ impl Sozluk {
                     .other
                     .rows
                     .iter()
-                    .any(|r| matches!(r.state, other::State::Missing | other::State::Failed))
+                    .any(|r| matches!(r.state, other::State::Missing | other::State::Failed(_)))
             {
                 self.other.reload(Some(w), self.prefs.ozel_mask, true);
             }
@@ -1701,6 +1712,7 @@ impl Sozluk {
             }
             Hit::Retry => {
                 self.live_blocked_until = None;
+                self.other.blocked_until = None;
                 self.live_error = None;
                 if let Some(w) = &self.current {
                     self.live_pending.remove(w);
@@ -2253,6 +2265,16 @@ fn rate_limit_block(error: &str, now: Instant) -> Option<Instant> {
     error.contains("429").then(|| now + Duration::from_secs(90))
 }
 
+impl Sozluk {
+    /// api.sozluk.gov.tr answered HTTP 429 at `now`: no lookup of either kind (the Güncel Türkçe
+    /// Sözlük's or the special dictionaries') asks it again before the wait is over.
+    fn block_live(&mut self, now: Instant) {
+        let until = rate_limit_block("429", now);
+        self.live_blocked_until = until;
+        self.other.blocked_until = until;
+    }
+}
+
 pub(crate) fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2463,12 +2485,17 @@ impl App for Sozluk {
                     self.rebuild_results();
                     cx.request_redraw_all();
                 }
-                if self.finish_ozel_delete() {
+                let deleted = self.finish_ozel_delete();
+                if self.finish_ozel_install() || deleted {
                     cx.request_redraw_all();
                 }
                 return;
             }
             Msg::OzelLive(id, w, d, answer) => {
+                // The special dictionaries ask the same host: its limit holds for every lookup.
+                if answer == Err(ozel::LiveError::Blocked) {
+                    self.block_live(Instant::now());
+                }
                 self.other.answer(id, &w, d, answer);
                 cx.request_redraw_all();
                 return;
@@ -2489,8 +2516,8 @@ impl App for Sozluk {
                     Err(e) => {
                         self.audio.failed(&w);
                         // The same limit the lookups keep.
-                        if let Some(until) = rate_limit_block(&e, Instant::now()) {
-                            self.live_blocked_until = Some(until);
+                        if rate_limit_block(&e, Instant::now()).is_some() {
+                            self.block_live(Instant::now());
                         }
                         self.toast(cx, tl("Ses çalınamadı", "Could not play audio"));
                     }
@@ -2527,8 +2554,8 @@ impl App for Sozluk {
                 }
             }
             Err(e) => {
-                if let Some(until) = rate_limit_block(&e, Instant::now()) {
-                    self.live_blocked_until = Some(until);
+                if rate_limit_block(&e, Instant::now()).is_some() {
+                    self.block_live(Instant::now());
                 }
                 if self.current.as_deref() == Some(w.as_str()) {
                     self.live_error = Some(e);

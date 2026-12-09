@@ -1,6 +1,9 @@
 //! TDK serves MPEG Layer III in `.wav` responses. Only bounded PCM goes to native players.
 
+use std::collections::VecDeque;
 use std::io::Cursor;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use symphonia::core::formats::{TrackType, probe::Hint};
 use symphonia::core::io::MediaSourceStream;
@@ -42,11 +45,107 @@ pub fn play_gts(code: &str) -> Result<(), String> {
     play_with(code, crate::dict::request)
 }
 
+/// The most recordings kept in memory for a second click (each at most a few hundred KB of PCM;
+/// [`MAX_SECONDS`] of stereo at 48 kHz is under 3 MB).
+const CACHED: usize = 8;
+
+/// The recordings played last, by URL (the two kinds of code share `/ses/`), newest last.
+static RECORDINGS: Mutex<VecDeque<(String, Arc<Vec<u8>>)>> = Mutex::new(VecDeque::new());
+
+/// Whether a recording is being fetched or played. A click meanwhile is dropped: the players do
+/// not queue, so two at once would talk over each other.
+static BUSY: AtomicBool = AtomicBool::new(false);
+
+struct Busy;
+
+impl Busy {
+    fn take() -> Option<Self> {
+        // Not `then_some(Self)`: a guard made and dropped there would let go of another's.
+        if BUSY.swap(true, Ordering::AcqRel) {
+            None
+        } else {
+            Some(Self)
+        }
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        BUSY.store(false, Ordering::Release);
+    }
+}
+
+fn cached(url: &str) -> Option<Arc<Vec<u8>>> {
+    let mut kept = RECORDINGS.lock().ok()?;
+    let i = kept.iter().position(|(u, _)| u == url)?;
+    let entry = kept.remove(i)?;
+    let wav = entry.1.clone();
+    kept.push_back(entry);
+    Some(wav)
+}
+
+fn keep(url: &str, wav: Arc<Vec<u8>>) {
+    if let Ok(mut kept) = RECORDINGS.lock() {
+        kept.retain(|(u, _)| u != url);
+        kept.push_back((url.to_string(), wav));
+        while kept.len() > CACHED {
+            kept.pop_front();
+        }
+    }
+}
+
 fn play_with(code: &str, ask: fn(&str) -> ureq::Request) -> Result<(), String> {
     let url = audio_url(code).ok_or("invalid audio code")?;
-    let reply = ask(&url).call().map_err(|e| e.to_string())?;
-    let bytes = read_limited(reply.into_reader(), MAX_INPUT)?;
-    play_wav(&playback_wav(bytes)?)
+    let Some(_busy) = Busy::take() else {
+        return Ok(());
+    };
+    let wav = match cached(&url) {
+        Some(wav) => wav,
+        None => {
+            let reply = ask(&url).call().map_err(|e| e.to_string())?;
+            let bytes = read_limited(reply.into_reader(), MAX_INPUT)?;
+            let wav = Arc::new(playback_wav(bytes)?);
+            keep(&url, wav.clone());
+            wav
+        }
+    };
+    play_wav(&wav)
+}
+
+/// The prefix of the files [`play_wav`] hands to the player.
+#[cfg_attr(windows, allow(dead_code))]
+const TEMP_PREFIX: &str = "sozluk-audio-";
+
+/// Deletes the recordings a crash left in the temporary folder. One older than a minute is no
+/// longer playing (a recording is at most [`MAX_SECONDS`] long). Nothing to do on Windows,
+/// which plays from memory.
+pub fn sweep_audio_files() {
+    #[cfg(not(windows))]
+    sweep_in(&std::env::temp_dir(), std::time::SystemTime::now());
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+fn sweep_in(dir: &std::path::Path, now: std::time::SystemTime) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !name.starts_with(TEMP_PREFIX) || !name.ends_with(".wav") {
+            continue;
+        }
+        let old = entry
+            .metadata()
+            .ok()
+            .filter(std::fs::Metadata::is_file)
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| now.duration_since(t).ok())
+            .is_some_and(|age| age > std::time::Duration::from_secs(60));
+        if old {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn playback_wav(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
@@ -202,7 +301,7 @@ fn play_wav(bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
     // afplay needs a path; aplay accepts one too. create_new keeps an existing file untouched.
     let name = format!(
-        "sozluk-audio-{}-{}.wav",
+        "{TEMP_PREFIX}{}-{}.wav",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -272,6 +371,65 @@ mod tests {
         let req = crate::dict::request(&audio_url("k0682").unwrap());
         assert_eq!(req.url(), "https://api.sozluk.gov.tr/ses/k0682.wav");
         assert_eq!(req.header("Origin"), Some("https://sozluk.gov.tr"));
+    }
+
+    #[test]
+    fn recordings_are_kept_for_a_second_click_and_the_oldest_go_first() {
+        let url = |i: usize| format!("https://api.sozluk.gov.tr/ses/cache-test-{i}.wav");
+        for i in 0..CACHED + 2 {
+            keep(&url(i), Arc::new(vec![i as u8]));
+        }
+        assert!(cached(&url(0)).is_none() && cached(&url(1)).is_none());
+        assert_eq!(*cached(&url(2)).unwrap(), [2]);
+        // Played again, it is the newest: the next one in pushes out the one after it.
+        keep(&url(99), Arc::new(vec![99]));
+        assert!(cached(&url(2)).is_some());
+        assert!(cached(&url(3)).is_none());
+        assert!(RECORDINGS.lock().unwrap().len() <= CACHED);
+    }
+
+    #[test]
+    fn a_click_while_one_plays_is_dropped_not_overlapped() {
+        let first = Busy::take().unwrap();
+        assert!(Busy::take().is_none());
+        // Not even fetched: an invalid code would fail, a dropped click does not.
+        assert_eq!(
+            play_with("k0682", |_| panic!("no request while busy")),
+            Ok(())
+        );
+        drop(first);
+        assert!(Busy::take().is_some());
+    }
+
+    #[test]
+    fn stale_recordings_in_the_temporary_folder_are_swept() {
+        let dir = std::env::temp_dir().join(format!("sozluk-audio-sweep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let names = [
+            format!("{TEMP_PREFIX}1-2.wav"),
+            format!("{TEMP_PREFIX}3-4.wav"),
+            "other.wav".to_string(),
+        ];
+        for n in &names {
+            std::fs::write(dir.join(n), b"x").unwrap();
+        }
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        for n in [&names[0], &names[2]] {
+            std::fs::File::options()
+                .write(true)
+                .open(dir.join(n))
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        sweep_in(&dir, std::time::SystemTime::now());
+        assert!(!dir.join(&names[0]).exists(), "an old recording goes");
+        assert!(
+            dir.join(&names[1]).exists(),
+            "one that may be playing stays"
+        );
+        assert!(dir.join(&names[2]).exists(), "another program's file stays");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

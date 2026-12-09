@@ -77,12 +77,12 @@ fn published_positive_and_negative_then_seed_then_live_and_expiry() {
     let f = Fixture::new("order");
     let a = Dict::Ads;
     let st = Store::open(&f.0);
-    let get = |word, d| st.lookup(word, d).unwrap().unwrap();
+    let get = |word, d| st.lookup(word, d).unwrap();
     let live = json!([
         {"sozum":"kalem tutmak","anlami":"live"},
         {"sozum":"bukalemun gibi olmak","anlami":"also live"},
     ]);
-    assert!(st.lookup("kalem", a).unwrap().is_none());
+    assert!(st.lookup("kalem", a).is_none());
     st.remember("kalem", a, live.as_array().unwrap());
     assert_eq!(&get("kalem", a).records, live.as_array().unwrap());
     f.seed(
@@ -125,10 +125,7 @@ fn published_positive_and_negative_then_seed_then_live_and_expiry() {
     f.seed(Dict::Kisi, "Âlim", Some("kağıt"), json!([{"ad":"Âlim"}]));
     assert_eq!(get("kağıt", Dict::Kisi).records[0]["ad"], "Âlim");
     f.seed(Dict::Ds, "kalem", Some("kalem"), json!([{"madde":"kalem"}]));
-    assert!(
-        st.lookup("kalem", Dict::Ds).unwrap().is_none(),
-        "no seed for DS"
-    );
+    assert!(st.lookup("kalem", Dict::Ds).is_none(), "no seed for DS");
     st.remember("kalem", Dict::Ds, &[]);
     assert!(get("kalem", Dict::Ds).records.is_empty());
     st.cache
@@ -139,7 +136,7 @@ fn published_positive_and_negative_then_seed_then_live_and_expiry() {
             [],
         )
         .unwrap();
-    assert!(st.lookup("kalem", Dict::Ds).unwrap().is_none());
+    assert!(st.lookup("kalem", Dict::Ds).is_none());
     assert!(st.cached("kalem", a).is_some(), "positive is not expired");
 }
 
@@ -151,7 +148,7 @@ fn seed_requires_search_text_and_does_not_expand_unrelated_records() {
         f.seed(d, head, search, json!([{"sozum":head, "anlami":"kalem"}]));
     }
     let store = Store::open(&f.0);
-    assert!(store.lookup("kalem", d).unwrap().is_none());
+    assert!(store.lookup("kalem", d).is_none());
     f.seed(
         d,
         "Örnekler",
@@ -161,7 +158,7 @@ fn seed_requires_search_text_and_does_not_expand_unrelated_records() {
             {"sozum":"bukalemun","anlami":"kâğıt kalem"},
         ]),
     );
-    let answer = store.lookup("kâğıt/kalem", d).unwrap().unwrap();
+    let answer = store.lookup("kâğıt/kalem", d).unwrap();
     assert!(answer.historical);
     assert_eq!(answer.records, [json!({"sozum":"KÂĞIT—KALEM"})]);
 }
@@ -172,14 +169,11 @@ fn display_keys_are_exact_in_snapshot_cache_and_previews() {
     let d = Dict::Ds;
     f.snapshot("deniz", d, json!([]), "2026-11-30");
     let st = Store::open(&f.0);
-    assert!(st.lookup("Deniz", d).unwrap().is_none());
-    assert!(st.lookup("deniz", d).unwrap().unwrap().records.is_empty());
+    assert!(st.lookup("Deniz", d).is_none());
+    assert!(st.lookup("deniz", d).unwrap().records.is_empty());
     st.remember("Deniz", d, &[json!({"madde":"Deniz","anlam":"name"})]);
     assert!(st.cached("deniz", d).is_none());
-    assert_eq!(
-        st.lookup("Deniz", d).unwrap().unwrap().records[0]["anlam"],
-        "name"
-    );
+    assert_eq!(st.lookup("Deniz", d).unwrap().records[0]["anlam"], "name");
     f.snapshot(
         "Deniz",
         d,
@@ -477,7 +471,7 @@ fn real_payloads_keep_dictionary_specific_fields_and_layout_content() {
     f.words(&words);
     let store = Store::open(&f.0);
     let rendered = |word, d| {
-        let answer = store.lookup(word, d).unwrap().unwrap();
+        let answer = store.lookup(word, d).unwrap();
         answer
             .records
             .iter()
@@ -560,13 +554,7 @@ fn real_payloads_keep_dictionary_specific_fields_and_layout_content() {
             .iter()
             .all(|l| l.text.ends_with("\n2. Çok, bol.") || l.text.ends_with("\n2. Çok bol."))
     );
-    assert!(
-        store
-            .lookup("deniz", Dict::Kisi)
-            .unwrap()
-            .unwrap()
-            .historical
-    );
+    assert!(store.lookup("deniz", Dict::Kisi).unwrap().historical);
     let etymology = rendered("elma", Dict::Etms);
     assert_eq!(etymology[0].head, "elma");
     assert!(
@@ -825,4 +813,157 @@ fn tarama_splits_numbered_senses_onto_lines() {
         &json!({"kelime":"aba","tarama":[{"kelime":"aba","anlam":"1. Ana. 2. Nine, anneanne."}]}),
     );
     assert_eq!(e.lines[0].text, "1. Ana.\n2. Nine, anneanne.");
+}
+
+#[test]
+fn an_unreadable_snapshot_row_falls_back_instead_of_failing() {
+    let f = Fixture::new("bad-row");
+    let d = Dict::Ds;
+    let c = Connection::open(f.0.join("ozel.sqlite")).unwrap();
+    c.execute(
+        "INSERT INTO ozel VALUES ('kalem', 'ds', 'ok', x'00ff00ff', 'x')",
+        [],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO ozel VALUES ('defter', 'ds', 'weird', NULL, 'x')",
+        [],
+    )
+    .unwrap();
+    drop(c);
+    let st = Store::open(&f.0);
+    // No answer, so the window asks TDK (the row is logged), not "TDK cannot be reached".
+    assert!(st.lookup("kalem", d).is_none());
+    assert!(st.lookup("defter", d).is_none());
+    // The live cache still answers under it.
+    st.remember("kalem", d, &[json!({"madde":"kalem"})]);
+    assert_eq!(st.lookup("kalem", d).unwrap().records.len(), 1);
+}
+
+#[test]
+fn live_answers_are_sorted_into_found_not_found_blocked_unreachable_and_errors() {
+    assert_eq!(
+        reply_records(br#"[{"madde":"kalem"}]"#),
+        Ok(vec![json!({"madde":"kalem"})])
+    );
+    assert_eq!(reply_records(b"[]"), Ok(vec![]));
+    // The old endpoints' not-found shape: not in this dictionary.
+    assert_eq!(
+        reply_records(r#"{"error":"Sonuç bulunamadı"}"#.as_bytes()),
+        Ok(vec![])
+    );
+    for bad in [&b"<html>502 Bad Gateway</html>"[..], b"{}", b"[1]", b"null"] {
+        assert!(matches!(reply_records(bad), Err(LiveError::Answer(_))));
+    }
+    let transport = ureq::get("http://127.0.0.1:9/").call();
+    assert!(matches!(
+        classify(transport),
+        Err(LiveError::Unreachable(_))
+    ));
+    let status = |code: u16, body: &str| {
+        let r = ureq::Response::new(code, "x", body).unwrap();
+        ureq::Error::Status(code, r)
+    };
+    assert_eq!(classify(Err(status(429, ""))), Err(LiveError::Blocked));
+    assert_eq!(classify(Err(status(404, r#"{"error":"yok"}"#))), Ok(vec![]));
+    assert_eq!(
+        classify(Err(status(404, "<html>Not Found</html>"))),
+        Err(LiveError::Answer("HTTP 404".into()))
+    );
+    assert_eq!(
+        classify(Err(status(500, r#"{"error":"x"}"#))),
+        Err(LiveError::Answer("HTTP 500".into()))
+    );
+    let ok = ureq::Response::new(200, "OK", r#"{"error":"Sonuç bulunamadı"}"#).unwrap();
+    assert_eq!(classify(Ok(ok)), Ok(vec![]));
+    let html = ureq::Response::new(200, "OK", "<html></html>").unwrap();
+    assert!(matches!(classify(Ok(html)), Err(LiveError::Answer(_))));
+    assert_eq!(LiveError::Blocked.to_string(), "HTTP 429");
+}
+
+#[test]
+fn the_seed_token_table_finds_what_the_scan_finds() {
+    let f = Fixture::new("seed-tokens");
+    let d = Dict::Ads;
+    for (head, search) in [
+        ("eli kalem tutmak", "eli kalem tutmak"),
+        ("bukalemun gibi", "bukalemun gibi olmak"),
+        ("kâğıt kalem", "kağıt kalem"),
+        ("kalemi kırmak", "kalemi kırmak"),
+    ] {
+        f.seed(d, head, Some(search), json!([{"sozum": head}]));
+    }
+    f.seed(Dict::Kisi, "Kalem", Some("kalem"), json!([{"ad": "Kalem"}]));
+    let scan = Store::open(&f.0);
+    let mut indexed = Store::open(&f.0);
+    let mut index = Index::load(&f.0.join("ozel.sqlite")).unwrap();
+    indexed.set_tokens(index.take_tokens().unwrap());
+    assert!(index.take_tokens().is_none());
+    for (word, d) in [
+        ("kalem", d),
+        ("Kalem", d),
+        ("kalem tutmak", d),
+        ("kâğıt kalem", d),
+        ("bukalemun", d),
+        ("kalemi", d),
+        ("kale", d),
+        ("yok", d),
+        ("kalem", Dict::Kisi),
+    ] {
+        let records = |st: &Store| st.lookup(word, d).map(|a| a.records);
+        assert_eq!(records(&scan), records(&indexed), "{word}");
+    }
+    assert_eq!(indexed.lookup("kalem", d).unwrap().records.len(), 2);
+    assert!(indexed.lookup("kale", d).is_none());
+}
+
+#[test]
+fn the_live_cache_drops_expired_negatives_and_keeps_the_newest_rows() {
+    let f = Fixture::new("prune");
+    // Not through `Store::open`, whose own pruning worker could run in the middle of this.
+    let c = Connection::open(f.0.join("live-cache.sqlite")).unwrap();
+    c.execute_batch(&format!(
+        "CREATE TABLE ozel_live(word TEXT, dictionary TEXT, status TEXT, json TEXT,
+           fetched TEXT, PRIMARY KEY(word, dictionary));
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {})
+         INSERT INTO ozel_live SELECT 'w' || i, 'ds', 'ok', '[]',
+           datetime('now', '-' || i || ' minutes') FROM n;
+         INSERT INTO ozel_live VALUES ('eski', 'ads', 'notfound', '[]', datetime('now', '-2 days'));
+         INSERT INTO ozel_live VALUES ('yeni', 'ads', 'notfound', '[]', datetime('now'));",
+        CACHE_ROWS + 10
+    ))
+    .unwrap();
+    let path = f.0.join("live-cache.sqlite");
+    assert_eq!(prune_cache(&path).unwrap(), 1 + 11);
+    let count = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(count("SELECT COUNT(*) FROM ozel_live"), CACHE_ROWS);
+    assert_eq!(
+        count("SELECT COUNT(*) FROM ozel_live WHERE word = 'eski'"),
+        0
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM ozel_live WHERE word = 'yeni'"),
+        1
+    );
+    assert_eq!(count("SELECT COUNT(*) FROM ozel_live WHERE word = 'w1'"), 1);
+    assert_eq!(
+        count(&format!(
+            "SELECT COUNT(*) FROM ozel_live WHERE word = 'w{}'",
+            CACHE_ROWS + 10
+        )),
+        0
+    );
+    assert_eq!(prune_cache(&path).unwrap(), 0);
+}
+
+#[test]
+fn a_stored_answer_unpacks_only_up_to_the_cap() {
+    let pack = |len: usize| {
+        let mut z = ZlibEncoder::new(Vec::new(), Compression::fast());
+        z.write_all(&vec![b' '; len]).unwrap();
+        z.finish().unwrap()
+    };
+    assert_eq!(crate::dict::inflate(&pack(1000)).unwrap().len(), 1000);
+    assert!(crate::dict::inflate(&pack((MAX_REPLY + 1) as usize)).is_none());
+    assert!(crate::dict::inflate(b"not zlib").is_none());
 }

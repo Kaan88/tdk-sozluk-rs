@@ -205,11 +205,43 @@ fn source(s: &Sozluk, pending: bool) -> String {
     }
 }
 
-fn flags(rows: &[Row]) -> (bool, bool) {
+/// Whether a live lookup is under way, and what to say of one that failed (TDK's limit first,
+/// then an answer that did not read, then the network).
+fn flags(rows: &[Row]) -> (bool, Option<String>) {
+    let failure = |rank: fn(&ozel::LiveError) -> bool| {
+        rows.iter().find_map(|r| match &r.state {
+            State::Failed(e) if rank(e) => Some(e.clone()),
+            _ => None,
+        })
+    };
+    let failed = failure(|e| *e == ozel::LiveError::Blocked)
+        .or_else(|| failure(|e| matches!(e, ozel::LiveError::Answer(_))))
+        .or_else(|| failure(|_| true));
     (
         rows.iter().any(|r| matches!(r.state, State::Pending)),
-        rows.iter().any(|r| matches!(r.state, State::Failed)),
+        failed.map(|e| failure_text(&e)),
     )
+}
+
+/// A failed live lookup, for the reader.
+fn failure_text(e: &ozel::LiveError) -> String {
+    match e {
+        ozel::LiveError::Blocked => tl(
+            "TDK bir süre beklemeyi istedi; birazdan yeniden deneyin.",
+            "TDK asked us to wait; try again shortly.",
+        )
+        .to_string(),
+        ozel::LiveError::Unreachable(_) => tl(
+            "TDK'ye şu an ulaşılamıyor.",
+            "TDK cannot be reached right now.",
+        )
+        .to_string(),
+        ozel::LiveError::Answer(why) => tf!(
+            "TDK'nin yanıtı okunamadı ({}).",
+            "TDK's answer could not be read ({}).",
+            why
+        ),
+    }
 }
 
 fn pending_hint() -> (&'static str, &'static str) {
@@ -228,7 +260,13 @@ fn pending_inline(p: &mut Painter, width: f32) -> Option<f32> {
     (x + Link::new(site).measure(p) <= width).then_some(x)
 }
 
-fn live_status(g: &mut Pg<'_>, p: &mut Painter, r: Rect, pending: bool, failed: bool) -> f32 {
+fn live_status(
+    g: &mut Pg<'_>,
+    p: &mut Painter,
+    r: Rect,
+    pending: bool,
+    failed: Option<&str>,
+) -> f32 {
     let pal = g.c.pal;
     let mut y = r.y + 8.0;
     let (hint, site) = pending_hint();
@@ -248,32 +286,23 @@ fn live_status(g: &mut Pg<'_>, p: &mut Painter, r: Rect, pending: bool, failed: 
             ),
             pal.muted,
         ) + 5.0;
-        if !failed && let Some(x) = pending_inline(p, r.w) {
+        if failed.is_none()
+            && let Some(x) = pending_inline(p, r.w)
+        {
             p.text(Face::Ui, 12.5, r.x, y + 11.0, hint, pal.muted, x);
             action(g, p, r.x + x, y, r.w - x, site, Hit::OzelSite);
             return y + 30.0 - r.y;
         }
         y += p.paragraph(Face::Ui, 12.5, r.x, y, r.w, hint, pal.muted) + 2.0;
     }
-    if failed {
-        y += p.paragraph(
-            Face::Ui,
-            12.5,
-            r.x,
-            y,
-            r.w,
-            tl(
-                "TDK'ye şu an ulaşılamıyor.",
-                "TDK cannot be reached right now.",
-            ),
-            pal.muted,
-        ) + 4.0;
+    if let Some(failed) = failed {
+        y += p.paragraph(Face::Ui, 12.5, r.x, y, r.w, failed, pal.muted) + 4.0;
     }
     action(g, p, r.x, y, r.w, site, Hit::OzelSite);
     y + 30.0 - r.y
 }
 
-fn live_height(p: &mut Painter, width: f32, pending: bool, failed: bool) -> f32 {
+fn live_height(p: &mut Painter, width: f32, pending: bool, failed: Option<&str>) -> f32 {
     let mut h = 38.0;
     if pending {
         h += p.paragraph_height(
@@ -285,21 +314,13 @@ fn live_height(p: &mut Painter, width: f32, pending: bool, failed: bool) -> f32 
                 "This word is not cached yet. Asking TDK… (up to 30 s)",
             ),
         ) + 5.0;
-        if !failed && pending_inline(p, width).is_some() {
+        if failed.is_none() && pending_inline(p, width).is_some() {
             return h;
         }
         h += p.paragraph_height(Face::Ui, 12.5, width, pending_hint().0) + 2.0;
     }
-    if failed {
-        h += p.paragraph_height(
-            Face::Ui,
-            12.5,
-            width,
-            tl(
-                "TDK'ye şu an ulaşılamıyor.",
-                "TDK cannot be reached right now.",
-            ),
-        ) + 4.0;
+    if let Some(failed) = failed {
+        h += p.paragraph_height(Face::Ui, 12.5, width, failed) + 4.0;
     }
     h
 }
@@ -310,7 +331,8 @@ pub(super) fn card(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, mut r: Rect) -> 
     }
     let (pending, failed) = flags(&s.other.rows);
     let rows: Vec<_> = s.other.rows.iter().filter(|r| r.count() > 0).collect();
-    if rows.is_empty() && !pending && !failed {
+    let failed = failed.as_deref();
+    if rows.is_empty() && !pending && failed.is_none() {
         return 0.0;
     }
     let pal = g.c.pal;
@@ -326,7 +348,7 @@ pub(super) fn card(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, mut r: Rect) -> 
                 Style::Card,
             );
     }
-    if pending || failed {
+    if pending || failed.is_some() {
         r.h += live_height(p, r.w - 28.0, pending, failed);
     }
     p.frame(r, 8.0, pal.popup, pal.line);
@@ -371,7 +393,7 @@ pub(super) fn card(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, mut r: Rect) -> 
             Style::Card,
         );
     }
-    if pending || failed {
+    if pending || failed.is_some() {
         rule(p, pal.line, r.x + 1.0, y, r.w - 2.0);
         live_status(
             g,
@@ -739,6 +761,7 @@ pub(super) fn scoped(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, r: Rect) -> f3
     let count = s.other.rows.iter().map(Row::count).sum::<usize>();
     let active = s.other.rows.iter().filter(|r| r.count() > 0).count();
     let (pending, failed) = flags(&s.other.rows);
+    let failed = failed.as_deref();
     let meta = match scope {
         Scope::One(Dict::Ads) => tf!(
             "{} söz · içinde “{word}” geçenler",
@@ -797,7 +820,7 @@ pub(super) fn scoped(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, r: Rect) -> f3
             },
         );
     }
-    if pending || failed {
+    if pending || failed.is_some() {
         y += live_status(g, p, Rect::new(r.x, y, r.w, 0.0), pending, failed);
     } else if count == 0 {
         let missing = s

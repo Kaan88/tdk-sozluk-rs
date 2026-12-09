@@ -23,7 +23,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -132,7 +132,7 @@ pub fn install(dir: &Path) -> Result<Snapshot, String> {
         }
         return Err(e.to_string());
     }
-    let _ = std::fs::write(dir.join("gts-snapshot.json"), record(&snap));
+    let _ = mdshared_app::settings::write_atomic(&dir.join("gts-snapshot.json"), &record(&snap));
     let _ = std::fs::remove_file(dir.join("gts.sqlite.new.json"));
     Ok(snap)
 }
@@ -142,12 +142,41 @@ pub fn install_pending(dir: &Path) -> Option<Snapshot> {
     pending(dir).and_then(|_| install(dir).ok())
 }
 
+/// The whole of `status.json`, which is a few hundred bytes.
+const STATUS_DEADLINE: Duration = Duration::from_secs(60);
+/// The whole of one download. The largest (`gtsy.sqlite.gz`) is about 30 MB: this is time for it
+/// at 16 KB/s. A connection that stalls stops sooner, at the read timeout.
+const FILE_DEADLINE: Duration = Duration::from_secs(30 * 60);
+
+/// The server answers each file itself (no redirect), so none is followed: an answer that
+/// sends the download elsewhere is an error, not a second request to somewhere unknown.
 fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .user_agent(&user_agent())
         .timeout_connect(Duration::from_secs(20))
         .timeout_read(Duration::from_secs(60))
+        .redirects(0)
         .build()
+}
+
+/// A download's body as [`open_download`] gives it.
+type Body = Counting<Box<dyn Read + Send>, fn(u64) -> bool>;
+
+/// Opens a download: the body (stopped at [`FILE_DEADLINE`]) and its length when the server
+/// said.
+fn open_download(name: &str) -> Result<(Body, Option<u64>), String> {
+    let resp = agent()
+        .get(&format!("{BASE}/{name}"))
+        .call()
+        .map_err(status_of)?;
+    let total = resp
+        .header("Content-Length")
+        .and_then(|v| v.parse::<u64>().ok());
+    let keep_going: fn(u64) -> bool = |_| true;
+    Ok((
+        Counting::new(Box::new(resp.into_reader()), keep_going),
+        total,
+    ))
 }
 
 fn status_of(e: ureq::Error) -> String {
@@ -161,6 +190,7 @@ fn status_of(e: ureq::Error) -> String {
 fn remote() -> Result<(Snapshot, String), String> {
     let body = agent()
         .get(&format!("{BASE}/status.json"))
+        .timeout(STATUS_DEADLINE)
         .call()
         .map_err(status_of)?
         .into_string()
@@ -170,30 +200,152 @@ fn remote() -> Result<(Snapshot, String), String> {
     Ok((snap, body))
 }
 
-/// Counts the bytes read through it.
+/// A download's body: counts the bytes read through it and tells `tell` (which says `false`
+/// when nobody wants the download any more: the window is gone), and stops at its deadline.
 struct Counting<R, F> {
     inner: R,
     read: u64,
     tell: F,
+    deadline: Instant,
 }
 
-impl<R: Read, F: FnMut(u64)> Read for Counting<R, F> {
+impl<R, F> Counting<R, F> {
+    fn new(inner: R, tell: F) -> Self {
+        Self {
+            inner,
+            read: 0,
+            tell,
+            deadline: Instant::now() + FILE_DEADLINE,
+        }
+    }
+
+    fn telling<G>(self, tell: G) -> Counting<R, G> {
+        Counting {
+            inner: self.inner,
+            read: self.read,
+            tell,
+            deadline: self.deadline,
+        }
+    }
+}
+
+/// Why a download stopped although the bytes so far were fine: the caller gave up.
+const GIVEN_UP: &str = "the window was closed";
+
+impl<R: Read, F: FnMut(u64) -> bool> Read for Counting<R, F> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if Instant::now() >= self.deadline {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the download took too long",
+            ));
+        }
         let n = self.inner.read(buf)?;
         self.read += n as u64;
-        (self.tell)(self.read);
+        if !(self.tell)(self.read) {
+            return Err(std::io::Error::other(GIVEN_UP));
+        }
         Ok(n)
     }
 }
 
+/// Why a download did not become a file.
+#[derive(Debug, PartialEq, Eq)]
+enum Failure {
+    /// The bytes are wrong: not gzip, too large, another checksum, not the database. Asking
+    /// again for the same published file gives the same bytes.
+    Bad(String),
+    /// The connection, the disk or the caller: the same file may come through next time.
+    Retry(String),
+}
+
+impl Failure {
+    fn why(self) -> String {
+        match self {
+            Self::Bad(why) | Self::Retry(why) => why,
+        }
+    }
+}
+
+impl From<Failure> for String {
+    fn from(f: Failure) -> Self {
+        f.why()
+    }
+}
+
+/// Remembers whether a read error came from the download itself (the connection), not from the
+/// gzip decoder reading it.
+/// Also whether the download began as gzip does (its first two bytes, `1f 8b`).
+struct Source<'a, R> {
+    inner: R,
+    seen: &'a std::cell::Cell<Seen>,
+}
+
+/// What [`Source`] saw of a download.
+#[derive(Clone, Copy, Default)]
+struct Seen {
+    /// The download itself failed (the connection, or the caller gave up).
+    failed: bool,
+    /// The first bytes, as many as came (up to two).
+    head: [u8; 2],
+    len: usize,
+}
+
+impl Seen {
+    fn gzip(self) -> bool {
+        self.len == 2 && self.head == [0x1f, 0x8b]
+    }
+}
+
+impl<R: Read> Read for Source<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let mut seen = self.seen.get();
+        let result = self.inner.read(buf);
+        match &result {
+            Ok(n) => {
+                for &b in &buf[..*n] {
+                    if seen.len == 2 {
+                        break;
+                    }
+                    seen.head[seen.len] = b;
+                    seen.len += 1;
+                }
+            }
+            Err(_) => seen.failed = true,
+        }
+        self.seen.set(seen);
+        result
+    }
+}
+
+/// Words a read error of an unpacking download: the connection's own, or the decoder's.
+fn read_failure(e: &std::io::Error, seen: Seen) -> Failure {
+    if seen.failed {
+        if e.to_string() == GIVEN_UP {
+            return Failure::Retry(GIVEN_UP.into());
+        }
+        Failure::Retry(format!("the download broke off: {e}"))
+    } else if e.kind() == std::io::ErrorKind::UnexpectedEof && seen.gzip() {
+        // A stream that ends in the middle: a connection closed early as much as a bad file.
+        Failure::Retry(format!("the download ended early: {e}"))
+    } else {
+        Failure::Bad(format!("the file is not a valid gzip'd database: {e}"))
+    }
+}
+
 /// Unpacks a gzip'd database from `gz` and checks that its SHA-256 is `sha256`. Gives the
-/// database's bytes, or why not: not gzip, larger than `max`, or another checksum.
+/// database's bytes, or why not: the download broke off, not gzip, larger than `max`, or
+/// another checksum.
 pub fn unpack(gz: impl Read, sha256: &str, max: u64) -> Result<Vec<u8>, String> {
+    let seen = std::cell::Cell::new(Seen::default());
     let mut out = Vec::new();
-    flate2::read::GzDecoder::new(gz)
-        .take(max + 1)
-        .read_to_end(&mut out)
-        .map_err(|e| format!("not a gzip'd file: {e}"))?;
+    flate2::read::GzDecoder::new(Source {
+        inner: gz,
+        seen: &seen,
+    })
+    .take(max + 1)
+    .read_to_end(&mut out)
+    .map_err(|e| read_failure(&e, seen.get()).why())?;
     if out.len() as u64 > max {
         return Err("the file is larger than a dictionary can be".into());
     }
@@ -238,7 +390,8 @@ pub fn keep(dir: &Path, bytes: &[u8], snap: &Snapshot) -> Result<(), String> {
         return Err(e);
     }
     std::fs::rename(&part, &new).map_err(|e| e.to_string())?;
-    std::fs::write(dir.join("gts.sqlite.new.json"), record(snap)).map_err(|e| e.to_string())
+    mdshared_app::settings::write_atomic(&dir.join("gts.sqlite.new.json"), &record(snap))
+        .map_err(|e| e.to_string())
 }
 
 /// The worker: asks for the newest snapshot and, unless it is the one installed (or already
@@ -276,19 +429,8 @@ fn fetch(
     if let Err(why) = fetch_gtsy(
         dir,
         status,
-        |n, total| {
-            send(Event::Progress(n, total));
-        },
-        || {
-            let resp = agent()
-                .get(&format!("{BASE}/{}.gz", GTSY.file))
-                .call()
-                .map_err(status_of)?;
-            let total = resp
-                .header("Content-Length")
-                .and_then(|v| v.parse::<u64>().ok());
-            Ok((resp.into_reader(), total))
-        },
+        |n, total| send(Event::Progress(n, total)),
+        || open_download(&format!("{}.gz", GTSY.file)),
     ) {
         send(Event::GtsyFailed(why));
     }
@@ -314,25 +456,16 @@ fn fetch_main(dir: &Path, send: &dyn Fn(Event) -> bool, snap: Snapshot) -> Resul
     if pending(dir).as_ref() == Some(&snap) {
         return Ok(Event::Ready(snap));
     }
-    let resp = agent()
-        .get(&format!("{BASE}/gts.sqlite.gz"))
-        .call()
-        .map_err(status_of)?;
-    let total = resp
-        .header("Content-Length")
-        .and_then(|v| v.parse::<u64>().ok());
+    let (body, total) = open_download("gts.sqlite.gz")?;
     let mut told = 0u64;
-    let counting = Counting {
-        inner: resp.into_reader(),
-        read: 0,
-        tell: |n: u64| {
-            // A report every half megabyte is plenty for a progress bar.
-            if n >= told + (1 << 19) {
-                told = n;
-                send(Event::Progress(n, total));
-            }
-        },
-    };
+    let counting = body.telling(|n: u64| {
+        // A report every half megabyte is plenty for a progress bar.
+        if n >= told + (1 << 19) {
+            told = n;
+            return send(Event::Progress(n, total));
+        }
+        true
+    });
     let bytes = unpack(counting, &snap.sha256, MAX_UNPACKED)?;
     keep(dir, &bytes, &snap)?;
     Ok(Event::Ready(snap))
@@ -454,13 +587,14 @@ pub fn keep_extra(dir: &Path, x: &Extra, bytes: &[u8], sha256: &str) -> Result<(
         return Err(e);
     }
     std::fs::rename(&part, x.path(dir, ".new")).map_err(|e| e.to_string())?;
-    std::fs::write(x.path(dir, ".new.json"), extra_record(sha256)).map_err(|e| e.to_string())
+    mdshared_app::settings::write_atomic(&x.path(dir, ".new.json"), &extra_record(sha256))
+        .map_err(|e| e.to_string())
 }
 
 /// Puts the waiting `<file>.new` in place. Nothing may hold the file open.
 pub fn install_extra(dir: &Path, x: &Extra) -> Result<String, String> {
     let sha256 = extra_pending(dir, x).ok_or("no downloaded file is waiting")?;
-    let record = std::fs::read(x.path(dir, ".new.json")).map_err(|e| e.to_string())?;
+    let record = std::fs::read_to_string(x.path(dir, ".new.json")).map_err(|e| e.to_string())?;
     let (db, new, prev) = (x.path(dir, ""), x.path(dir, ".new"), x.path(dir, ".prev"));
     if db.exists() {
         std::fs::rename(&db, &prev).map_err(|e| e.to_string())?;
@@ -472,7 +606,10 @@ pub fn install_extra(dir: &Path, x: &Extra) -> Result<String, String> {
         return Err(e.to_string());
     }
     let _ = std::fs::remove_file(&prev);
-    let _ = std::fs::write(dir.join(format!("{}-snapshot.json", x.stem)), record);
+    let _ = mdshared_app::settings::write_atomic(
+        &dir.join(format!("{}-snapshot.json", x.stem)),
+        &record,
+    );
     let _ = std::fs::remove_file(x.path(dir, ".new.json"));
     Ok(sha256)
 }
@@ -489,11 +626,8 @@ fn fetch_extra(dir: &Path, x: &Extra, sha256: &str) -> Result<(), String> {
     {
         return Ok(());
     }
-    let resp = agent()
-        .get(&format!("{BASE}/{}.gz", x.file))
-        .call()
-        .map_err(status_of)?;
-    let bytes = unpack(resp.into_reader(), sha256, MAX_EXTRA)?;
+    let (body, _) = open_download(&format!("{}.gz", x.file))?;
+    let bytes = unpack(body, sha256, MAX_EXTRA)?;
     keep_extra(dir, x, &bytes, sha256)
 }
 
@@ -600,9 +734,47 @@ fn remove_if_present(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Called once before opening the snapshot, even when the dictionaries are switched off.
-pub fn clean_ozel_startup(dir: &Path) {
-    let _ = remove_if_present(&OZEL.path(dir, ".download"));
+/// The partial downloads a run may leave behind, one per file the worker fetches.
+const PARTIALS: [&str; 5] = [
+    "gts.sqlite.download",
+    "gtsy.sqlite.download",
+    "replaced.sqlite.download",
+    "history.sqlite.download",
+    "ozel.sqlite.download",
+];
+
+/// A partial younger than this may be one another Sözlük is writing right now (one started
+/// with `--demo` shares the data folder, and an older version takes no lock): it is left alone.
+/// A download writes as it goes, so a live one is never this old.
+const PARTIAL_IDLE: Duration = Duration::from_secs(10 * 60);
+
+/// Whether the partial at `path` is in use: another process holds the lock a download takes
+/// while it writes, or it was written to within [`PARTIAL_IDLE`].
+fn partial_in_use(path: &Path, now: std::time::SystemTime) -> bool {
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    if matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)) {
+        return true;
+    }
+    let _ = file.unlock();
+    file.metadata()
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| now.duration_since(t).map_or(true, |age| age < PARTIAL_IDLE))
+}
+
+/// Called once at start, before the databases are opened, even when the dictionaries are
+/// switched off: deletes the partial downloads a crash or a closed window left, never one that
+/// is being written ([`partial_in_use`]), and the specialised snapshot's `.prev` beside an
+/// installed file.
+pub fn clean_startup(dir: &Path) {
+    let now = std::time::SystemTime::now();
+    for name in PARTIALS {
+        let path = dir.join(name);
+        if path.is_file() && !partial_in_use(&path, now) {
+            let _ = remove_if_present(&path);
+        }
+    }
     if OZEL.path(dir, "").is_file() {
         let _ = remove_if_present(&OZEL.path(dir, ".prev"));
     }
@@ -661,24 +833,9 @@ pub fn run_ozel(
     let result = status
         .unwrap_or_else(|| remote().map(|(_, status)| status))
         .and_then(|status| {
-            fetch_ozel(
-                dir,
-                &status,
-                &allowed,
-                |progress| {
-                    send(progress);
-                },
-                || {
-                    let response = agent()
-                        .get(&format!("{BASE}/{}.gz", OZEL.file))
-                        .call()
-                        .map_err(status_of)?;
-                    let len = response
-                        .header("Content-Length")
-                        .and_then(|v| v.parse().ok());
-                    Ok((response.into_reader(), len))
-                },
-            )
+            fetch_ozel(dir, &status, &allowed, send, || {
+                open_download(&format!("{}.gz", OZEL.file))
+            })
         });
     let event = if allowed() {
         result.unwrap_or_else(OzelEvent::Failed)
@@ -692,7 +849,7 @@ fn fetch_ozel<R: Read>(
     dir: &Path,
     status: &str,
     allowed: &dyn Fn() -> bool,
-    tell: impl Fn(OzelEvent),
+    tell: impl Fn(OzelEvent) -> bool,
     get: impl FnOnce() -> Result<(R, Option<u64>), String>,
 ) -> Result<OzelEvent, String> {
     if !allowed() {
@@ -717,20 +874,24 @@ fn fetch_ozel<R: Read>(
     }
     let (gz, total) = get()?;
     let mut told = 0;
-    tell(OzelEvent::Progress(0, total));
-    let gz = Counting {
-        inner: gz,
-        read: 0,
-        tell: |n| {
-            if n >= told + (1 << 19) {
-                told = n;
-                tell(OzelEvent::Progress(n, total));
-            }
-        },
-    };
+    if !tell(OzelEvent::Progress(0, total)) {
+        return Ok(OzelEvent::Cancelled);
+    }
+    let gz = Counting::new(gz, |n| {
+        if n >= told + (1 << 19) {
+            told = n;
+            return tell(OzelEvent::Progress(n, total));
+        }
+        true
+    });
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let part = OZEL.path(dir, ".download");
-    let result = stream_unpack(gz, &part, &snap.sha256, MAX_OZEL, allowed).and_then(|complete| {
+    let unpacked = stream_unpack(gz, &part, &snap.sha256, MAX_OZEL, allowed);
+    if matches!(&unpacked, Err(Failure::Retry(why)) if why == GIVEN_UP) {
+        let _ = std::fs::remove_file(part);
+        return Ok(OzelEvent::Cancelled);
+    }
+    let result = unpacked.map_err(Failure::why).and_then(|complete| {
         if !complete {
             return Ok(OzelEvent::Cancelled);
         }
@@ -751,24 +912,35 @@ fn fetch_ozel<R: Read>(
     result
 }
 
-/// Returns false for cancellation, separately from I/O or validation failures.
+/// Unpacks `gz` to `path`, compared with the checksum `hex` as it goes. `Ok(false)` for
+/// cancellation; a [`Failure::Bad`] only when the bytes themselves are wrong, a
+/// [`Failure::Retry`] for the connection or the disk. The file is locked while it is written,
+/// so that [`clean_startup`] in another Sözlük leaves it alone.
 fn stream_unpack(
     gz: impl Read,
     path: &Path,
     hex: &str,
     max: u64,
     allowed: &dyn Fn() -> bool,
-) -> Result<bool, String> {
+) -> Result<bool, Failure> {
     use std::io::{BufWriter, Write};
-    let mut out = BufWriter::new(std::fs::File::create(path).map_err(|e| e.to_string())?);
-    let mut gz = flate2::read::MultiGzDecoder::new(gz);
+    let disk = |e: std::io::Error| Failure::Retry(format!("the file could not be written: {e}"));
+    let file = std::fs::File::create(path).map_err(disk)?;
+    // Advisory, and only for other processes' start-up cleaning: a failure is no reason to stop.
+    let _ = file.try_lock();
+    let mut out = BufWriter::new(file);
+    let seen = std::cell::Cell::new(Seen::default());
+    let mut gz = flate2::read::MultiGzDecoder::new(Source {
+        inner: gz,
+        seen: &seen,
+    });
     let mut hash = mdshared_app::update::Sha256::new();
     let mut buf = [0; 64 * 1024];
     let mut size = 0;
     while allowed() {
         let n = gz
             .read(&mut buf)
-            .map_err(|e| format!("not a gzip'd file: {e}"))?;
+            .map_err(|e| read_failure(&e, seen.get()))?;
         if n == 0 {
             let computed = hash
                 .finish()
@@ -776,21 +948,24 @@ fn stream_unpack(
                 .map(|b| format!("{b:02x}"))
                 .collect::<String>();
             if computed != hex {
-                return Err("the file's checksum is not the one published".into());
+                return Err(Failure::Bad(
+                    "the file's checksum is not the one published".into(),
+                ));
             }
-            return out
-                .into_inner()
-                .map_err(|e| e.to_string())?
-                .sync_all()
-                .map(|()| true)
-                .map_err(|e| e.to_string());
+            let file = out.into_inner().map_err(|e| disk(e.into_error()))?;
+            file.sync_all().map_err(disk)?;
+            // SQLite opens it next to check it; on Windows a held lock would keep it out.
+            let _ = file.unlock();
+            return Ok(true);
         }
         size += n as u64;
         if size > max {
-            return Err("the file is larger than a dictionary can be".into());
+            return Err(Failure::Bad(
+                "the file is larger than a dictionary can be".into(),
+            ));
         }
         hash.update(&buf[..n]);
-        out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        out.write_all(&buf[..n]).map_err(disk)?;
     }
     Ok(false)
 }
@@ -908,7 +1083,7 @@ pub enum GtsyOutcome {
 fn fetch_gtsy<R: Read>(
     dir: &Path,
     status: &str,
-    tell: impl Fn(u64, Option<u64>),
+    tell: impl Fn(u64, Option<u64>) -> bool,
     get: impl FnOnce() -> Result<(R, Option<u64>), String>,
 ) -> Result<GtsyOutcome, String> {
     let Some(snap) = GtsySnapshot::parse(status) else {
@@ -938,37 +1113,38 @@ fn fetch_gtsy<R: Read>(
     }
     let (gz, total) = get()?;
     let mut told = 0;
-    let gz = Counting {
-        inner: gz,
-        read: 0,
-        tell: |n| {
-            // A report every half megabyte is plenty for a progress bar.
-            if n >= told + (1 << 19) {
-                told = n;
-                tell(n, total);
-            }
-        },
-    };
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let gz = Counting::new(gz, |n| {
+        // A report every half megabyte is plenty for a progress bar.
+        if n >= told + (1 << 19) {
+            told = n;
+            return tell(n, total);
+        }
+        true
+    });
+    let retry = |e: std::io::Error| Failure::Retry(e.to_string());
+    std::fs::create_dir_all(dir).map_err(retry)?;
     let part = GTSY.path(dir, ".download");
     let result = stream_unpack(gz, &part, &snap.sha256, MAX_GTSY, &|| true).and_then(|_| {
-        check_extra(&part, &GTSY)?;
+        // The bytes are the published ones: a file SQLite cannot read was published so.
+        check_extra(&part, &GTSY).map_err(Failure::Bad)?;
         // Not a previous record beside different bytes if this is interrupted.
         if note.is_file() {
-            std::fs::remove_file(&note).map_err(|e| e.to_string())?;
+            std::fs::remove_file(&note).map_err(retry)?;
         }
-        std::fs::rename(&part, GTSY.path(dir, ".new")).map_err(|e| e.to_string())?;
-        mdshared_app::settings::write_atomic(&note, &snap.record()).map_err(|e| e.to_string())?;
+        std::fs::rename(&part, GTSY.path(dir, ".new")).map_err(retry)?;
+        mdshared_app::settings::write_atomic(&note, &snap.record()).map_err(retry)?;
         Ok(GtsyOutcome::Ready)
     });
     let _ = std::fs::remove_file(part);
-    if let (Err(why), Ok(mut failed)) = (&result, GTSY_FAILED.lock()) {
+    // Only a file that is wrong in itself is not asked for again in this run: a dropped
+    // connection, a full disk or a closed window may well go through next time.
+    if let Ok(mut failed) = GTSY_FAILED.lock() {
         failed.retain(|(s, _)| *s != snap.sha256);
-        failed.push((snap.sha256.clone(), why.clone()));
-    } else if let Ok(mut failed) = GTSY_FAILED.lock() {
-        failed.retain(|(s, _)| *s != snap.sha256);
+        if let Err(Failure::Bad(why)) = &result {
+            failed.push((snap.sha256.clone(), why.clone()));
+        }
     }
-    result
+    result.map_err(Failure::why)
 }
 
 /// Whether the old dictionary is not wanted from this run on: the status says every word is in
@@ -1076,25 +1252,72 @@ mod tests {
         e.finish().unwrap()
     }
 
+    /// Writes `path` as a partial a crashed run left an hour ago.
+    fn stale(path: &Path) {
+        std::fs::write(path, b"partial").unwrap();
+        let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(hour_ago)
+            .unwrap();
+    }
+
     #[test]
     fn ozel_startup_cleans_partials_but_keeps_a_lone_previous_file() {
         let dir = temp("ozel-startup");
         let path = |suffix| OZEL.path(&dir, suffix);
         let write = |suffix| std::fs::write(path(suffix), b"fixture").unwrap();
-        for suffix in [".download", ".prev", ".new", ".new.json"] {
+        for suffix in [".prev", ".new", ".new.json"] {
             write(suffix);
         }
-        clean_ozel_startup(&dir);
+        stale(&path(".download"));
+        clean_startup(&dir);
         assert!(!path(".download").exists());
         assert!(path(".prev").exists());
         write("");
-        write(".download");
-        clean_ozel_startup(&dir);
+        stale(&path(".download"));
+        clean_startup(&dir);
         assert!(!path(".download").exists());
         assert!(!path(".prev").exists());
         for suffix in ["", ".new", ".new.json"] {
             assert!(path(suffix).exists());
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn startup_sweeps_every_stale_partial_but_never_one_being_written() {
+        let dir = temp("partials");
+        for name in PARTIALS {
+            stale(&dir.join(name));
+        }
+        // Another Sözlük (a `--demo` beside the real one) is downloading these two right now:
+        // one holds the lock, the other was just written (an older version takes no lock).
+        let locked = dir.join("gtsy.sqlite.download");
+        let writer = std::fs::File::options().write(true).open(&locked).unwrap();
+        writer.lock().unwrap();
+        let fresh = dir.join("ozel.sqlite.download");
+        std::fs::write(&fresh, b"being written").unwrap();
+        // Finished files and other names are never partials.
+        for keep in ["gtsy.sqlite", "gtsy.sqlite.new", "settings.ini.download"] {
+            stale(&dir.join(keep));
+        }
+        // The lock is per open file, so a second handle in this process sees it as another
+        // process would.
+        clean_startup(&dir);
+        let left: Vec<_> = PARTIALS.iter().filter(|n| dir.join(n).exists()).collect();
+        assert_eq!(left, [&"gtsy.sqlite.download", &"ozel.sqlite.download"]);
+        for keep in ["gtsy.sqlite", "gtsy.sqlite.new", "settings.ini.download"] {
+            assert!(dir.join(keep).exists(), "{keep}");
+        }
+        // Once the writer is gone and the partial is old, it goes.
+        drop(writer);
+        stale(&locked);
+        clean_startup(&dir);
+        assert!(!locked.exists());
+        assert!(fresh.exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1114,6 +1337,7 @@ mod tests {
             |event| {
                 assert!(matches!(event, OzelEvent::Progress(0, _)));
                 switched_off.set(true);
+                true
             },
             || Ok((&bytes[..], None)),
         );
@@ -1142,7 +1366,7 @@ mod tests {
                 &d,
                 status,
                 &|| enabled,
-                |_| {},
+                |_| true,
                 || Ok((content.expect("must not fetch"), None)),
             )
         };
@@ -1573,7 +1797,7 @@ mod tests {
         let bytes = gtsy_bytes();
         let packed = gz(&bytes);
         let status = gtsy_status(&sha(&bytes), complete);
-        let got = fetch_gtsy(d, &status, |_, _| {}, || Ok((&packed[..], None)));
+        let got = fetch_gtsy(d, &status, |_, _| true, || Ok((&packed[..], None)));
         assert_eq!(got, Ok(GtsyOutcome::Ready));
         assert_eq!(install_extra(d, &GTSY), Ok(sha(&bytes)));
     }
@@ -1622,13 +1846,13 @@ mod tests {
             fetch_gtsy(
                 &d,
                 "{}",
-                |_, _| {},
+                |_, _| true,
                 || -> Result<(&[u8], _), String> { panic!("must not fetch") }
             ),
             Ok(GtsyOutcome::Unpublished)
         );
         assert_eq!(
-            fetch_gtsy(&d, &status, |_, _| {}, get),
+            fetch_gtsy(&d, &status, |_, _| true, get),
             Ok(GtsyOutcome::Ready)
         );
         assert_eq!(fetches.get(), 1);
@@ -1639,7 +1863,7 @@ mod tests {
             fetch_gtsy(
                 &d,
                 &status,
-                |_, _| {},
+                |_, _| true,
                 || -> Result<(&[u8], _), String> { panic!("must not fetch") }
             ),
             Ok(GtsyOutcome::Ready)
@@ -1655,7 +1879,7 @@ mod tests {
             fetch_gtsy(
                 &d,
                 &more,
-                |_, _| {},
+                |_, _| true,
                 || -> Result<(&[u8], _), String> { panic!("must not fetch") }
             ),
             Ok(GtsyOutcome::Current)
@@ -1679,17 +1903,17 @@ mod tests {
         // The published checksum is another file's; the file is not a database; not gzip.
         let junk = gtsy_status(&sha(&other), false);
         for body in [gz(&gtsy_bytes()), gz(&other), other.clone()] {
-            assert!(fetch_gtsy(&d, &junk, |_, _| {}, || Ok((&body[..], None))).is_err());
+            assert!(fetch_gtsy(&d, &junk, |_, _| true, || Ok((&body[..], None))).is_err());
         }
         let broken = gtsy_status(&sha(&gtsy_bytes()[..100]), false);
         let short = gz(&gtsy_bytes()[..100]);
-        assert!(fetch_gtsy(&d, &broken, |_, _| {}, || Ok((&short[..], None))).is_err());
+        assert!(fetch_gtsy(&d, &broken, |_, _| true, || Ok((&short[..], None))).is_err());
         // A failed request is a failure too.
         assert!(
             fetch_gtsy(
                 &d,
                 &junk,
-                |_, _| {},
+                |_, _| true,
                 || -> Result<(&[u8], _), String> { Err("HTTP 429".into()) }
             )
             .is_err()
@@ -1711,7 +1935,7 @@ mod tests {
         let bytes = gtsy_bytes();
         let packed = gz(&bytes);
         let status = gtsy_status(&sha(&bytes), true);
-        fetch_gtsy(&d, &status, |_, _| {}, || Ok((&packed[..], None))).unwrap();
+        fetch_gtsy(&d, &status, |_, _| true, || Ok((&packed[..], None))).unwrap();
         assert!(
             old_is_retired_by(&d, &status),
             "the worker may skip the old file"
@@ -1805,7 +2029,7 @@ mod tests {
         let status = gtsy_status(&sha(&bytes), true);
         let none = || -> Result<(&[u8], Option<u64>), String> { panic!("must not fetch") };
         assert_eq!(
-            fetch_gtsy(&d, &status, |_, _| {}, none),
+            fetch_gtsy(&d, &status, |_, _| true, none),
             Ok(GtsyOutcome::Current)
         );
         std::fs::write(d.join("gtsy.sqlite"), b"damaged").unwrap();
@@ -1815,7 +2039,7 @@ mod tests {
         let got = fetch_gtsy(
             &d,
             &status,
-            |_, _| {},
+            |_, _| true,
             || {
                 asked.set(true);
                 Ok((&packed[..], None))
@@ -1842,10 +2066,10 @@ mod tests {
             n.set(n.get() + 1);
             Ok((&packed[..], None))
         };
-        let why = fetch_gtsy(&d, &status, |_, _| {}, get).unwrap_err();
+        let why = fetch_gtsy(&d, &status, |_, _| true, get).unwrap_err();
         assert!(why.contains("checksum"), "{why}");
         assert_eq!(n.get(), 1);
-        let again = fetch_gtsy(&d, &status, |_, _| {}, get);
+        let again = fetch_gtsy(&d, &status, |_, _| true, get);
         assert_eq!(again, Err(why));
         assert_eq!(n.get(), 1, "a second full download of the same file");
         // A request that fails (HTTP 404) says so too.
@@ -1853,13 +2077,151 @@ mod tests {
         let why = fetch_gtsy(
             &d,
             &other,
-            |_, _| {},
+            |_, _| true,
             || -> Result<(&[u8], _), String> { Err("HTTP 404".into()) },
         )
         .unwrap_err();
         assert_eq!(why, "HTTP 404");
         // The cap is below the generic one and above the real file (about 180 MiB unpacked).
         assert!((200 << 20..=MAX_UNPACKED).contains(&MAX_GTSY));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// A body that gives `good` and then fails the way a dropped connection does.
+    struct Dropped<'a>(&'a [u8]);
+
+    impl Read for Dropped<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.is_empty() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionReset,
+                    "connection reset by peer",
+                ));
+            }
+            let n = buf.len().min(self.0.len()).min(4096);
+            buf[..n].copy_from_slice(&self.0[..n]);
+            self.0 = &self.0[n..];
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn only_a_bad_file_is_not_asked_for_again_a_broken_connection_is() {
+        let d = temp("gtsy-retry");
+        let bytes = gtsy_bytes();
+        let packed = gz(&bytes);
+        let status = gtsy_status(&sha(&bytes), false);
+        let n = std::cell::Cell::new(0);
+        // The connection drops halfway: worded as such, and the next check downloads again.
+        let half = &packed[..packed.len() / 2];
+        let why = fetch_gtsy(
+            &d,
+            &status,
+            |_, _| true,
+            || {
+                n.set(n.get() + 1);
+                Ok((Dropped(half), None))
+            },
+        )
+        .unwrap_err();
+        assert!(why.contains("broke off"), "{why}");
+        assert!(!why.contains("gzip"), "{why}");
+        // A stream cut short without an error from the connection: not latched either.
+        let why = fetch_gtsy(
+            &d,
+            &status,
+            |_, _| true,
+            || {
+                n.set(n.get() + 1);
+                Ok((half, None))
+            },
+        )
+        .unwrap_err();
+        assert!(why.contains("ended early"), "{why}");
+        // Then it comes through.
+        let got = fetch_gtsy(
+            &d,
+            &status,
+            |_, _| true,
+            || {
+                n.set(n.get() + 1);
+                Ok((&packed[..], None))
+            },
+        );
+        assert_eq!(got, Ok(GtsyOutcome::Ready));
+        assert_eq!(n.get(), 3);
+        // Not gzip at all: a bad file, worded so, and latched.
+        let other = b"not gzip".to_vec();
+        let junk = gtsy_status(&sha(&other), false);
+        let why = fetch_gtsy(&d, &junk, |_, _| true, || Ok((&other[..], None))).unwrap_err();
+        assert!(why.contains("not a valid gzip"), "{why}");
+        let again = fetch_gtsy(
+            &d,
+            &junk,
+            |_, _| true,
+            || -> Result<(&[u8], _), String> { panic!("a bad file is fetched again") },
+        );
+        assert_eq!(again, Err(why));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_disk_error_is_not_taken_for_a_bad_file() {
+        let d = temp("gtsy-disk");
+        let bytes = gtsy_bytes();
+        let packed = gz(&bytes);
+        // The partial's place is taken by a folder: the file cannot be written.
+        std::fs::create_dir_all(GTSY.path(&d, ".download")).unwrap();
+        let status = gtsy_status(&sha(&bytes), false);
+        let why = fetch_gtsy(&d, &status, |_, _| true, || Ok((&packed[..], None))).unwrap_err();
+        assert!(why.contains("could not be written"), "{why}");
+        std::fs::remove_dir_all(GTSY.path(&d, ".download")).unwrap();
+        let got = fetch_gtsy(&d, &status, |_, _| true, || Ok((&packed[..], None)));
+        assert_eq!(got, Ok(GtsyOutcome::Ready));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_download_stops_at_its_deadline_and_when_nobody_wants_it() {
+        let data = vec![7u8; 1 << 16];
+        let mut late = Counting::new(&data[..], |_| true);
+        late.deadline = Instant::now() - Duration::from_secs(1);
+        let e = late.read(&mut [0; 16]).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::TimedOut);
+        let mut closed = Counting::new(&data[..], |_| false);
+        assert_eq!(closed.read(&mut [0; 16]).unwrap_err().to_string(), GIVEN_UP);
+        let mut counted = Counting::new(&data[..], |_| true);
+        let mut out = Vec::new();
+        counted.read_to_end(&mut out).unwrap();
+        assert_eq!(counted.read, data.len() as u64);
+        // In memory too: the main dictionary's download stops when the window is gone.
+        let packed = gz(&data);
+        let why = unpack(Counting::new(&packed[..], |_| false), &sha(&data), 1 << 20);
+        assert_eq!(why, Err(GIVEN_UP.to_string()));
+        assert!(
+            unpack(&b"plain"[..], &sha(b"plain"), 1 << 20)
+                .unwrap_err()
+                .contains("not a valid gzip")
+        );
+        // A whole download has room for the largest file at a slow line; no redirect is
+        // followed (the server answers each file itself).
+        assert!(FILE_DEADLINE >= Duration::from_secs((30 << 20) / (20 << 10)));
+    }
+
+    #[test]
+    fn sidecar_records_are_written_whole() {
+        // write_atomic leaves no `.tmp` beside a record, and the record reads back.
+        let d = temp("records");
+        let bytes = replaced_db(&d.join("r.sqlite"), 1);
+        keep_extra(&d, &REPLACED, &bytes, &sha(&bytes)).unwrap();
+        install_extra(&d, &REPLACED).unwrap();
+        assert_eq!(extra_installed(&d, &REPLACED), Some(sha(&bytes)));
+        let leftovers = std::fs::read_dir(&d)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .count();
+        assert_eq!(leftovers, 0);
         std::fs::remove_dir_all(d).unwrap();
     }
 

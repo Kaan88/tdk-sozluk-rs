@@ -23,11 +23,22 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
 
 ## Açılışta başlatma / Start at login
 
-- No system has an option to start Sözlük at sign-in. Planned: a "Bilgisayar açılınca başlat"
-  switch in Settings › Tepsi, off by default, starting hidden in the tray. It waits for toolkit
-  PR #326 (`mdshared_app::autostart`: Windows Run value, macOS LaunchAgent, Linux XDG autostart),
-  which is open and not yet merged. Its `single_local` could also replace the Linux and macOS
-  single-instance hand-over.
+- The "Bilgisayar açılınca başlat" / "Start at sign-in" switch (Settings › Tepsi) is built on
+  toolkit PR #326 (`mdshared_app::autostart`) as it stood at its head `7fb58a23`, which already
+  holds toolkit main with `6aef65e` (the Linux shadow); all four mdshared crates are pinned there.
+  A review of #326 was still running when this was written, so its API may change before it is
+  merged. Once #326 is merged: read its final `autostart` API and behaviour for changes since
+  `7fb58a23`, adapt `src/autostart.rs`, and move the pin to toolkit main.
+- Consider the toolkit's `single_local` (also from #326) for the Linux and macOS single
+  instance in place of today's hand-over. Not done: only a candidate.
+- Nothing has been tried at a real sign-in on any system: not the Windows Run value (nor Task
+  Manager's Startup apps turning it off), not the macOS LaunchAgent (nor Login Items), not a GNOME
+  or KDE session reading the XDG entry. Only the entry written, read and removed is tested (in a
+  temporary folder, and on Linux through the real `state`/`set` in a temporary `HOME`).
+- Started at sign-in, the window goes to the tray only if the tray can be made then. On Linux the
+  StatusNotifierWatcher may not be up yet at sign-in, and on Wayland a window cannot be hidden: in
+  both cases the window opens as usual.
+- The Windows uninstaller does not remove the Run value; a Run value left behind starts nothing.
 
 ## Kendini güncelleme / Self-update
 

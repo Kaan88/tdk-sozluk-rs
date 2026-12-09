@@ -11,8 +11,9 @@ use crate::theme::Mode;
 /// system|light|dark`, `--lang tr|en`, `--full`, `--compact`, `--scroll
 /// PIXELS`, `--demo-action scope:<dict id>` (that dictionary's own page, switched on for the
 /// run) or `open-<dict id>` (its row open under the entry, scrolled into view), and
-/// `--update-failed` (added by the Windows setup when an update did not finish). Anything else
-/// is ignored.
+/// `--update-failed` (added by the Windows setup when an update did not finish), and `--tray`
+/// (the start-at-sign-in entry's: the window starts hidden in the tray). Anything else is
+/// ignored.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Launch {
     pub demo: bool,
@@ -37,6 +38,9 @@ pub struct Launch {
     pub scroll: Option<u32>,
     /// The setup program that was started for an update did not finish.
     pub update_failed: bool,
+    /// Start hidden in the tray (the start-at-sign-in entry, [`crate::autostart::TRAY_ARG`]).
+    /// Where there is no tray, or the window cannot be hidden, it opens as usual.
+    pub tray: bool,
 }
 
 impl Launch {
@@ -80,6 +84,7 @@ impl Launch {
                 .and_then(|v| v.parse::<f32>().ok())
                 .map(|y| y.max(0.0) as u32),
             update_failed: has("--update-failed"),
+            tray: has(crate::autostart::TRAY_ARG),
         }
     }
 }
@@ -119,6 +124,7 @@ mod tests {
             "--scroll",
             "380",
             "--update-failed",
+            "--tray",
         ]);
         assert!(l.demo && l.demo_switch && l.demo_lookup_key);
         assert_eq!(l.lang, Some(Lang::En));
@@ -130,6 +136,7 @@ mod tests {
         assert_eq!(l.search.as_deref(), Some("ka"));
         assert_eq!(l.scroll, Some(380));
         assert!(l.update_failed);
+        assert!(l.tray);
     }
 
     #[test]

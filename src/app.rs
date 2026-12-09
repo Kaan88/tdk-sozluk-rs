@@ -145,6 +145,8 @@ pub enum Hit {
     Scrollbar,
     /// Minimise hides the window to the tray, on or off.
     TrayMin,
+    /// Start at sign-in (hidden in the tray), on or off.
+    Autostart,
     /// Ctrl+Alt+K looks up the selected word anywhere, on or off.
     LookupKey,
     Retry,
@@ -289,6 +291,13 @@ pub struct Sozluk {
     in_tray: bool,
     /// There is no tray on this system (or none could be made): the switches are off.
     pub tray_unavailable: bool,
+    /// The start-at-sign-in switch, as the system last said ([`crate::autostart`]).
+    pub autostart: crate::autostart::Switch,
+    /// Where that switch reads and writes; `None` in a `--demo` run (nothing is touched) or
+    /// when this program's path cannot be told.
+    autostart_sys: Option<crate::autostart::Real>,
+    /// `--tray`: the window starts hidden in the tray (the start-at-sign-in entry).
+    pub start_in_tray: bool,
     /// The lookup shortcut, while it is registered.
     hotkey: Option<crate::hotkey::Hotkey>,
     /// The claim on being the one running Sözlük, which second launches reach.
@@ -495,6 +504,9 @@ impl Sozluk {
             tray: None,
             in_tray: false,
             tray_unavailable: cfg!(not(any(windows, target_os = "linux", target_os = "macos"))),
+            autostart: Default::default(),
+            autostart_sys: None,
+            start_in_tray: false,
             hotkey: None,
             instance: SingleInstance::default(),
             updater: Updater::detect(),
@@ -542,7 +554,16 @@ impl Sozluk {
             }
             if t == Tab::Database {
                 self.refresh_counts();
+                // The system's list may have changed while the window was open.
+                self.refresh_autostart();
             }
+        }
+    }
+
+    /// Reads the start-at-sign-in entry again (nothing in a `--demo` run).
+    fn refresh_autostart(&mut self) {
+        if let Some(sys) = &self.autostart_sys {
+            self.autostart.refresh(sys);
         }
     }
 
@@ -1132,9 +1153,15 @@ impl Sozluk {
     /// asks. A text to check with nothing else that picks a page shows the check page, so that
     /// the launch has something to show.
     fn handed_over(&mut self, cx: &mut Cx<'_, Msg>, args: &[String]) {
-        self.surface(cx);
         let l = Launch::parse(args);
-        if l == Launch::default() {
+        // A start at sign-in while Sözlük already runs leaves the window where it is.
+        if !l.tray {
+            self.surface(cx);
+        }
+        if l == (Launch {
+            tray: l.tray,
+            ..Launch::default()
+        }) {
             return;
         }
         self.cancel_pointers(cx);
@@ -1691,6 +1718,16 @@ impl Sozluk {
                     self.prefs.save();
                 }
             }
+            Hit::Autostart => match &self.autostart_sys {
+                Some(sys) => self
+                    .autostart
+                    .flip(sys, mdshared_app::autostart::launcher()),
+                None if crate::prefs::DEMO.load(std::sync::atomic::Ordering::Relaxed) => {
+                    self.autostart.flip_demo()
+                }
+                // This program's path cannot be told: nothing is written, and that is said.
+                None => self.autostart.failed = Some(crate::autostart::Failure::NoPlace),
+            },
             Hit::LookupKey => {
                 self.prefs.lookup_key = !self.prefs.lookup_key;
                 self.prefs.save();
@@ -2283,6 +2320,16 @@ impl App for Sozluk {
         self.updates_at_launch(cx);
         self.sync_tray(cx);
         self.sync_hotkey(cx, false);
+        if !crate::prefs::DEMO.load(std::sync::atomic::Ordering::Relaxed) {
+            self.autostart_sys = crate::autostart::Real::new();
+        }
+        self.refresh_autostart();
+        // Started at sign-in: straight to the tray, before the first frame (the host does not
+        // show a window hidden here). Without a tray, or where the window cannot be hidden
+        // (Wayland), it opens as usual, so it is never out of reach.
+        if self.start_in_tray {
+            self.hide_to_tray(cx);
+        }
         if self.demo_switch {
             cx.timer_at("demo-switch", cx.now() + Duration::from_millis(1500));
         }

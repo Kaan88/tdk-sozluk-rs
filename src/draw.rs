@@ -10,7 +10,7 @@ use mdshared_text::bitmap::Bitmap;
 use mdshared_text::image::Image;
 use mdshared_ui::anim::{Animator, fluent};
 use mdshared_ui::chrome::{self, WinButton};
-use mdshared_ui::gfx::{Face, Gfx, Painter, Rect, mix};
+use mdshared_ui::gfx::{Face, Gfx, Painter, Rect, Wrap, mix};
 use mdshared_ui::glyph;
 use mdshared_ui::host::Cx;
 use mdshared_ui::keys::label;
@@ -2862,8 +2862,14 @@ fn draw_switches(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, x: f32, y: f32
             u.download_page(),
         )
     });
+    // The start-at-sign-in switch's line, when the system has something the switch cannot show.
+    let autostart_note = s.autostart.note();
+    let autostart_note_h = autostart_note.as_deref().map_or(0.0, |n| {
+        // A path in it is broken anywhere rather than run past the card.
+        p.paragraph_height_wrapped(Face::Ui, 12.0, text_w, n, Wrap::Anywhere) + 8.0
+    });
     // A head is 30 high, a row 44.
-    let mut h = 6.0 + 3.0 * 30.0 + 6.0 * 44.0 + 8.0;
+    let mut h = 6.0 + 3.0 * 30.0 + 7.0 * 44.0 + 8.0 + autostart_note_h;
     if crate::hotkey::SUPPORTED {
         h += 44.0;
     }
@@ -2930,6 +2936,32 @@ fn draw_switches(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, x: f32, y: f32
             text_w,
         );
         ry += 22.0;
+    }
+    // Shown as the system has it (`autostart::state`), not as a saved setting; it works without
+    // a tray too (the window then opens as usual).
+    switch_row(
+        g,
+        p,
+        card,
+        ry,
+        tl("Bilgisayar açılınca başlat", "Start at sign-in"),
+        (s.autostart.on(), true),
+        Hit::Autostart,
+        "autostart",
+    );
+    ry += 44.0;
+    if let Some(note) = &autostart_note {
+        p.paragraph_wrapped(
+            Face::Ui,
+            12.0,
+            card.x + 14.0,
+            ry - 4.0,
+            text_w,
+            note,
+            pal.muted,
+            Wrap::Anywhere,
+        );
+        ry += autostart_note_h;
     }
 
     head(p, &mut ry, tl("Arama", "Search"));

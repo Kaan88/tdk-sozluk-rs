@@ -4,6 +4,7 @@
 #![allow(clippy::too_many_arguments)]
 
 mod app;
+mod autostart;
 mod check;
 mod dict;
 mod download;
@@ -58,6 +59,7 @@ fn main() {
     app.instance = instance;
     app.apply_launch(&launch);
     app.demo_switch = launch.demo_switch;
+    app.start_in_tray = launch.tray;
     // Only a first launch: the setup starts this copy again after it did not finish.
     if launch.update_failed
         && let Some(u) = app.updater.as_mut()

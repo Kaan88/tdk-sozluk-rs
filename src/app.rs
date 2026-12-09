@@ -37,6 +37,7 @@ use mdshared_app::updater;
 use std::sync::atomic::Ordering;
 
 pub mod other;
+pub mod settings_keys;
 
 pub const COMPACT: (f32, f32) = (420.0, 660.0);
 pub const FULL: (f32, f32) = (1120.0, 740.0);
@@ -255,6 +256,10 @@ pub struct Sozluk {
     pub scroll_track: Option<(f32, f32, f32)>,
     /// While the scrollbar is dragged: where in the thumb it was taken.
     pub scroll_grab: Option<f32>,
+    /// The Settings page's keyboard focus, over the controls it drew last.
+    pub settings_keys: settings_keys::SettingsKeys,
+    /// Where the page starts in the window (logical px), as last drawn.
+    pub page_top: f32,
 
     pub toast: Option<Toast>,
     /// The fields' text rectangles in window coordinates, from the last frame.
@@ -291,7 +296,8 @@ pub struct Sozluk {
     tray: Option<Tray>,
     /// The window is hidden to the tray.
     in_tray: bool,
-    /// There is no tray on this system (or none could be made): the switches are off.
+    /// There is no tray now: none on this system, or none could be made yet (the switches
+    /// cannot be turned on while it is so).
     pub tray_unavailable: bool,
     /// The start-at-sign-in switch, as the system last said ([`crate::autostart`]).
     pub autostart: crate::autostart::Switch,
@@ -306,6 +312,8 @@ pub struct Sozluk {
     autostart_writing: bool,
     /// `--tray`: the window starts hidden in the tray (the start-at-sign-in entry).
     pub start_in_tray: bool,
+    /// The wait before the next try at a tray that could not be made, while one is wanted.
+    pub tray_retry: Option<Duration>,
     /// The lookup shortcut, while it is registered.
     hotkey: Option<crate::hotkey::Hotkey>,
     /// The claim on being the one running Sözlük, which second launches reach.
@@ -366,6 +374,8 @@ const LEAVE_DOCK: &str = "leave-dock";
 const FOCUS: &str = "focus";
 const DOCK_MOVE: Duration = Duration::from_millis(800);
 /// The tray menu's items.
+/// The timer of the next try at a tray that could not be made.
+const TRAY_RETRY: &str = "tray-retry";
 const TRAY_SHOW: u32 = 1;
 const TRAY_QUIT: u32 = 2;
 /// The timer that takes the keyboard for a window a second launch asked for: one turn of the loop
@@ -488,6 +498,8 @@ impl Sozluk {
             view_h: 0.0,
             scroll_track: None,
             scroll_grab: None,
+            settings_keys: Default::default(),
+            page_top: 0.0,
             toast: None,
             search_area: Rect::new(0.0, 0.0, 0.0, 0.0),
             check_area: Rect::new(0.0, 0.0, 0.0, 0.0),
@@ -518,6 +530,7 @@ impl Sozluk {
             autostart_asked: 0,
             autostart_writing: false,
             start_in_tray: false,
+            tray_retry: None,
             hotkey: None,
             instance: SingleInstance::default(),
             updater: Updater::detect(),
@@ -1908,12 +1921,18 @@ impl Sozluk {
     }
 
     /// Makes the tray icon as the switches and the window ask: there when a switch is on or the
-    /// window is in the tray, gone otherwise. A tray that cannot be made is marked unavailable for
-    /// this run; the switches are not touched.
+    /// window is in the tray, gone otherwise. A tray that cannot be made is marked unavailable,
+    /// and tried again after a wait that grows (`tray_wait`) for as long as one is wanted; the
+    /// switches are not touched.
     fn sync_tray(&mut self, cx: &mut Cx<'_, Msg>) {
-        let want = self.prefs.tray_close || self.prefs.tray_min || self.in_tray;
+        // A `--tray` start still waiting for its tray wants one too.
+        let want =
+            self.prefs.tray_close || self.prefs.tray_min || self.in_tray || self.start_in_tray;
         if !want {
             self.tray = None;
+            if self.tray_retry.take().is_some() {
+                cx.cancel_timer(TRAY_RETRY);
+            }
         } else if self.tray.is_none() && !self.tray_unavailable {
             let proxy = cx.proxy();
             let identity = tray::Identity {
@@ -1942,13 +1961,49 @@ impl Sozluk {
                     }
                     self.tray = Some(t);
                     self.tray_menu();
+                    if self.tray_retry.take().is_some() {
+                        cx.cancel_timer(TRAY_RETRY);
+                    }
                 }
-                Err(_) => self.tray_unavailable = true,
+                Err(e) => {
+                    self.tray_unavailable = true;
+                    // A system with no tray at all is not asked again.
+                    if e.kind() != std::io::ErrorKind::Unsupported {
+                        let wait = tray_wait(self.tray_retry);
+                        self.tray_retry = Some(wait);
+                        cx.timer_at(TRAY_RETRY, cx.now() + wait);
+                    }
+                }
             }
         }
         // A tray that cannot be made (at login on Linux the watcher may not be up yet) is only
-        // missing for this run: the switches stay as they were chosen, and close and minimise
-        // behave as usual while there is no tray.
+        // missing until a later try makes it: the switches stay as they were chosen, and close
+        // and minimise behave as usual while there is no tray.
+    }
+
+    /// The tray's next try is due: one more, unless it is no longer wanted.
+    fn retry_tray(&mut self, cx: &mut Cx<'_, Msg>) {
+        if self.tray_retry.is_none() || self.tray.is_some() {
+            return;
+        }
+        self.tray_unavailable = false;
+        self.sync_tray(cx);
+        // Started at sign-in before the desktop's tray was up, and not touched since: the window
+        // goes where the entry asked for it now.
+        if self.start_in_tray && self.tray.is_some() {
+            self.start_in_tray = false;
+            self.hide_to_tray(cx);
+        }
+        cx.request_redraw_all();
+    }
+
+    /// The person used the window that a `--tray` start had to leave open: it stays where it is
+    /// when the tray comes later.
+    fn settle_start(&mut self, cx: &mut Cx<'_, Msg>) {
+        if self.start_in_tray {
+            self.start_in_tray = false;
+            self.sync_tray(cx);
+        }
     }
 
     /// Registers the lookup shortcut when the switch is on and drops it when it is off. A key
@@ -2089,7 +2144,51 @@ impl Sozluk {
         }
     }
 
+    /// A key on the Settings page (`settings_keys`): true when it was the page's. While a text
+    /// field has the keyboard only Tab is, and it leaves the field for the next control.
+    fn settings_key(&mut self, cx: &mut Cx<'_, Msg>, name: &KeyName, shift: bool) -> bool {
+        use settings_keys::{Act, reveal};
+        if let Some(f) = self.focus {
+            if *name != KeyName::Tab {
+                return false;
+            }
+            match f {
+                Field::Name => self.settings_keys.focus_on(&Hit::NameField),
+                _ => self.settings_keys.blur(),
+            }
+            self.set_focus(None);
+        }
+        let (mode, backdrop, lang) = (
+            self.prefs.mode.index(),
+            self.prefs.backdrop.index(),
+            self.prefs.lang.index(),
+        );
+        let choice = |h: &Hit| match h {
+            Hit::Theme(_) => Some((mode, Mode::ALL.len())),
+            Hit::Backdrop(_) => Some((backdrop, 3)),
+            Hit::Lang(_) => Some((lang, crate::lang::Lang::ALL.len())),
+            _ => None,
+        };
+        let Some(act) = self.settings_keys.key(name, shift, choice) else {
+            return false;
+        };
+        match act {
+            Act::Moved(stop) => {
+                let i = self.tab.index();
+                self.scroll[i] = reveal(self.scroll[i], self.page_top, self.view_h, stop.rect);
+                if stop.hit == Hit::NameField {
+                    self.set_focus(Some(Field::Name));
+                }
+            }
+            Act::Press(h) => self.activate(cx, h),
+            Act::Done => {}
+        }
+        cx.request_redraw_all();
+        true
+    }
+
     fn key(&mut self, cx: &mut Cx<'_, Msg>, event: &Event) {
+        self.settle_start(cx);
         if let Some(f) = self.menu_field() {
             self.field_key(cx, f, event);
             return;
@@ -2168,6 +2267,9 @@ impl Sozluk {
                 return;
             }
             _ => {}
+        }
+        if self.tab == Tab::Database && !m.ctrl && !m.alt && self.settings_key(cx, &name, m.shift) {
+            return;
         }
         if let Some(f) = self.focus {
             if self.field_key(cx, f, event) {
@@ -2437,8 +2539,13 @@ impl App for Sozluk {
         // Started at sign-in: straight to the tray, before the first frame (the host does not
         // show a window hidden here). Without a tray, or where the window cannot be hidden
         // (Wayland), it opens as usual, so it is never out of reach.
+        // Where the tray is not up yet it is tried again (`retry_tray`), and the window goes to
+        // it when it comes, unless the person has used the window by then.
         if self.start_in_tray {
             self.hide_to_tray(cx);
+            if self.tray.is_some() {
+                self.start_in_tray = false;
+            }
         }
         if self.demo_switch {
             cx.timer_at("demo-switch", cx.now() + Duration::from_millis(1500));
@@ -2474,6 +2581,9 @@ impl App for Sozluk {
         if name == FOCUS {
             cx.window().focus_window();
         }
+        if name == TRAY_RETRY {
+            self.retry_tray(cx);
+        }
         if name == "clipboard" {
             self.poll_clipboard(cx);
         }
@@ -2501,6 +2611,20 @@ impl App for Sozluk {
             let next = if self.dark() { Mode::Light } else { Mode::Dark };
             self.set_mode(cx, next);
             cx.request_redraw_all();
+        }
+        // `--demo-action settings-tab-N`: Tab pressed N times on the Settings page, for a
+        // screenshot of the focus ring.
+        if name == "demo-action"
+            && let Some(n) = self
+                .demo_action
+                .as_deref()
+                .and_then(|a| a.strip_prefix("settings-tab-"))
+                .and_then(|n| n.parse::<usize>().ok())
+        {
+            self.set_tab(Tab::Database);
+            for _ in 0..n {
+                self.settings_key(cx, &KeyName::Tab, false);
+            }
         }
         if name == "demo-action" && self.prefs.ozel {
             match self.demo_action.as_deref() {
@@ -2776,8 +2900,12 @@ impl App for Sozluk {
                 button: Button::Left,
                 clicks,
             } => {
+                self.settle_start(cx);
                 let h = self.hit_at(x, y);
                 let field = h.as_ref().and_then(Field::from_hit);
+                if self.tab == Tab::Database {
+                    self.settings_keys.pressed(h.as_ref());
+                }
                 // Only the pressed field keeps its run of clicks, for double and triple click.
                 for f in Field::ALL {
                     if Some(f) != field {
@@ -3062,6 +3190,16 @@ impl App for Sozluk {
     }
 }
 
+/// The wait before the next try at a tray, after `last` (none before the first): two seconds,
+/// doubled each time, a minute at most. At sign-in the desktop's tray comes up a little after
+/// the programs it starts; a desktop that never has one is asked once a minute, which costs a
+/// failed call on the session bus.
+fn tray_wait(last: Option<Duration>) -> Duration {
+    last.map_or(Duration::from_secs(2), |d| {
+        (d * 2).min(Duration::from_secs(60))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3200,5 +3338,16 @@ mod tests {
         );
         assert_eq!(rate_limit_block("HTTP 404", now), None);
         assert_eq!(rate_limit_block("timed out", now), None);
+    }
+
+    #[test]
+    fn a_tray_that_could_not_be_made_is_tried_again_ever_more_slowly() {
+        let mut waits = Vec::new();
+        let mut last = None;
+        for _ in 0..8 {
+            last = Some(tray_wait(last));
+            waits.push(last.unwrap().as_secs());
+        }
+        assert_eq!(waits, [2, 4, 8, 16, 32, 60, 60, 60]);
     }
 }

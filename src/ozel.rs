@@ -14,7 +14,7 @@ use crate::turkish::{lower, search_key};
 
 mod audio;
 mod entries;
-pub use audio::{play, play_gts};
+pub use audio::{play, play_gts, sweep_audio_files};
 pub use entries::{Entry, Group, render};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -291,6 +291,28 @@ impl Answer {
 pub struct Store {
     file: Option<Connection>,
     cache: Option<Connection>,
+    /// Where the seed's words are, once the index worker has read them ([`SeedTokens`]).
+    tokens: Option<SeedTokens>,
+}
+
+/// The most answers the live cache keeps; the oldest fetched go first.
+const CACHE_ROWS: i64 = 5000;
+
+/// Deletes the live cache's expired negative answers and, past [`CACHE_ROWS`], the oldest
+/// fetched. On its own connection: [`Store::open`] runs it once a run, on a worker.
+pub fn prune_cache(path: &Path) -> rusqlite::Result<usize> {
+    let c = Connection::open(path)?;
+    c.busy_timeout(Duration::from_secs(2))?;
+    let expired = c.execute(
+        "DELETE FROM ozel_live WHERE status = 'notfound' AND fetched <= datetime('now', '-1 day')",
+        [],
+    )?;
+    let over = c.execute(
+        "DELETE FROM ozel_live WHERE rowid IN
+         (SELECT rowid FROM ozel_live ORDER BY fetched DESC LIMIT -1 OFFSET ?1)",
+        [CACHE_ROWS],
+    )?;
+    Ok(expired + over)
 }
 
 pub fn open_file(path: &Path) -> rusqlite::Result<Connection> {
@@ -302,19 +324,37 @@ pub fn open_file(path: &Path) -> rusqlite::Result<Connection> {
 
 impl Store {
     pub fn open(dir: &Path) -> Self {
+        static PRUNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let file = open_file(&dir.join("ozel.sqlite")).ok();
-        let cache = Connection::open(dir.join("live-cache.sqlite"))
-            .ok()
-            .and_then(|c| {
-                c.execute_batch(
-                    "CREATE TABLE IF NOT EXISTS ozel_live(
+        let path = dir.join("live-cache.sqlite");
+        let cache = Connection::open(&path).ok().and_then(|c| {
+            c.execute_batch(
+                "CREATE TABLE IF NOT EXISTS ozel_live(
                     word TEXT, dictionary TEXT, status TEXT, json TEXT, fetched TEXT,
                     PRIMARY KEY(word, dictionary))",
-                )
-                .ok()?;
-                Some(c)
+            )
+            .ok()?;
+            // The pruning worker below may hold the write lock for a moment.
+            let _ = c.busy_timeout(Duration::from_millis(250));
+            Some(c)
+        });
+        if cache.is_some() && !PRUNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            std::thread::spawn(move || {
+                if let Err(e) = prune_cache(&path) {
+                    eprintln!("sozluk: the live cache was not pruned: {e}");
+                }
             });
-        Self { file, cache }
+        }
+        Self {
+            file,
+            cache,
+            tokens: None,
+        }
+    }
+
+    /// The seed's words, read by [`Index::load`] from this same file.
+    pub fn set_tokens(&mut self, tokens: SeedTokens) {
+        self.tokens = Some(tokens);
     }
 
     pub fn release_memory(&self) {
@@ -323,18 +363,24 @@ impl Store {
         }
     }
 
-    pub fn lookup(&self, word: &str, d: Dict) -> Result<Option<Answer>, String> {
+    /// The local answer: the published snapshot, the seed, then the live cache. A snapshot row
+    /// that does not read is no answer (the live lookup asks TDK instead), and is logged.
+    pub fn lookup(&self, word: &str, d: Dict) -> Option<Answer> {
         if let Some(c) = &self.file {
-            if let Some(answer) = published(c, word, d)? {
-                return Ok(Some(answer));
+            match published(c, word, d) {
+                Ok(Some(answer)) => return Some(answer),
+                Ok(None) => {}
+                Err(e) => eprintln!("sozluk: {} for {word:?} does not read: {e}", d.id()),
             }
-            if d.has_seed()
-                && let Some(answer) = seed(c, word, d).map_err(|e| e.to_string())?
-            {
-                return Ok(Some(answer));
+            if d.has_seed() {
+                match seed(c, word, d, self.tokens.as_ref()) {
+                    Ok(Some(answer)) => return Some(answer),
+                    Ok(None) => {}
+                    Err(e) => eprintln!("sozluk: the {} seed does not read: {e}", d.id()),
+                }
             }
         }
-        Ok(self.cached(word, d))
+        self.cached(word, d)
     }
 
     fn cached(&self, word: &str, d: Dict) -> Option<Answer> {
@@ -438,15 +484,78 @@ fn uncompressed(value: rusqlite::types::ValueRef<'_>) -> rusqlite::Result<Vec<u8
     }
 }
 
-fn seed(c: &Connection, word: &str, d: Dict) -> rusqlite::Result<Option<Answer>> {
+/// For each seed dictionary, the rows of `ozel_seed` each word of its `search_text` is in.
+/// Read off the window's thread with the index; a submitted lookup then reads only the rows
+/// that can match instead of scanning the dictionary's whole seed (a few milliseconds each).
+#[derive(Debug, Default)]
+pub struct SeedTokens(std::collections::HashMap<(Dict, Box<str>), Vec<i64>>);
+
+impl SeedTokens {
+    fn load(c: &Connection) -> rusqlite::Result<Self> {
+        let mut map = std::collections::HashMap::<(Dict, Box<str>), Vec<i64>>::new();
+        let mut stmt = c.prepare(
+            "SELECT rowid, dictionary, search_text FROM ozel_seed
+             WHERE dictionary IN ('ads', 'kisi-ad') AND search_text IS NOT NULL",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let rowid: i64 = row.get(0)?;
+            let Some(d) = row.get_ref(1)?.as_str().ok().and_then(Dict::from_id) else {
+                continue;
+            };
+            let Ok(text) = row.get_ref(2)?.as_str() else {
+                continue;
+            };
+            let mut seen = std::collections::HashSet::new();
+            for token in text.split(' ').filter(|t| !t.is_empty()) {
+                if seen.insert(token) {
+                    map.entry((d, token.into())).or_default().push(rowid);
+                }
+            }
+        }
+        Ok(Self(map))
+    }
+
+    /// The rows that may hold `key` (words separated by single spaces): those of its rarest word.
+    fn rows(&self, d: Dict, key: &str) -> &[i64] {
+        key.split(' ')
+            .map(|t| self.0.get(&(d, t.into())).map_or(&[][..], Vec::as_slice))
+            .min_by_key(|rows| rows.len())
+            .unwrap_or(&[])
+    }
+}
+
+fn seed(
+    c: &Connection,
+    word: &str,
+    d: Dict,
+    tokens: Option<&SeedTokens>,
+) -> rusqlite::Result<Option<Answer>> {
     let key = seed_key(word);
     if key.is_empty() {
         return Ok(None);
     }
-    let mut stmt = c.prepare_cached(
-        "SELECT data, fetched FROM ozel_seed WHERE dictionary = ?1
-         AND instr(' ' || search_text || ' ', ?2) > 0",
-    )?;
+    let candidates = tokens.map(|t| {
+        t.rows(d, &key)
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(",")
+    });
+    if candidates.as_deref() == Some("") {
+        return Ok(None);
+    }
+    // The candidates are integers from the file itself, so they can go in the statement.
+    let sql = match &candidates {
+        Some(rows) => format!(
+            "SELECT data, fetched FROM ozel_seed WHERE rowid IN ({rows}) AND dictionary = ?1
+             AND instr(' ' || search_text || ' ', ?2) > 0 ORDER BY rowid"
+        ),
+        None => "SELECT data, fetched FROM ozel_seed WHERE dictionary = ?1
+             AND instr(' ' || search_text || ' ', ?2) > 0"
+            .to_string(),
+    };
+    let mut stmt = c.prepare(&sql)?;
     let mut rows = stmt.query(params![d.id(), format!(" {key} ")])?;
     let mut records = Vec::new();
     let mut fetched = String::new();
@@ -486,7 +595,7 @@ struct Head {
 /// The public list has no dictionary IDs. Broad scopes can use it as-is; a single dictionary
 /// can only suggest a known snapshot or seed headword. Index building is local and off-thread.
 #[derive(Default)]
-pub struct Index(Vec<Head>);
+pub struct Index(Vec<Head>, Option<SeedTokens>);
 
 fn arabic_script(word: &str) -> bool {
     word.chars().any(|c| {
@@ -541,6 +650,7 @@ impl Index {
         }
         drop(rows);
         drop(stmt);
+        let tokens = SeedTokens::load(&c)?;
         let mut heads = Vec::new();
         let has_words: bool = c.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'ozel_words')",
@@ -570,7 +680,12 @@ impl Index {
             public: false,
         }));
         heads.sort_unstable_by(|a, b| (&a.key, &a.word).cmp(&(&b.key, &b.word)));
-        Ok(Self(heads))
+        Ok(Self(heads, Some(tokens)))
+    }
+
+    /// The seed's words read with the index, for the [`Store`] of the same file.
+    pub fn take_tokens(&mut self) -> Option<SeedTokens> {
+        self.1.take()
     }
 
     fn prefix(&self, query: &str) -> impl Iterator<Item = &Head> {
@@ -661,7 +776,8 @@ fn request(url: &str) -> ureq::Request {
         .fold(agent.get(url), |req, (k, v)| req.set(k, v))
 }
 
-fn read_limited(reader: impl Read, max: u64) -> Result<Vec<u8>, String> {
+/// Reads at most `max` bytes, or says the answer is larger.
+pub(crate) fn read_limited(reader: impl Read, max: u64) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     reader
         .take(max + 1)
@@ -681,11 +797,77 @@ fn parse(json: &[u8]) -> Result<Vec<Value>, String> {
     Ok(records)
 }
 
-pub fn fetch(word: &str, d: Dict) -> Result<Vec<Value>, String> {
-    let reply = request(&live_url(word, d))
-        .call()
-        .map_err(|e| e.to_string())?;
-    parse(&read_limited(reply.into_reader(), MAX_REPLY)?)
+/// Why a live lookup has no answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LiveError {
+    /// TDK asked us to wait (HTTP 429).
+    Blocked,
+    /// The request did not reach TDK, or its answer broke off.
+    Unreachable(String),
+    /// TDK answered, but not with a list of entries (an error status, an HTML page, an answer
+    /// too large).
+    Answer(String),
+}
+
+impl std::fmt::Display for LiveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Blocked => f.write_str("HTTP 429"),
+            Self::Unreachable(e) | Self::Answer(e) => f.write_str(e),
+        }
+    }
+}
+
+/// An answer's body: the entries, none for TDK's not-found shape (`{"error": …}`, which the
+/// old endpoints answer), or why it is no answer.
+fn reply_records(body: &[u8]) -> Result<Vec<Value>, LiveError> {
+    match parse(body) {
+        Ok(records) => Ok(records),
+        Err(_)
+            if serde_json::from_slice::<Value>(body)
+                .is_ok_and(|v| v.is_object() && v.get("error").is_some()) =>
+        {
+            Ok(Vec::new())
+        }
+        Err(_) => Err(LiveError::Answer(
+            "TDK answered with something that is not a list of entries".into(),
+        )),
+    }
+}
+
+fn read_reply(reply: ureq::Response) -> Result<Vec<u8>, LiveError> {
+    let mut bytes = Vec::new();
+    reply
+        .into_reader()
+        .take(MAX_REPLY + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| LiveError::Unreachable(e.to_string()))?;
+    if bytes.len() as u64 > MAX_REPLY {
+        return Err(LiveError::Answer(
+            "the answer exceeds the size limit".into(),
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Sorts a request's outcome: an answer, TDK's not-found, its limit, the network, or an error.
+fn classify(result: Result<ureq::Response, ureq::Error>) -> Result<Vec<Value>, LiveError> {
+    match result {
+        Ok(reply) => reply_records(&read_reply(reply)?),
+        Err(ureq::Error::Status(429, _)) => Err(LiveError::Blocked),
+        // A missing word may come as a 404 with the not-found shape.
+        Err(ureq::Error::Status(404, reply)) => read_reply(reply)
+            .ok()
+            .and_then(|body| reply_records(&body).ok())
+            .filter(Vec::is_empty)
+            .ok_or_else(|| LiveError::Answer("HTTP 404".into())),
+        Err(ureq::Error::Status(code, _)) => Err(LiveError::Answer(format!("HTTP {code}"))),
+        Err(e) => Err(LiveError::Unreachable(e.to_string())),
+    }
+}
+
+pub fn fetch(word: &str, d: Dict) -> Result<Vec<Value>, LiveError> {
+    classify(request(&live_url(word, d)).call())
 }
 
 fn audio_url(code: &str) -> Option<String> {

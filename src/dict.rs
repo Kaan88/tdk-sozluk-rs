@@ -633,12 +633,11 @@ pub(crate) fn shrink(c: &Connection) {
     let _ = c.execute_batch("PRAGMA shrink_memory");
 }
 
+/// Unpacks a stored answer, at most [`MAX_ANSWER`] of it: a damaged or hostile row stops there,
+/// not at the memory's end.
 pub(crate) fn inflate(blob: &[u8]) -> Option<String> {
-    let mut out = String::new();
-    flate2::read::ZlibDecoder::new(blob)
-        .read_to_string(&mut out)
-        .ok()?;
-    Some(out)
+    let bytes = crate::ozel::read_limited(flate2::read::ZlibDecoder::new(blob), MAX_ANSWER).ok()?;
+    String::from_utf8(bytes).ok()
 }
 
 /// Where a crawl database called `name` may be: `$<var>`, beside the program, in the app's data

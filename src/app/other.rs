@@ -3,17 +3,18 @@
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Instant;
 
 use mdshared_ui::host::Proxy;
 use mdshared_ui::menu::{Item, Look, Menu};
 
 use super::*;
-use crate::ozel::{self, Answer, Dict, Scope};
+use crate::ozel::{self, Answer, Dict, LiveError, Scope};
 
 pub enum State {
     Missing,
     Pending,
-    Failed,
+    Failed(LiveError),
     Found(Answer),
 }
 
@@ -88,6 +89,11 @@ pub struct Other {
     index_generation: u64,
     index_jobs: usize,
     delete_pending: bool,
+    /// A downloaded snapshot waits for the index workers to let go of the file in place.
+    install_pending: bool,
+    /// api.sozluk.gov.tr asked us to wait (HTTP 429), from the special dictionaries or the
+    /// Güncel Türkçe Sözlük: no request before then.
+    pub blocked_until: Option<Instant>,
     store: Option<ozel::Store>,
     index: ozel::Index,
     proxy: Option<Proxy<Msg>>,
@@ -112,7 +118,7 @@ impl Other {
     }
 
     pub fn load(&mut self, dir: Option<&Path>) {
-        if self.delete_pending {
+        if self.delete_pending || self.install_pending {
             return;
         }
         self.store = dir.map(ozel::Store::open);
@@ -138,11 +144,11 @@ impl Other {
     }
 
     pub fn can_delete(&self) -> bool {
-        self.has_files && !self.busy() && !self.delete_pending
+        self.has_files && !self.busy() && !self.delete_pending && !self.install_pending
     }
 
     pub fn can_check(&self) -> bool {
-        !self.busy() && !self.delete_pending
+        !self.busy() && !self.delete_pending && !self.install_pending
     }
 
     pub fn begin_check(&mut self) -> Option<Arc<AtomicBool>> {
@@ -202,6 +208,25 @@ impl Other {
         true
     }
 
+    /// Puts a downloaded snapshot in place once no index worker holds the file in place
+    /// (Windows renames no file SQLite has open). Whether it was tried; an error is told.
+    fn finish_install(&mut self, dir: Option<&Path>) -> bool {
+        if !self.install_pending || self.index_jobs != 0 {
+            return false;
+        }
+        self.install_pending = false;
+        // Drop the read-only handle first, for the same reason.
+        self.store = None;
+        if let Some(Err(e)) = dir.map(|dir| download::install_extra(dir, &download::OZEL)) {
+            self.update = Some(download::OzelEvent::Failed(e));
+        }
+        true
+    }
+
+    fn blocked(&self) -> bool {
+        self.blocked_until.is_some_and(|t| t > Instant::now())
+    }
+
     pub fn release_memory(&self) {
         if let Some(store) = &self.store {
             store.release_memory();
@@ -222,10 +247,9 @@ impl Other {
             return;
         };
         for d in ozel::dictionaries(self.shown_in, mask) {
-            let state = match self.store.as_ref().map(|s| s.lookup(word, d)).transpose() {
-                Ok(Some(Some(answer))) => State::Found(answer),
-                Ok(_) => State::Missing,
-                Err(_) => State::Failed,
+            let state = match self.store.as_ref().and_then(|s| s.lookup(word, d)) {
+                Some(answer) => State::Found(answer),
+                None => State::Missing,
             };
             self.rows
                 .push(self.new_row_open(d, state, self.opens_by_itself()));
@@ -278,15 +302,14 @@ impl Other {
                 .iter()
                 .position(|r| r.dict == d)
                 .map(|i| previous.swap_remove(i));
-            let local = self.store.as_ref().map(|s| s.lookup(word, d)).transpose();
+            let local = self.store.as_ref().and_then(|s| s.lookup(word, d));
             let open = prev
                 .as_ref()
                 .map_or_else(|| self.opens_by_itself(), |r| r.open);
             let more = prev.as_ref().is_some_and(|r| r.more);
             let mut row = match local {
-                Ok(Some(Some(answer))) => self.new_row_open(d, State::Found(answer), open),
-                Err(_) => self.new_row_open(d, State::Failed, open),
-                _ => prev.unwrap_or_else(|| self.new_row_open(d, State::Missing, open)),
+                Some(answer) => self.new_row_open(d, State::Found(answer), open),
+                None => prev.unwrap_or_else(|| self.new_row_open(d, State::Missing, open)),
             };
             row.more = more;
             self.rows.push(row);
@@ -297,6 +320,15 @@ impl Other {
         let demo = crate::prefs::DEMO.load(Ordering::Relaxed);
         let allowed = self.enabled.load(Ordering::Relaxed);
         let proxy = self.proxy.clone();
+        // The same host as the Güncel Türkçe Sözlük's lookups: its limit holds here too.
+        if allowed && !demo && self.explicit && self.blocked() {
+            for r in &mut self.rows {
+                if matches!(r.state, State::Missing) {
+                    r.state = State::Failed(LiveError::Blocked);
+                }
+            }
+            return;
+        }
         if !allowed
             || (!demo && (!self.explicit || proxy.is_none()))
             || (demo && !self.demo_pending)
@@ -351,7 +383,7 @@ impl Other {
         id: u64,
         word: &str,
         d: Dict,
-        answer: Result<Vec<serde_json::Value>, String>,
+        answer: Result<Vec<serde_json::Value>, LiveError>,
     ) {
         if !self.enabled.load(Ordering::Relaxed) {
             return;
@@ -373,15 +405,19 @@ impl Other {
             // will have already replaced this pending row.
             row.state = match answer {
                 Ok(records) => State::Found(Answer::new(records, String::new(), false)),
-                Err(_) => State::Failed,
+                Err(e) => State::Failed(e),
             };
             row.prepare();
         }
     }
 
-    pub fn accept_index(&mut self, id: u64, index: ozel::Index) -> bool {
+    pub fn accept_index(&mut self, id: u64, mut index: ozel::Index) -> bool {
         self.index_jobs -= 1;
         if self.enabled.load(Ordering::Relaxed) && id == self.index_generation {
+            // Read from the file the store has open (both come from the same `load`).
+            if let (Some(store), Some(tokens)) = (&mut self.store, index.take_tokens()) {
+                store.set_tokens(tokens);
+            }
             self.index = index;
             true
         } else {
@@ -447,9 +483,15 @@ impl Other {
 
     pub fn preview_visible(&mut self, words: &[String]) {
         if let Some(store) = &self.store {
-            for i in self.suggestion_start..(self.suggestion_start + 5).min(words.len()) {
+            let end = (self.suggestion_start + 5).min(words.len());
+            for (i, word) in words
+                .iter()
+                .enumerate()
+                .take(end)
+                .skip(self.suggestion_start)
+            {
                 if let Some(d) = self.preview_sources.get_mut(i).and_then(Option::take) {
-                    self.previews[i] = store.preview(&words[i], d);
+                    self.previews[i] = store.preview(word, d);
                 }
             }
         }
@@ -587,20 +629,14 @@ impl Sozluk {
             self.other.read_snapshot_files(self.data_dir.as_deref());
         }
         if self.prefs.ozel {
-            self.other.update = Some(if matches!(event, E::Ready) {
-                let done = self.data_dir.as_deref().map(|dir| {
-                    // Drop the read-only handle first; SQLite otherwise prevents the swap on Windows.
-                    self.other.store = None;
-                    download::install_extra(dir, &download::OZEL)
-                });
-                self.reload_ozel();
-                match done {
-                    Some(Err(e)) => E::Failed(e),
-                    _ => event,
-                }
-            } else {
-                event
-            });
+            let ready = matches!(event, E::Ready);
+            self.other.update = Some(event);
+            if ready {
+                // As soon as no index worker holds the file in place (now, or when the last one
+                // is done: `finish_ozel_install` from the index message).
+                self.other.install_pending = true;
+                self.finish_ozel_install();
+            }
         }
         self.maybe_ozel_check(cx);
         cx.request_redraw_all();
@@ -631,6 +667,18 @@ impl Sozluk {
         }
     }
 
+    /// [`Other::finish_install`], then the snapshot in place is opened. Whether it was tried.
+    pub fn finish_ozel_install(&mut self) -> bool {
+        if !self.other.finish_install(self.data_dir.as_deref()) {
+            return false;
+        }
+        self.reload_ozel();
+        if self.showing_results() {
+            self.rebuild_results();
+        }
+        true
+    }
+
     pub fn finish_ozel_delete(&mut self) -> bool {
         if !self.other.finish_delete(self.data_dir.as_deref()) {
             return false;
@@ -655,6 +703,7 @@ impl Sozluk {
                     if let Some(dir) = &self.data_dir
                         && self.other.can_check()
                         && self.other.index_jobs == 0
+                        && !self.other.install_pending
                     {
                         download::install_extra_pending(dir, &download::OZEL);
                     }
@@ -839,6 +888,68 @@ mod tests {
         assert!(!other.can_delete());
         assert!(other.update.is_none());
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn a_ready_snapshot_waits_for_the_index_workers_like_a_delete() {
+        let dir = std::env::temp_dir().join(format!("sozluk-ozel-install-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("ozel.sqlite"), b"in place").unwrap();
+        std::fs::write(dir.join("ozel.sqlite.new"), b"downloaded").unwrap();
+        std::fs::write(
+            dir.join("ozel.sqlite.new.json"),
+            format!(r#"{{"sha256":"{}"}}"#, "ab".repeat(32)),
+        )
+        .unwrap();
+        let mut other = Other {
+            index_jobs: 1,
+            install_pending: true,
+            ..Other::default()
+        };
+        assert!(
+            !other.finish_install(Some(&dir)),
+            "an index worker holds the file"
+        );
+        assert!(!other.can_check() && !other.can_delete());
+        assert_eq!(std::fs::read(dir.join("ozel.sqlite")).unwrap(), b"in place");
+        other.load(Some(&dir));
+        assert_eq!(
+            other.index_jobs, 1,
+            "no new reader of the old file meanwhile"
+        );
+        assert!(!other.accept_index(0, ozel::Index::default()));
+        assert!(other.finish_install(Some(&dir)));
+        assert_eq!(
+            std::fs::read(dir.join("ozel.sqlite")).unwrap(),
+            b"downloaded"
+        );
+        assert!(other.update.is_none());
+        assert!(!other.finish_install(Some(&dir)), "once");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_rate_limit_stops_the_special_dictionaries_asking_until_it_is_over() {
+        let mut other = Other {
+            explicit: true,
+            ..Other::default()
+        };
+        other.enabled.store(true, Ordering::Relaxed);
+        other.blocked_until = Some(Instant::now() + std::time::Duration::from_secs(60));
+        other.rows = vec![Row::new(Dict::Ads, State::Missing, true)];
+        other.ask(0, "kalem");
+        assert!(matches!(
+            other.rows[0].state,
+            State::Failed(LiveError::Blocked)
+        ));
+        // A 429 answer is told as one, not as "cannot be reached".
+        other.rows = vec![Row::new(Dict::Kisi, State::Pending, true)];
+        other.answer(0, "kalem", Dict::Kisi, Err(LiveError::Blocked));
+        assert!(matches!(
+            other.rows[0].state,
+            State::Failed(LiveError::Blocked)
+        ));
     }
 
     #[test]

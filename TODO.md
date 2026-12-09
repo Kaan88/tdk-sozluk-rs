@@ -21,6 +21,14 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
   the StatusNotifierWatcher restarts (both in the toolkit, roadmap W10).
 - The AppImage has only run on the CI runner (Ubuntu 22.04 under Xvfb), not on a desktop.
 
+## Açılışta başlatma / Start at login
+
+- No system has an option to start Sözlük at sign-in. Planned: a "Bilgisayar açılınca başlat"
+  switch in Settings › Tepsi, off by default, starting hidden in the tray. It waits for toolkit
+  PR #326 (`mdshared_app::autostart`: Windows Run value, macOS LaunchAgent, Linux XDG autostart),
+  which is open and not yet merged. Its `single_local` could also replace the Linux and macOS
+  single-instance hand-over.
+
 ## Kendini güncelleme / Self-update
 
 - Windows'ta ve Linux AppImage'ında da Sözlük kendini günceller (`sozluk-update.txt`); bu

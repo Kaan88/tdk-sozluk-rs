@@ -23,7 +23,7 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
 
 ## Açılışta başlatma / Start at login
 
-- The "Bilgisayar açılınca başlat" / "Start at sign-in" switch (Settings › Tepsi) is built on
+- The "Oturum açılınca başlat" / "Start at sign-in" switch (Settings › Tepsi) is built on
   toolkit PR #326 (`mdshared_app::autostart`) as it stood at its head `7fb58a23`, which already
   holds toolkit main with `6aef65e` (the Linux shadow); all four mdshared crates are pinned there.
   A review of #326 was still running when this was written, so its API may change before it is
@@ -35,9 +35,10 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
   Manager's Startup apps turning it off), not the macOS LaunchAgent (nor Login Items), not a GNOME
   or KDE session reading the XDG entry. Only the entry written, read and removed is tested (in a
   temporary folder, and on Linux through the real `state`/`set` in a temporary `HOME`).
-- Started at sign-in, the window goes to the tray only if the tray can be made then. On Linux the
-  StatusNotifierWatcher may not be up yet at sign-in, and on Wayland a window cannot be hidden: in
-  both cases the window opens as usual.
+- Started at sign-in where the tray is not up yet (Linux: the StatusNotifierWatcher starts after
+  Sözlük), the window opens, and the tray is tried again; when it comes and nothing has been
+  pressed in the window yet, the window goes to it. On Wayland a window cannot be hidden: there
+  it stays open.
 - The Windows uninstaller does not remove the Run value; a Run value left behind starts nothing.
 
 ## Kendini güncelleme / Self-update

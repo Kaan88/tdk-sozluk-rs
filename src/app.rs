@@ -178,6 +178,8 @@ pub enum Msg {
     Reopen,
     /// The window shown in the turn before is on screen: give it the keyboard (macOS).
     Focus,
+    /// The start-at-sign-in worker's answer, for the request with this number.
+    Autostart(u64, crate::autostart::Done),
 }
 
 pub struct Toast {
@@ -296,6 +298,12 @@ pub struct Sozluk {
     /// Where that switch reads and writes; `None` in a `--demo` run (nothing is touched) or
     /// when this program's path cannot be told.
     autostart_sys: Option<crate::autostart::Real>,
+    /// Where the autostart worker sends its answers (with `autostart_sys`).
+    autostart_proxy: Option<mdshared_ui::host::Proxy<Msg>>,
+    /// The number of the last autostart request: an older answer is dropped.
+    autostart_asked: u64,
+    /// A turn of the switch is being written: another press, and a read, wait for it.
+    autostart_writing: bool,
     /// `--tray`: the window starts hidden in the tray (the start-at-sign-in entry).
     pub start_in_tray: bool,
     /// The lookup shortcut, while it is registered.
@@ -506,6 +514,9 @@ impl Sozluk {
             tray_unavailable: cfg!(not(any(windows, target_os = "linux", target_os = "macos"))),
             autostart: Default::default(),
             autostart_sys: None,
+            autostart_proxy: None,
+            autostart_asked: 0,
+            autostart_writing: false,
             start_in_tray: false,
             hotkey: None,
             instance: SingleInstance::default(),
@@ -556,15 +567,77 @@ impl Sozluk {
                 self.refresh_counts();
                 // The system's list may have changed while the window was open.
                 self.refresh_autostart();
+            } else {
+                self.autostart.forget_question();
             }
         }
     }
 
-    /// Reads the start-at-sign-in entry again (nothing in a `--demo` run).
+    /// Reads the start-at-sign-in entry again on a worker thread (on macOS `launchctl` can take
+    /// seconds); the switch shows the last known state until the answer comes
+    /// (`Msg::Autostart`). Nothing in a `--demo` run, or while a turn is being written.
     fn refresh_autostart(&mut self) {
-        if let Some(sys) = &self.autostart_sys {
-            self.autostart.refresh(sys);
+        let (Some(sys), Some(proxy)) = (self.autostart_sys.clone(), self.autostart_proxy.clone())
+        else {
+            return;
+        };
+        if self.autostart_writing {
+            return;
         }
+        self.autostart_asked += 1;
+        let asked = self.autostart_asked;
+        std::thread::spawn(move || {
+            use crate::autostart::System;
+            proxy.send(Msg::Autostart(
+                asked,
+                crate::autostart::Done::Read(sys.state()),
+            ));
+        });
+    }
+
+    /// The switch was pressed: written on a worker thread, after asking first when it would
+    /// replace another copy's entry ([`crate::autostart::Switch::press`]).
+    fn turn_autostart(&mut self) {
+        if self.autostart_writing || !self.autostart.press() {
+            return;
+        }
+        match (self.autostart_sys.clone(), self.autostart_proxy.clone()) {
+            (Some(sys), Some(proxy)) => {
+                self.autostart_writing = true;
+                self.autostart_asked += 1;
+                let asked = self.autostart_asked;
+                let mut switch = self.autostart.clone();
+                std::thread::spawn(move || {
+                    switch.flip(&sys, mdshared_app::autostart::launcher());
+                    proxy.send(Msg::Autostart(
+                        asked,
+                        crate::autostart::Done::Turned(switch),
+                    ));
+                });
+            }
+            _ if crate::prefs::DEMO.load(std::sync::atomic::Ordering::Relaxed) => {
+                self.autostart.flip_demo()
+            }
+            // This program's path cannot be told: nothing is written, and that is said.
+            _ => self.autostart.failed = Some(crate::autostart::Failure::NoPlace),
+        }
+    }
+
+    /// The autostart worker's answer. One for an older request than the last is dropped: a
+    /// read that started before a turn does not undo what the turn shows.
+    fn autostart_done(&mut self, cx: &mut Cx<'_, Msg>, asked: u64, done: crate::autostart::Done) {
+        use crate::autostart::Done;
+        if let Done::Turned(_) = &done {
+            self.autostart_writing = false;
+        }
+        if asked != self.autostart_asked {
+            return;
+        }
+        match done {
+            Done::Read(state) => self.autostart.read(state),
+            Done::Turned(switch) => self.autostart = switch,
+        }
+        cx.request_redraw_all();
     }
 
     pub fn refresh_counts(&mut self) {
@@ -1718,16 +1791,7 @@ impl Sozluk {
                     self.prefs.save();
                 }
             }
-            Hit::Autostart => match &self.autostart_sys {
-                Some(sys) => self
-                    .autostart
-                    .flip(sys, mdshared_app::autostart::launcher()),
-                None if crate::prefs::DEMO.load(std::sync::atomic::Ordering::Relaxed) => {
-                    self.autostart.flip_demo()
-                }
-                // This program's path cannot be told: nothing is written, and that is said.
-                None => self.autostart.failed = Some(crate::autostart::Failure::NoPlace),
-            },
+            Hit::Autostart => self.turn_autostart(),
             Hit::LookupKey => {
                 self.prefs.lookup_key = !self.prefs.lookup_key;
                 self.prefs.save();
@@ -2322,6 +2386,7 @@ impl App for Sozluk {
         self.sync_hotkey(cx, false);
         if !crate::prefs::DEMO.load(std::sync::atomic::Ordering::Relaxed) {
             self.autostart_sys = crate::autostart::Real::new();
+            self.autostart_proxy = Some(cx.proxy());
         }
         self.refresh_autostart();
         // Started at sign-in: straight to the tray, before the first frame (the host does not
@@ -2528,6 +2593,7 @@ impl App for Sozluk {
             Msg::LookupKey(grab) => return self.looked_up(cx, grab),
             Msg::Reopen => return self.reopen(cx),
             Msg::Focus => return self.focus_shown(cx),
+            Msg::Autostart(asked, done) => return self.autostart_done(cx, asked, done),
         };
         self.live_pending.remove(&w);
         match r {

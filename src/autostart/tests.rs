@@ -93,11 +93,10 @@ fn an_entry_turned_off_by_the_system_shows_off_and_comes_back_on() {
     s.refresh(&sys);
     assert_eq!(s.state, State::Disabled);
     assert!(!s.on());
-    assert!(
-        s.note()
-            .unwrap()
-            .contains("Turned off in the system's settings")
-    );
+    let (note, warn) = s.note().unwrap();
+    assert!(note.contains("Turned off in the system's settings"));
+    // Information, not a failure: the muted colour.
+    assert!(!warn);
 
     // Turning it on takes the system's "off" back: the file is written whole.
     s.flip(&sys, Some(EXE.into()));
@@ -111,7 +110,7 @@ fn an_entry_turned_off_by_the_system_shows_off_and_comes_back_on() {
 }
 
 #[test]
-fn another_copys_entry_shows_off_and_is_replaced() {
+fn another_copys_entry_is_replaced_only_on_a_second_press() {
     let _lang = hold(Lang::Tr);
     let dir = temp("other");
     let sys = Folder::new(&dir);
@@ -122,14 +121,69 @@ fn another_copys_entry_shows_off_and_is_replaced() {
     assert_eq!(s.state, State::Other("/old/place/sozluk".into()));
     assert!(!s.on());
     assert_eq!(
-        s.note().as_deref(),
-        Some("Açılışta başka bir kopya başlıyor: /old/place/sozluk")
+        s.note(),
+        Some((
+            "Açılışta başka bir kopya başlıyor: /old/place/sozluk".into(),
+            false
+        ))
     );
 
+    // The first press asks, and writes nothing.
+    assert!(!s.press());
+    assert!(s.confirm);
+    assert_eq!(
+        s.note(),
+        Some((
+            "Başka bir kopya kayıtlı: /old/place/sozluk. Yerine koymak için yeniden tıklayın."
+                .into(),
+            false
+        ))
+    );
+    assert!(
+        std::fs::read_to_string(sys.file())
+            .unwrap()
+            .contains("/old/place/sozluk")
+    );
+
+    // The second replaces it.
+    assert!(s.press());
     s.flip(&sys, Some(EXE.into()));
     assert!(s.on());
+    assert!(!s.confirm);
     assert_eq!(s.note(), None);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_question_goes_when_the_entry_changes_or_the_page_is_left() {
+    let _lang = hold(Lang::En);
+    let mut s = Switch::default();
+    s.read(State::Other("/old/sozluk".into()));
+    assert!(!s.press());
+    assert!(s.note().unwrap().0.contains("Click again"));
+    // The same entry read again keeps the question.
+    s.read(State::Other("/old/sozluk".into()));
+    assert!(s.confirm);
+    // The other copy's entry went away meanwhile: the next press is a first press again.
+    s.read(State::Off);
+    assert!(!s.confirm);
+    assert!(s.press());
+    // Leaving the page puts the question away.
+    s.read(State::Other("/old/sozluk".into()));
+    assert!(!s.press());
+    s.forget_question();
+    assert!(!s.press());
+    // Off, our own entry, a turned-off one or an unreadable one do not ask.
+    for state in [
+        State::Off,
+        State::Ours,
+        State::Disabled,
+        State::Other(String::new()),
+    ] {
+        let mut s = Switch::default();
+        s.read(state);
+        assert!(s.press());
+    }
 }
 
 #[test]
@@ -139,7 +193,10 @@ fn a_refused_turn_is_said_and_the_switch_stays_as_the_system_has_it() {
     s.flip(&Refusing, Some(EXE.into()));
     assert!(!s.on());
     assert_eq!(s.failed, Some(Failure::NotInBundle));
-    assert!(s.note().unwrap().contains("Sözlük.app"));
+    let (note, warn) = s.note().unwrap();
+    assert!(note.contains("Sözlük.app"));
+    // A failure is a warning (`pal.warn`).
+    assert!(warn);
     // No program path: nothing is written, and that is said too.
     s.flip(&Refusing, None);
     assert_eq!(s.failed, Some(Failure::NoPlace));

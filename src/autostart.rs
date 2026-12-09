@@ -1,10 +1,13 @@
-//! "Bilgisayar açılınca başlat" / "Start at sign-in": the switch in Settings › Tepsi, on the
+//! "Oturum açılınca başlat" / "Start at sign-in": the switch in Settings › Tepsi, on the
 //! toolkit's `mdshared_app::autostart` (the Windows Run value, a macOS LaunchAgent, a Linux XDG
 //! autostart entry).
 //!
 //! The switch shows what the system has, not a saved setting: [`autostart::state`] is read when
 //! the window opens and whenever the settings page is opened, so an entry the user turned off in
 //! Task Manager, Login Items or the desktop's own list is shown as off, with a line that says so.
+//! The reads and writes run on a worker thread (on macOS they ask `launchctl`, which can take
+//! seconds); the switch shows the last known state meanwhile. Another copy's entry is replaced
+//! only on a second press, after the line under the switch has named it ([`Switch::press`]).
 //! The entry starts Sözlük with [`TRAY_ARG`], which hides the window to the tray at once
 //! ([`crate::launch::Launch::tray`]); where there is no tray, or the window cannot be hidden
 //! (Wayland), it opens as usual.
@@ -68,6 +71,7 @@ pub trait System {
 }
 
 /// The real system, through `autostart::state` and `autostart::set`.
+#[derive(Clone)]
 pub struct Real {
     id: Identity,
     exe: PathBuf,
@@ -92,11 +96,22 @@ impl System for Real {
     }
 }
 
+/// What the worker thread brings back to the window.
+pub enum Done {
+    /// The entry as the system has it now.
+    Read(State),
+    /// The switch after a turn: what took, and why not.
+    Turned(Switch),
+}
+
 /// The switch: what the system said last, and why the last turn failed.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Switch {
     pub state: State,
     pub failed: Option<Failure>,
+    /// The first press on a switch that would replace another copy's entry: the line under it
+    /// asks for a second.
+    pub confirm: bool,
 }
 
 impl Default for Switch {
@@ -104,6 +119,7 @@ impl Default for Switch {
         Switch {
             state: State::Off,
             failed: None,
+            confirm: false,
         }
     }
 }
@@ -111,7 +127,35 @@ impl Default for Switch {
 impl Switch {
     /// Reads the system again. A failure said before stays until the next turn.
     pub fn refresh(&mut self, sys: &dyn System) {
-        self.state = sys.state();
+        self.read(sys.state());
+    }
+
+    /// Takes a state read from the system (on a worker thread). A question about another
+    /// copy's entry is dropped when the entry is no longer the one it named.
+    pub fn read(&mut self, state: State) {
+        if state != self.state {
+            self.confirm = false;
+        }
+        self.state = state;
+    }
+
+    /// The person pressed the switch: true when it is to be turned now ([`Switch::flip`]).
+    /// Turning it on over another copy's entry first asks, with the line under the switch, and
+    /// only a second press replaces it.
+    pub fn press(&mut self) -> bool {
+        let other = matches!(&self.state, State::Other(p) if !p.is_empty());
+        if other && !self.on() && !self.confirm {
+            self.confirm = true;
+            self.failed = None;
+            return false;
+        }
+        self.confirm = false;
+        true
+    }
+
+    /// The question is put away without an answer (the settings page was left).
+    pub fn forget_question(&mut self) {
+        self.confirm = false;
     }
 
     /// Whether the switch is drawn on: only an entry of this copy that the system will run.
@@ -132,6 +176,7 @@ impl Switch {
             }
         };
         self.failed = result.err().map(|e| Failure::of(&e));
+        self.confirm = false;
         self.state = sys.state();
     }
 
@@ -141,11 +186,13 @@ impl Switch {
         self.failed = None;
     }
 
-    /// The line under the switch, in the interface language: why it did not take, or what the
-    /// system has that the switch alone does not show. `None` when the switch says it all.
-    pub fn note(&self) -> Option<String> {
+    /// The line under the switch, in the interface language, and whether it is a warning (a
+    /// turn that did not take): why it did not take, the question before another copy's entry
+    /// is replaced, or what the system has that the switch alone does not show. `None` when the
+    /// switch says it all.
+    pub fn note(&self) -> Option<(String, bool)> {
         if let Some(f) = &self.failed {
-            return Some(match f {
+            let why = match f {
                 Failure::NotInBundle => tl(
                     "Yalnızca Uygulamalar klasöründeki Sözlük.app ile olur.",
                     "Only works from Sözlük.app in the Applications folder.",
@@ -164,9 +211,22 @@ impl Switch {
                 Failure::Other(why) => {
                     tf!("Olmadı: {}", "Failed: {}", crate::lang::plain_error(why))
                 }
-            });
+            };
+            return Some((why, true));
         }
-        match &self.state {
+        if self.confirm
+            && let State::Other(program) = &self.state
+        {
+            return Some((
+                tf!(
+                    "Başka bir kopya kayıtlı: {}. Yerine koymak için yeniden tıklayın.",
+                    "Another copy is registered: {}. Click again to replace it.",
+                    program
+                ),
+                false,
+            ));
+        }
+        let info = match &self.state {
             State::Disabled => Some(
                 tl(
                     "Sistem ayarlarında kapatılmış. Açarsanız yeniden açılır.",
@@ -187,7 +247,8 @@ impl Switch {
                 .into(),
             ),
             _ => None,
-        }
+        };
+        info.map(|text| (text, false))
     }
 }
 

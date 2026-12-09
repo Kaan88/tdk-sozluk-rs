@@ -82,8 +82,14 @@ pub enum Restart {
     /// The new version's file: start it.
     Start(PathBuf),
     /// Windows: run the downloaded setup program silently over `dir`, where it starts the new
-    /// version.
-    Setup { installer: PathBuf, dir: PathBuf },
+    /// version. The file is checked against the manifest's `sha256` (and `size`, when it gave
+    /// one) again just before it runs, and held open without write sharing until it has started.
+    Setup {
+        installer: PathBuf,
+        dir: PathBuf,
+        sha256: String,
+        size: Option<u64>,
+    },
 }
 
 /// What the last look or installation came to, beside the toolkit's stage.
@@ -95,7 +101,12 @@ pub enum Note {
     Checking,
     UpToDate,
     CheckFailed(String),
+    /// The installation failed; the toolkit's or the download's reason, in English.
     InstallFailed(String),
+    /// The setup program started for an update did not finish (`--update-failed`).
+    SetupFailed,
+    /// Windows: the release names a newer version, but no setup program this copy can run.
+    NotInstallable(String),
 }
 
 /// The update as the window has it.
@@ -106,6 +117,10 @@ pub struct Updater {
     note: Note,
     /// A look, automatic or not, is on its way; only a manual one shows in `note`.
     looking: bool,
+    /// Only a setup program can be installed (Windows).
+    setup_only: bool,
+    /// The SHA-256 and size of the setup program being installed, for [`Restart::Setup`].
+    setup_check: Option<(String, Option<u64>)>,
 }
 
 impl Updater {
@@ -130,6 +145,8 @@ impl Updater {
             updates: Updates::default(),
             note: Note::None,
             looking: false,
+            setup_only: cfg!(windows),
+            setup_check: None,
         }
     }
 
@@ -147,7 +164,12 @@ impl Updater {
         matches!(
             self.place,
             Place::Blocked(Why::FolderNotWritable | Why::Unverified | Why::NotInstalled)
-        )
+        ) || matches!(self.note, Note::NotInstallable(_))
+    }
+
+    /// Whether the note is a failed installation, which an automatic look leaves in place.
+    fn failed(&self) -> bool {
+        matches!(self.note, Note::InstallFailed(_) | Note::SetupFailed)
     }
 
     /// Whether "Check for updates" can be pressed.
@@ -177,26 +199,29 @@ impl Updater {
     }
 
     /// A look finished. Gives the version to announce: one an automatic look has just found. A
-    /// failed automatic look says nothing. On Windows an offer that is not a setup program is
-    /// nothing to offer.
+    /// failed automatic look says nothing. On Windows an offer that is not a setup program cannot
+    /// be installed from here: the card says a newer version is out and points to the download
+    /// page.
     pub fn checked(
         &mut self,
         manual: bool,
         result: Result<Option<Offer>, String>,
     ) -> Option<String> {
         self.looking = false;
-        let result = match result {
-            Ok(Some(offer)) if cfg!(windows) && !is_setup_url(&offer.app.url) => Ok(None),
-            other => other,
-        };
         match result {
+            Ok(Some(offer)) if self.setup_only && !is_setup_url(&offer.app.url) => {
+                if manual || !self.failed() {
+                    self.note = Note::NotInstallable(offer.version.to_string());
+                }
+                None
+            }
             Ok(Some(offer)) => {
                 let version = offer.version.to_string();
                 let fresh = matches!(self.updates.stage(), Stage::None);
                 // The toolkit's own messages are English; only its stage is used.
                 let _ = self.updates.checked(&APP, manual, Ok(Some(offer)));
                 // An installation that failed keeps saying so until the user looks again.
-                if manual || !matches!(self.note, Note::InstallFailed(_)) {
+                if manual || !self.failed() {
                     self.note = Note::None;
                 }
                 (fresh && !manual).then_some(version)
@@ -204,6 +229,8 @@ impl Updater {
             Ok(None) => {
                 if manual {
                     self.note = Note::UpToDate;
+                } else if matches!(self.note, Note::NotInstallable(_)) {
+                    self.note = Note::None;
                 }
                 None
             }
@@ -220,6 +247,7 @@ impl Updater {
     pub fn begin_install(&mut self) -> Option<(Offer, Files)> {
         let files = self.files()?.clone();
         let offer = self.updates.begin()?;
+        self.setup_check = Some((offer.app.sha256.clone(), offer.app.size()));
         self.updates.set_relaunch(relaunch::target(Some(&files)));
         self.note = Note::None;
         Some((offer, files))
@@ -240,9 +268,12 @@ impl Updater {
                 return None;
             };
             let dir = self.files()?.app.parent()?.to_path_buf();
+            let (sha256, size) = self.setup_check.clone()?;
             Some(Restart::Setup {
                 installer: setup_path(&setup_dir(), version),
                 dir,
+                sha256,
+                size,
             })
         } else {
             let target = self.updates.relaunch_target()?;
@@ -253,15 +284,7 @@ impl Updater {
     /// The setup program that was started for an update did not finish (the new start says so
     /// with `--update-failed`): the Settings card says what happened and where the log is.
     pub fn setup_failed(&mut self) {
-        let why = format!(
-            "{}{}",
-            tl(
-                "kurulum tamamlanmadı; ayrıntılar: ",
-                "the installer did not finish; details: "
-            ),
-            setup_dir().join("setup.log").display()
-        );
-        self.note = Note::InstallFailed(why);
+        self.note = Note::SetupFailed;
     }
 
     /// The line (or lines) the Settings card shows, and whether it is a warning.
@@ -291,10 +314,30 @@ impl Updater {
                     false,
                 )
             }
-            (Stage::Available(_) | Stage::None, Note::InstallFailed(why)) => (
+            (Stage::Available(_) | Stage::None, Note::InstallFailed(_) | Note::SetupFailed) => {
+                let why = match &self.note {
+                    Note::InstallFailed(why) => install_reason(why),
+                    _ => format!(
+                        "{}{}",
+                        tl(
+                            "kurulum tamamlanmadı; ayrıntılar: ",
+                            "the installer did not finish; details: "
+                        ),
+                        setup_dir().join("setup.log").display()
+                    ),
+                };
+                (
+                    tf!(
+                        "Güncelleme kurulamadı, Sözlük olduğu gibi kaldı: {why}",
+                        "The update could not be installed, Sözlük is as it was: {why}"
+                    ),
+                    true,
+                )
+            }
+            (Stage::Available(_) | Stage::None, Note::NotInstallable(v)) => (
                 tf!(
-                    "Güncelleme kurulamadı, Sözlük olduğu gibi kaldı: {why}",
-                    "The update could not be installed, Sözlük is as it was: {why}"
+                    "Yeni sürüm çıktı: {v} (yüklü olan {current}), ama bu kopya onu kendisi kuramıyor. Yeni sürümü indirme sayfasından alın.",
+                    "A new version is out: {v} (installed: {current}), but this copy cannot install it itself. Get it from the download page."
                 ),
                 true,
             ),
@@ -334,20 +377,29 @@ impl Restart {
     pub fn run(self) -> std::io::Result<()> {
         match self {
             Restart::Start(target) => relaunch::spawn(&target),
-            Restart::Setup { installer, dir } => run_setup(&installer, &dir),
+            Restart::Setup {
+                installer,
+                dir,
+                sha256,
+                size,
+            } => run_setup(&installer, &dir, &sha256, size),
         }
     }
 }
 
-/// Starts the setup program silently over `dir`. If it cannot be started, the copy in `dir` is
-/// started again, so that the user is not left with nothing, and the error is returned.
+/// Starts the setup program silently over `dir`, once [`open_verified`] has found it to be the
+/// file the manifest names; the file is held open, so that it cannot be changed, until the setup
+/// has started. If it cannot be started, the copy in `dir` is started again with
+/// `--update-failed`, so that the user is not left with nothing and the Settings card says what
+/// happened; the reason is written where the setup writes its log. The error is returned.
 #[cfg(windows)]
-fn run_setup(installer: &Path, dir: &Path) -> std::io::Result<()> {
+fn run_setup(installer: &Path, dir: &Path, sha256: &str, size: Option<u64>) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
 
+    let log = setup_dir().join("setup.log");
     let started = (|| {
-        let log = setup_dir().join("setup.log");
+        let held = open_verified(installer, sha256, size)?;
         let args = setup_args(&log, dir, std::process::id())
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
         let mut command = Command::new(installer);
@@ -357,24 +409,119 @@ fn run_setup(installer: &Path, dir: &Path) -> std::io::Result<()> {
         if let Some(folder) = installer.parent() {
             command.current_dir(folder);
         }
-        command
+        let child = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()
-            .map(drop)
+            .spawn();
+        drop(held);
+        child.map(drop)
     })();
-    if let Err(e) = started {
-        let _ = relaunch::spawn(&dir.join("sozluk.exe"));
-        return Err(e);
+    if let Err(e) = &started {
+        let _ = std::fs::create_dir_all(setup_dir());
+        let _ = std::fs::write(
+            &log,
+            format!(
+                "{}: could not start the setup {}: {e}\r\n",
+                APP.name,
+                installer.display()
+            ),
+        );
+        let mut again = relaunch::command(&dir.join("sozluk.exe"));
+        let _ = again.arg("--update-failed").spawn();
     }
-    Ok(())
+    started
 }
 
 /// A setup program is only run on Windows.
 #[cfg(not(windows))]
-fn run_setup(_installer: &Path, _dir: &Path) -> std::io::Result<()> {
+fn run_setup(
+    _installer: &Path,
+    _dir: &Path,
+    _sha256: &str,
+    _size: Option<u64>,
+) -> std::io::Result<()> {
     Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+}
+
+/// Opens the downloaded setup program and checks it again against the manifest: its size, when
+/// the manifest gave one, and its SHA-256. On Windows the file is opened without write or delete
+/// sharing, so while the returned handle is open nothing can change or replace it.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn open_verified(path: &Path, sha256: &str, size: Option<u64>) -> std::io::Result<std::fs::File> {
+    use std::io::Read;
+
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ only.
+        options.share_mode(0x1);
+    }
+    let mut file = options.open(path)?;
+    let len = file.metadata()?.len();
+    let bad = |what: &str| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("{} {what}", path.display()),
+        )
+    };
+    if size.is_some_and(|size| size != len) || len > MAX_SETUP_BYTES as u64 {
+        return Err(bad("is not the size the manifest says"));
+    }
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.read_to_end(&mut bytes)?;
+    if !mdupdate::verify_sha256(&bytes, sha256) {
+        return Err(bad("does not match the SHA-256 in the manifest"));
+    }
+    Ok(file)
+}
+
+/// A failed installation's reason, which the toolkit and [`download_setup`] give in English, in
+/// the user's language: the known kinds of failure in words of their own, a network failure as
+/// [`crate::lang::plain_error`] says it, anything else as it came.
+fn install_reason(why: &str) -> String {
+    let low = why.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
+    if has(&[
+        "sha-256",
+        "sha256",
+        "bytes long",
+        "size the manifest",
+        "disagree",
+        "signature",
+        "identifier",
+    ]) {
+        tl(
+            "indirilen dosya yayımlanan dosyayla aynı değil",
+            "the downloaded file is not the one that was published",
+        )
+        .to_string()
+    } else if has(&[
+        "no space",
+        "disk full",
+        "not enough space",
+        "os error 28)",
+        "os error 112)",
+    ]) {
+        tl("diskte yer kalmadı", "the disk is full").to_string()
+    } else if has(&[
+        "cannot write",
+        "cannot create",
+        "cannot read",
+        "permission denied",
+        "access is denied",
+        "read-only",
+    ]) {
+        tl(
+            "dosya yazılamadı ya da okunamadı",
+            "a file could not be written or read",
+        )
+        .to_string()
+    } else {
+        crate::lang::plain_error(why)
+    }
 }
 
 /// What to do about a copy that cannot be updated where it is.
@@ -493,11 +640,12 @@ fn setup_installed(dir: &Path) -> bool {
 
 // ---- the Windows setup program -------------------------------------------------------------------
 
-/// Whether `url` names the setup program: its last path segment is `Sozluk-Setup-*.exe`.
+/// Whether `url` names the setup program: its last path segment is `Sozluk-Setup-*.exe`, in any
+/// case.
 fn is_setup_url(url: &str) -> bool {
     let path = url.split(['?', '#']).next().unwrap_or(url);
-    let name = path.rsplit('/').next().unwrap_or(path);
-    name.starts_with("Sozluk-Setup-") && name.ends_with(".exe")
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    name.starts_with("sozluk-setup-") && name.ends_with(".exe")
 }
 
 /// Where the setup program is downloaded to, and where its log is written.
@@ -591,9 +739,18 @@ pub fn setup_args(log: &Path, dir: &Path, pid: u32) -> Result<Vec<String>, Strin
     ])
 }
 
+/// How old a setup program must be before [`clean_up_setups`] removes it: younger ones may be
+/// what an `--install-update` running at the same time is writing or about to start.
+const SETUP_KEEP: Duration = Duration::from_secs(30 * 60);
+
 /// Removes the setup programs (and half-written ones) an update left in `dir`: regular files
-/// named `Sozluk-Setup-*.exe` or `Sozluk-Setup-*.part`, nothing else. Best effort.
+/// named `Sozluk-Setup-*.exe` or `Sozluk-Setup-*.part`, nothing else, and only those last
+/// written more than [`SETUP_KEEP`] ago. Best effort; a file in use stays (Windows refuses).
 pub fn clean_up_setups(dir: &Path) {
+    clean_up_setups_before(dir, std::time::SystemTime::now(), SETUP_KEEP);
+}
+
+fn clean_up_setups_before(dir: &Path, now: std::time::SystemTime, keep: Duration) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -601,7 +758,17 @@ pub fn clean_up_setups(dir: &Path) {
         let name = entry.file_name().to_string_lossy().into_owned();
         let ours = name.starts_with("Sozluk-Setup-")
             && (name.ends_with(".exe") || name.ends_with(".part"));
-        if ours && entry.file_type().is_ok_and(|t| t.is_file()) {
+        if !ours || !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        // A time in the future, or none at all, counts as new.
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| now.duration_since(t).ok())
+            .is_some_and(|age| age >= keep);
+        if old {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -635,7 +802,14 @@ pub fn install_and_restart_windows() -> i32 {
     };
     let offer = match updater::check(&APP, &fetch) {
         Ok(Some(offer)) if is_setup_url(&offer.app.url) => offer,
-        Ok(_) => {
+        Ok(Some(offer)) => {
+            eprintln!(
+                "{}: {} is out, but the release has no setup program to install it with; get it from {RELEASES}",
+                APP.name, offer.version
+            );
+            return 1;
+        }
+        Ok(None) => {
             eprintln!("{}: nothing newer", APP.name);
             return 0;
         }
@@ -652,7 +826,13 @@ pub fn install_and_restart_windows() -> i32 {
     let Some(dir) = files.app.parent().map(Path::to_path_buf) else {
         return 1;
     };
-    match (Restart::Setup { installer, dir }).run() {
+    let restart = Restart::Setup {
+        installer,
+        dir,
+        sha256: offer.app.sha256.clone(),
+        size: offer.app.size(),
+    };
+    match restart.run() {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("{}: could not start the setup: {e}", APP.name);
@@ -783,6 +963,7 @@ mod tests {
 
     #[test]
     fn a_failed_installation_offers_the_version_again_and_says_why() {
+        let _lang = lang::hold(Lang::En);
         let mut u = installed();
         u.checked(true, Ok(Some(offer())));
         let (offered, _) = u.begin_install().expect("something to install");
@@ -790,7 +971,7 @@ mod tests {
         assert!(u.begin_install().is_none() && !u.can_check() && !u.can_install());
         assert_eq!(u.installed(Err("no space".into())), None);
         let (text, warn) = u.status();
-        assert!(warn && text.contains("no space"), "{text}");
+        assert!(warn && text.contains("the disk is full"), "{text}");
         assert!(u.can_install());
         // An automatic look finding it again does not hide what went wrong.
         u.checked(false, Ok(Some(offer())));
@@ -810,6 +991,8 @@ mod tests {
                 Restart::Setup {
                     installer: setup_dir().join("Sozluk-Setup-99.0.0.exe"),
                     dir: exe.parent().unwrap().to_path_buf(),
+                    sha256: "0".repeat(64),
+                    size: None,
                 }
             );
         } else {
@@ -836,6 +1019,8 @@ mod tests {
                 Some(Restart::Setup {
                     installer: setup_dir().join("Sozluk-Setup-99.0.0.exe"),
                     dir: dir.clone(),
+                    sha256: "0".repeat(64),
+                    size: None,
                 })
             );
         } else {
@@ -945,6 +1130,8 @@ mod tests {
             "https://example.com/v1/Sozluk-Setup-1.0.0.exe",
             "Sozluk-Setup-1.0.0.exe",
             "https://example.com/Sozluk-Setup-1.0.0.exe?x=1",
+            "https://example.com/sozluk-setup-1.0.0.EXE",
+            "https://example.com/SOZLUK-SETUP-1.0.0.exe#a",
         ] {
             assert!(is_setup_url(url), "{url}");
         }
@@ -960,16 +1147,62 @@ mod tests {
     }
 
     #[test]
-    fn on_windows_an_offer_that_is_not_a_setup_is_nothing() {
+    fn on_windows_an_offer_that_is_not_a_setup_points_to_the_download_page() {
+        let _lang = lang::hold(Lang::Tr);
         let mut other = offer();
         other.app.url = "https://example.com/sozluk.exe".to_string();
         let mut u = installed();
-        let announced = u.checked(false, Ok(Some(other)));
-        if cfg!(windows) {
-            assert_eq!(announced, None);
-            assert!(!u.can_install());
-        } else {
-            assert_eq!(announced, Some("99.0.0".to_string()));
+        u.setup_only = true;
+        assert!(u.begin_check(true));
+        assert_eq!(u.checked(true, Ok(Some(other.clone()))), None);
+        assert!(!u.can_install() && u.can_check() && u.download_page());
+        let (text, warn) = u.status();
+        assert!(warn && text.contains("99.0.0"), "{text}");
+        assert!(text.contains("indirme sayfasından"), "{text}");
+        assert!(!text.contains("En yeni sürümü"), "{text}");
+        // An automatic look says the same; one that finds nothing newer clears it.
+        let mut u = installed();
+        u.setup_only = true;
+        assert_eq!(u.checked(false, Ok(Some(other.clone()))), None);
+        assert!(u.download_page() && u.status().1);
+        u.checked(false, Ok(None));
+        assert!(!u.download_page() && !u.status().1);
+        // Where any file is installed (not Windows) it is an offer like any other.
+        let mut u = installed();
+        u.setup_only = false;
+        assert_eq!(u.checked(false, Ok(Some(other))), Some("99.0.0".into()));
+        assert!(u.can_install() && !u.download_page());
+    }
+
+    #[test]
+    fn an_installation_failure_is_said_in_the_users_language() {
+        let _lang = lang::hold(Lang::Tr);
+        for (raw, words) in [
+            (
+                "Sozluk-Setup-1.exe does not match the SHA-256 in the manifest",
+                "aynı değil",
+            ),
+            (
+                "Sozluk-Setup-1.exe is 3 bytes long, not the 4 the manifest says",
+                "aynı değil",
+            ),
+            ("No space left on device (os error 28)", "yer kalmadı"),
+            (
+                "cannot write C:\\Temp\\x.exe: Access is denied. (os error 5)",
+                "yazılamadı",
+            ),
+            (
+                "https://github.com/x: Connection Failed: (os error 10060)",
+                "sunucuya ulaşılamıyor",
+            ),
+        ] {
+            let mut u = installed();
+            u.checked(true, Ok(Some(offer())));
+            u.begin_install().expect("something to install");
+            u.installed(Err(raw.into()));
+            let (text, warn) = u.status();
+            assert!(warn && text.contains(words), "{raw}: {text}");
+            assert!(text.starts_with("Güncelleme kurulamadı"), "{text}");
         }
     }
 
@@ -1108,7 +1341,13 @@ mod tests {
         }
         // A folder with a setup's name is not a file and stays.
         std::fs::create_dir(dir.join("Sozluk-Setup-dir.exe")).unwrap();
+        // Files just written may be another run's: they stay.
         clean_up_setups(&dir);
+        for name in keep.iter().chain(&gone) {
+            assert!(dir.join(name).exists(), "{name}");
+        }
+        let later = std::time::SystemTime::now() + SETUP_KEEP + Duration::from_secs(60);
+        clean_up_setups_before(&dir, later, SETUP_KEEP);
         for name in keep {
             assert!(dir.join(name).exists(), "{name}");
         }
@@ -1118,6 +1357,56 @@ mod tests {
         assert!(dir.join("Sozluk-Setup-dir.exe").is_dir());
         // A folder that is not there is fine.
         clean_up_setups(&dir.join("missing"));
+        // One written a while ago goes with the plain call.
+        let stale = dir.join("Sozluk-Setup-0.8.0.exe");
+        std::fs::write(&stale, b"x").unwrap();
+        let file = std::fs::File::options().write(true).open(&stale).unwrap();
+        file.set_modified(std::time::SystemTime::now() - SETUP_KEEP - Duration::from_secs(60))
+            .unwrap();
+        drop(file);
+        clean_up_setups(&dir);
+        assert!(!stale.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_setup_is_checked_again_before_it_runs() {
+        let dir = temp("verify");
+        let path = dir.join("Sozluk-Setup-99.0.0.exe");
+        let bytes = b"MZ pretend installer";
+        std::fs::write(&path, bytes).unwrap();
+        let sha = mdupdate::sha256_hex(bytes);
+        let len = bytes.len() as u64;
+        assert!(open_verified(&path, &sha, Some(len)).is_ok());
+        assert!(open_verified(&path, &sha, None).is_ok());
+        assert!(open_verified(&path, &sha, Some(len + 1)).is_err());
+        assert!(open_verified(&path, &"0".repeat(64), Some(len)).is_err());
+        // Changed after the download: refused.
+        std::fs::write(&path, b"MZ something else!!!").unwrap();
+        assert!(open_verified(&path, &sha, None).is_err());
+        assert!(open_verified(&dir.join("missing.exe"), &sha, None).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// While the checked file is held, it cannot be written or replaced, and it can still be run.
+    #[cfg(windows)]
+    #[test]
+    fn a_checked_setup_is_held_and_can_be_run() {
+        let dir = temp("held");
+        let path = dir.join("Sozluk-Setup-99.0.0.exe");
+        let system = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap();
+        std::fs::copy(system.join("System32").join("whoami.exe"), &path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let sha = mdupdate::sha256_hex(&bytes);
+        let held = open_verified(&path, &sha, Some(bytes.len() as u64)).expect("verified");
+        assert!(std::fs::OpenOptions::new().write(true).open(&path).is_err());
+        assert!(std::fs::remove_file(&path).is_err());
+        let status = std::process::Command::new(&path)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .expect("runs while held");
+        assert!(status.success());
+        drop(held);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1127,6 +1416,8 @@ mod tests {
         let r = Restart::Setup {
             installer: PathBuf::from("x"),
             dir: PathBuf::from("y"),
+            sha256: String::new(),
+            size: None,
         }
         .run();
         assert_eq!(r.unwrap_err().kind(), std::io::ErrorKind::Unsupported);

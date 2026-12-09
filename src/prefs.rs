@@ -158,8 +158,18 @@ impl Prefs {
                 "last" => p.last = Some(unescape(v)).filter(|s| !s.is_empty()),
                 "x" => x = v.parse::<i32>().ok(),
                 "y" => y = v.parse::<i32>().ok(),
-                "full_w" => fw = v.parse::<f32>().ok().filter(|w| *w >= 380.0),
-                "full_h" => fh = v.parse::<f32>().ok().filter(|h| *h >= 520.0),
+                "full_w" => {
+                    fw = v
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|w| (MIN_SIZE.0..=MAX_SIDE).contains(w))
+                }
+                "full_h" => {
+                    fh = v
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|h| (MIN_SIZE.1..=MAX_SIDE).contains(h))
+                }
                 _ => {}
             }
         }
@@ -218,6 +228,12 @@ impl Prefs {
         } else {
             crate::app::COMPACT
         }
+    }
+
+    /// [`Prefs::window_size`] made to fit in `area` (logical px, the monitor's work area, when
+    /// known): never larger than it, and never smaller than the window's least size.
+    pub fn window_size_in(&self, area: Option<(f32, f32)>) -> (f32, f32) {
+        fit_size(self.window_size(), area)
     }
 
     fn prefs_backdrop_key(&self) -> &'static str {
@@ -299,9 +315,52 @@ impl Prefs {
     }
 }
 
+/// The largest side a saved size may have, logical px: more is a damaged file.
+const MAX_SIDE: f32 = 16384.0;
+
+/// The least content size of the window, logical px.
+pub const MIN_SIZE: (f32, f32) = (380.0, 520.0);
+
+/// `want` made to fit in `area` (logical px; `None`: not known), but not below [`MIN_SIZE`].
+pub fn fit_size(want: (f32, f32), area: Option<(f32, f32)>) -> (f32, f32) {
+    let side = |want: f32, area: Option<f32>, least: f32| {
+        let most = area
+            .filter(|a| a.is_finite() && *a > 0.0)
+            .unwrap_or(f32::MAX);
+        want.min(most).max(least)
+    };
+    (
+        side(want.0, area.map(|a| a.0), MIN_SIZE.0),
+        side(want.1, area.map(|a| a.1), MIN_SIZE.1),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_full_size_fits_the_work_area_and_a_damaged_one_is_dropped() {
+        let mut p = Prefs {
+            full: true,
+            full_size: Some((2400.0, 1500.0)),
+            ..Prefs::default()
+        };
+        // A smaller monitor than the one it was saved on.
+        assert_eq!(p.window_size_in(Some((1280.0, 680.0))), (1280.0, 680.0));
+        // Not known (Wayland before the window is shown): as saved.
+        assert_eq!(p.window_size_in(None), (2400.0, 1500.0));
+        // Never below the least size, even on a tiny or nonsense area.
+        assert_eq!(p.window_size_in(Some((200.0, 0.0))), (380.0, 1500.0));
+        assert_eq!(p.window_size_in(Some((f32::NAN, 300.0))), (2400.0, 520.0));
+        p.full = false;
+        assert_eq!(p.window_size_in(Some((1280.0, 600.0))), (420.0, 600.0));
+        // An absurd size in the file is not restored.
+        let text = Prefs::default().render() + "full_w=99999\nfull_h=800\n";
+        assert_eq!(Prefs::parse(&text).full_size, None);
+        let text = Prefs::default().render() + "full_w=1300\nfull_h=800\n";
+        assert_eq!(Prefs::parse(&text).full_size, Some((1300.0, 800.0)));
+    }
 
     #[test]
     fn the_tray_switches_are_off_by_default() {

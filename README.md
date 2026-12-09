@@ -322,6 +322,19 @@ Control-tıkla) açılır. Tepsideki pencere, Dock simgesine tıklamakla, Finder
 `open -a` ile uygulamayı yeniden açmakla da geri gelir. ⌘Q ve uygulama menüsündeki Çık her
 zaman çıkar. Gerçek bir Mac'te denenmemiştir (bkz. [TODO.md](TODO.md)).
 
+Tepsi bölümündeki **"Oturum açılınca başlat"** anahtarı (öntanımlı olarak kapalı) Sözlük'ü
+oturum açılınca `--tray` ile başlatır: pencere açılmaz, Sözlük tepside bekler. Tepsi yoksa ya da
+pencere gizlenemiyorsa (Wayland) pencere her zamanki gibi açılır. Anahtar sistemin kaydını
+gösterir (Windows'ta `Run` değeri, macOS'ta LaunchAgent, Linux'ta XDG autostart girdisi): kayıt
+Görev Yöneticisi'nde, Giriş Öğeleri'nde ya da masaüstünün kendi listesinde kapatılmışsa anahtar
+kapalı görünür ve altında bunu söyleyen bir satır çıkar; anahtarı açmak kaydı yeniden açar.
+Başka bir Sözlük kopyasının kaydı varsa ilk tıklama onun yolunu gösterip sorar ("Başka bir kopya
+kayıtlı: … Yerine koymak için yeniden tıklayın."); kayıt ancak ikinci tıklamada değişir. Kayıt bir
+yan iş parçacığında okunup yazılır; o sırada anahtar son bilinen durumu gösterir. Olmayan bir
+açma ya da kapama, anahtarın altında uyarı renginde söylenir.
+macOS'ta yalnızca Uygulamalar klasöründeki `Sözlük.app` ile çalışır. Gerçek bir oturum açılışında
+denenmemiştir (bkz. [TODO.md](TODO.md)).
+
 Pencere simge durumundayken ya da tepsideyken Sözlük çizim tamponlarını ve veritabanı
 önbelleklerini geri verir; pencere dönünce yeniden kurar. Bellekteki kazanç yalnızca Windows'ta
 ölçülmüştür.
@@ -349,6 +362,12 @@ da almaz (`--demo` ve `--demo-switch` devredilen komutta okunmaz). Çöken ya da
 Sözlük sonraki açılışı engellemez. Açık pencereye ulaşılamazsa (yanıt vermiyorsa ya da yönetici
 olarak çalışıyorsa) yeni bir pencere açılır. Linux'ta Wayland bir pencerenin kendini öne
 getirmesine izin vermez: seçenekler uygulanır, pencere yalnızca dikkat ister.
+
+Kullanıcı başına bir Sözlük vardır. Tek kopya kilidi, pencere sınıfı (Wayland uygulama kimliği) ve
+uygulama menüsündeki `sozluk.desktop` aynı sabit `sozluk` adını kullanır; ayrı bir beta ya da deneme
+kanalı yoktur. Bu yüzden iki farklı Sözlük (ör. iki AppImage ya da AppImage ile kendi derlemeniz)
+aynı kullanıcıda yan yana açılmaz: ikincisi komutunu açık olana devreder. Menüdeki kayıt da en son
+açılan AppImage'ı gösterir.
 
 ### Tema ve arka plan
 

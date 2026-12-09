@@ -146,6 +146,8 @@ pub enum Hit {
     Scrollbar,
     /// Minimise hides the window to the tray, on or off.
     TrayMin,
+    /// Start at sign-in (hidden in the tray), on or off.
+    Autostart,
     /// Ctrl+Alt+K looks up the selected word anywhere, on or off.
     LookupKey,
     Retry,
@@ -182,6 +184,8 @@ pub enum Msg {
     Reopen,
     /// The window shown in the turn before is on screen: give it the keyboard (macOS).
     Focus,
+    /// The start-at-sign-in worker's answer, for the request with this number.
+    Autostart(u64, crate::autostart::Done),
 }
 
 pub struct Toast {
@@ -300,6 +304,19 @@ pub struct Sozluk {
     /// There is no tray now: none on this system, or none could be made yet (the switches
     /// cannot be turned on while it is so).
     pub tray_unavailable: bool,
+    /// The start-at-sign-in switch, as the system last said ([`crate::autostart`]).
+    pub autostart: crate::autostart::Switch,
+    /// Where that switch reads and writes; `None` in a `--demo` run (nothing is touched) or
+    /// when this program's path cannot be told.
+    autostart_sys: Option<crate::autostart::Real>,
+    /// Where the autostart worker sends its answers (with `autostart_sys`).
+    autostart_proxy: Option<mdshared_ui::host::Proxy<Msg>>,
+    /// The number of the last autostart request: an older answer is dropped.
+    autostart_asked: u64,
+    /// A turn of the switch is being written: another press, and a read, wait for it.
+    autostart_writing: bool,
+    /// `--tray`: the window starts hidden in the tray (the start-at-sign-in entry).
+    pub start_in_tray: bool,
     /// The wait before the next try at a tray that could not be made, while one is wanted.
     pub tray_retry: Option<Duration>,
     /// The lookup shortcut, while it is registered.
@@ -518,6 +535,12 @@ impl Sozluk {
             tray: None,
             in_tray: false,
             tray_unavailable: cfg!(not(any(windows, target_os = "linux", target_os = "macos"))),
+            autostart: Default::default(),
+            autostart_sys: None,
+            autostart_proxy: None,
+            autostart_asked: 0,
+            autostart_writing: false,
+            start_in_tray: false,
             tray_retry: None,
             hotkey: None,
             instance: SingleInstance::default(),
@@ -566,8 +589,79 @@ impl Sozluk {
             }
             if t == Tab::Database {
                 self.refresh_counts();
+                // The system's list may have changed while the window was open.
+                self.refresh_autostart();
+            } else {
+                self.autostart.forget_question();
             }
         }
+    }
+
+    /// Reads the start-at-sign-in entry again on a worker thread (on macOS `launchctl` can take
+    /// seconds); the switch shows the last known state until the answer comes
+    /// (`Msg::Autostart`). Nothing in a `--demo` run, or while a turn is being written.
+    fn refresh_autostart(&mut self) {
+        let (Some(sys), Some(proxy)) = (self.autostart_sys.clone(), self.autostart_proxy.clone())
+        else {
+            return;
+        };
+        if self.autostart_writing {
+            return;
+        }
+        self.autostart_asked += 1;
+        let asked = self.autostart_asked;
+        std::thread::spawn(move || {
+            use crate::autostart::System;
+            proxy.send(Msg::Autostart(
+                asked,
+                crate::autostart::Done::Read(sys.state()),
+            ));
+        });
+    }
+
+    /// The switch was pressed: written on a worker thread, after asking first when it would
+    /// replace another copy's entry ([`crate::autostart::Switch::press`]).
+    fn turn_autostart(&mut self) {
+        if self.autostart_writing || !self.autostart.press() {
+            return;
+        }
+        match (self.autostart_sys.clone(), self.autostart_proxy.clone()) {
+            (Some(sys), Some(proxy)) => {
+                self.autostart_writing = true;
+                self.autostart_asked += 1;
+                let asked = self.autostart_asked;
+                let mut switch = self.autostart.clone();
+                std::thread::spawn(move || {
+                    switch.flip(&sys, mdshared_app::autostart::launcher());
+                    proxy.send(Msg::Autostart(
+                        asked,
+                        crate::autostart::Done::Turned(switch),
+                    ));
+                });
+            }
+            _ if crate::prefs::DEMO.load(std::sync::atomic::Ordering::Relaxed) => {
+                self.autostart.flip_demo()
+            }
+            // This program's path cannot be told: nothing is written, and that is said.
+            _ => self.autostart.failed = Some(crate::autostart::Failure::NoPlace),
+        }
+    }
+
+    /// The autostart worker's answer. One for an older request than the last is dropped: a
+    /// read that started before a turn does not undo what the turn shows.
+    fn autostart_done(&mut self, cx: &mut Cx<'_, Msg>, asked: u64, done: crate::autostart::Done) {
+        use crate::autostart::Done;
+        if let Done::Turned(_) = &done {
+            self.autostart_writing = false;
+        }
+        if asked != self.autostart_asked {
+            return;
+        }
+        match done {
+            Done::Read(state) => self.autostart.read(state),
+            Done::Turned(switch) => self.autostart = switch,
+        }
+        cx.request_redraw_all();
     }
 
     pub fn refresh_counts(&mut self) {
@@ -1163,8 +1257,14 @@ impl Sozluk {
 
     /// What a second launch or the lookup shortcut asks of the window that is open.
     fn hand_over(&mut self, cx: &mut Cx<'_, Msg>, l: Launch) {
-        self.surface(cx);
-        if l == Launch::default() {
+        // A start at sign-in while Sözlük already runs leaves the window where it is.
+        if !l.tray {
+            self.surface(cx);
+        }
+        if l == (Launch {
+            tray: l.tray,
+            ..Launch::default()
+        }) {
             return;
         }
         self.cancel_pointers(cx);
@@ -1306,14 +1406,23 @@ impl Sozluk {
 
     // ---- window -------------------------------------------------------------------------------
 
-    /// Asks for the current view's size. The size kept is the content's (what the person sees);
-    /// winit's `request_inner_size` takes the surface's, which on Linux's client-drawn shadow is
-    /// larger by the margin on each side, so the margin in force is added back.
+    /// Asks for the current view's size, made to fit the monitor's work area. The size kept is
+    /// the content's (what the person sees); winit's `request_inner_size` takes the surface's,
+    /// which on Linux's client-drawn shadow is larger by the margin on each side, so the margin in
+    /// force is added back.
     pub fn apply_size(&self, cx: &mut Cx<'_, Msg>) {
-        let want = self.prefs.window_size();
+        let want = self.prefs.window_size_in(work_area(cx));
         let s = cx.window().inner_size();
         let (w, h) = surface_request(want, (s.width, s.height), cx.size(), cx.scale());
         let _ = cx.window().request_inner_size(PhysicalSize::new(w, h));
+    }
+
+    /// At the start, while the window is still hidden: a Full size saved on a larger monitor (or
+    /// a damaged one) is made to fit the work area of the monitor the window is on.
+    fn fit_to_screen(&self, cx: &mut Cx<'_, Msg>) {
+        if self.prefs.window_size_in(work_area(cx)) != self.prefs.window_size() {
+            self.apply_size(cx);
+        }
     }
 
     /// Puts the window back where it was, while it is still hidden, if that place is still on a
@@ -1727,6 +1836,7 @@ impl Sozluk {
                     self.prefs.save();
                 }
             }
+            Hit::Autostart => self.turn_autostart(),
             Hit::LookupKey => {
                 self.prefs.lookup_key = !self.prefs.lookup_key;
                 self.prefs.save();
@@ -1837,7 +1947,9 @@ impl Sozluk {
     /// and tried again after a wait that grows (`tray_wait`) for as long as one is wanted; the
     /// switches are not touched.
     fn sync_tray(&mut self, cx: &mut Cx<'_, Msg>) {
-        let want = self.prefs.tray_close || self.prefs.tray_min || self.in_tray;
+        // A `--tray` start still waiting for its tray wants one too.
+        let want =
+            self.prefs.tray_close || self.prefs.tray_min || self.in_tray || self.start_in_tray;
         if !want {
             self.tray = None;
             if self.tray_retry.take().is_some() {
@@ -1898,7 +2010,22 @@ impl Sozluk {
         }
         self.tray_unavailable = false;
         self.sync_tray(cx);
+        // Started at sign-in before the desktop's tray was up, and not touched since: the window
+        // goes where the entry asked for it now.
+        if self.start_in_tray && self.tray.is_some() {
+            self.start_in_tray = false;
+            self.hide_to_tray(cx);
+        }
         cx.request_redraw_all();
+    }
+
+    /// The person used the window that a `--tray` start had to leave open: it stays where it is
+    /// when the tray comes later.
+    fn settle_start(&mut self, cx: &mut Cx<'_, Msg>) {
+        if self.start_in_tray {
+            self.start_in_tray = false;
+            self.sync_tray(cx);
+        }
     }
 
     /// Registers the lookup shortcut when the switch is on and drops it when it is off. A key
@@ -2083,6 +2210,7 @@ impl Sozluk {
     }
 
     fn key(&mut self, cx: &mut Cx<'_, Msg>, event: &Event) {
+        self.settle_start(cx);
         if let Some(f) = self.menu_field() {
             self.field_key(cx, f, event);
             return;
@@ -2319,6 +2447,22 @@ fn set_icons(cx: &mut Cx<'_, Msg>) {
     let _ = BIG;
 }
 
+/// The work area of the monitor the window is on, logical px (see `place::work_area`); `None`
+/// where it is not known, such as on Wayland before the window is shown.
+fn work_area(cx: &Cx<'_, Msg>) -> Option<(f32, f32)> {
+    let area = mdshared_ui::place::work_area(cx.window())?;
+    let scale = cx.scale();
+    (scale > 0.0).then(|| (area.w as f32 / scale, area.h as f32 / scale))
+}
+
+/// Whether a resize of the Full view is one to keep: the window floats, so its size is the one
+/// the person gave it. Not while minimized, maximized, in full screen or tiled (snapped to a
+/// screen edge, which winit does not tell apart and the host's shadow does on Linux): the
+/// screen's rectangle is not the window's then.
+fn size_is_floating(minimized: bool, maximized: bool, fullscreen: bool, tiled: bool) -> bool {
+    !(minimized || maximized || fullscreen || tiled)
+}
+
 /// The surface size, device px, to request for a content of `want` logical px, given the surface
 /// and the content as they are now (`surface` device px, `content` logical px, at `scale`). The
 /// difference is the shadow's margin on Linux (zero elsewhere, and while maximized or minimized),
@@ -2419,6 +2563,7 @@ impl App for Sozluk {
         cx.set_backdrop(self.prefs.backdrop, &Colors::of(self.dark()).pal);
         set_icons(cx);
         self.restore_position(cx);
+        self.fit_to_screen(cx);
         self.apply_on_top(cx);
         self.ask_live_if_missing();
         if self.prefs.watch_clipboard {
@@ -2435,6 +2580,22 @@ impl App for Sozluk {
         self.updates_at_launch(cx);
         self.sync_tray(cx);
         self.sync_hotkey(cx, false);
+        if !crate::prefs::DEMO.load(std::sync::atomic::Ordering::Relaxed) {
+            self.autostart_sys = crate::autostart::Real::new();
+            self.autostart_proxy = Some(cx.proxy());
+        }
+        self.refresh_autostart();
+        // Started at sign-in: straight to the tray, before the first frame (the host does not
+        // show a window hidden here). Without a tray, or where the window cannot be hidden
+        // (Wayland), it opens as usual, so it is never out of reach.
+        // Where the tray is not up yet it is tried again (`retry_tray`), and the window goes to
+        // it when it comes, unless the person has used the window by then.
+        if self.start_in_tray {
+            self.hide_to_tray(cx);
+            if self.tray.is_some() {
+                self.start_in_tray = false;
+            }
+        }
         if self.demo_switch {
             cx.timer_at("demo-switch", cx.now() + Duration::from_millis(1500));
         }
@@ -2655,6 +2816,7 @@ impl App for Sozluk {
             Msg::LookupKey(grab) => return self.looked_up(cx, grab),
             Msg::Reopen => return self.reopen(cx),
             Msg::Focus => return self.focus_shown(cx),
+            Msg::Autostart(asked, done) => return self.autostart_done(cx, asked, done),
         };
         self.live_pending.remove(&w);
         match r {
@@ -2792,6 +2954,7 @@ impl App for Sozluk {
                 button: Button::Left,
                 clicks,
             } => {
+                self.settle_start(cx);
                 let h = self.hit_at(x, y);
                 let field = h.as_ref().and_then(Field::from_hit);
                 if self.tab == Tab::Database {
@@ -2987,15 +3150,17 @@ impl App for Sozluk {
             }
             Event::Resize { w, h } => {
                 // The Full view's size is kept as the content's (logical px), so the shadow's
-                // margin is not added again at every start. Not while maximized, minimized or in
-                // full screen: the screen's rectangle is not the window's. winit says full screen
-                // from before the way in until after the way out, so the resizes in between are
-                // left too.
+                // margin is not added again at every start. Only from a floating window
+                // (`size_is_floating`). winit says full screen from before the way in until
+                // after the way out, so the resizes in between are left too.
                 let win = cx.window();
-                let parked = win.is_minimized().unwrap_or(false)
-                    || win.is_maximized()
-                    || win.fullscreen().is_some();
-                if !parked && self.prefs.full && w > 0.0 && h > 0.0 {
+                let floating = size_is_floating(
+                    win.is_minimized().unwrap_or(false),
+                    win.is_maximized(),
+                    win.fullscreen().is_some(),
+                    cx.tiled(),
+                );
+                if floating && self.prefs.full && w > 0.0 && h > 0.0 {
                     self.prefs.full_size = Some((w.round(), h.round()));
                 }
                 cx.request_redraw_all();
@@ -3106,6 +3271,16 @@ mod tests {
         for event in [E::Occluded(false), E::Focused(true)] {
             assert!(!may_follow_a_minimise(&event));
         }
+    }
+
+    #[test]
+    fn only_a_floating_windows_size_is_kept() {
+        assert!(size_is_floating(false, false, false, false));
+        // Minimized, maximized, full screen or tiled: the size is the screen's.
+        assert!(!size_is_floating(true, false, false, false));
+        assert!(!size_is_floating(false, true, false, false));
+        assert!(!size_is_floating(false, false, true, false));
+        assert!(!size_is_floating(false, false, false, true));
     }
 
     #[test]

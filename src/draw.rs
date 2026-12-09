@@ -10,7 +10,7 @@ use mdshared_text::bitmap::Bitmap;
 use mdshared_text::image::Image;
 use mdshared_ui::anim::{Animator, fluent};
 use mdshared_ui::chrome::{self, WinButton};
-use mdshared_ui::gfx::{Face, Gfx, Painter, Rect, mix};
+use mdshared_ui::gfx::{Face, Gfx, Painter, Rect, Wrap, mix};
 use mdshared_ui::glyph;
 use mdshared_ui::host::Cx;
 use mdshared_ui::keys::label;
@@ -2944,20 +2944,28 @@ fn draw_switches(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, x: f32, y: f32
             u.download_page(),
         )
     });
+    // The start-at-sign-in switch's line, when the system has something the switch cannot show.
+    let autostart_note = s.autostart.note();
+    let autostart_note_h = autostart_note.as_ref().map_or(0.0, |(n, _)| {
+        // A path in it is broken anywhere rather than run past the card.
+        p.paragraph_height_wrapped(Face::Ui, 12.0, text_w, n, Wrap::Anywhere) + 8.0
+    });
     let state_h = update.as_ref().map_or(0.0, |(state, ..)| {
         p.paragraph_height(Face::Ui, 12.5, text_w, state)
     });
-    let h = switches_height(
-        6 + usize::from(crate::hotkey::SUPPORTED),
-        no_tray,
-        update
-            .as_ref()
-            .map(|(_, _, usable, install, check, page)| UpdateRows {
-                state_h,
-                switch: *usable,
-                buttons: if *usable { *install || *check } else { *page },
-            }),
-    );
+    // Seven rows with the start-at-sign-in switch, and its line under it.
+    let h = autostart_note_h
+        + switches_height(
+            7 + usize::from(crate::hotkey::SUPPORTED),
+            no_tray,
+            update
+                .as_ref()
+                .map(|(_, _, usable, install, check, page)| UpdateRows {
+                    state_h,
+                    switch: *usable,
+                    buttons: if *usable { *install || *check } else { *page },
+                }),
+        );
     let card = Rect::new(x, y, wid, h);
     w::card(p, &g.c, card);
     let mut ry = card.y + 6.0;
@@ -3014,6 +3022,33 @@ fn draw_switches(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, x: f32, y: f32
             text_w,
         );
         ry += 22.0;
+    }
+    // Shown as the system has it (`autostart::state`), not as a saved setting; it works without
+    // a tray too (the window then opens as usual).
+    switch_row(
+        g,
+        p,
+        card,
+        ry,
+        tl("Oturum açılınca başlat", "Start at sign-in"),
+        (s.autostart.on(), true),
+        Hit::Autostart,
+        "autostart",
+    );
+    ry += 44.0;
+    if let Some((note, warn)) = &autostart_note {
+        p.paragraph_wrapped(
+            Face::Ui,
+            12.0,
+            card.x + 14.0,
+            ry - 4.0,
+            text_w,
+            note,
+            // A turn that did not take is a warning, as the updater's state is.
+            if *warn { pal.warn } else { pal.muted },
+            Wrap::Anywhere,
+        );
+        ry += autostart_note_h;
     }
 
     head(p, &mut ry, tl("Arama", "Search"));

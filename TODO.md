@@ -27,11 +27,21 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
 
 ## Açılışta başlatma / Start at login
 
-- No system has an option to start Sözlük at sign-in. Planned: a "Bilgisayar açılınca başlat"
-  switch in Settings › Tepsi, off by default, starting hidden in the tray. It waits for toolkit
-  PR #326 (`mdshared_app::autostart`: Windows Run value, macOS LaunchAgent, Linux XDG autostart),
-  which is open and not yet merged. Its `single_local` could also replace the Linux and macOS
-  single-instance hand-over.
+- The "Oturum açılınca başlat" / "Start at sign-in" switch (Settings › Tepsi) is built on
+  toolkit `mdshared_app::autostart` (#326, merged); pinned to toolkit main `1855f9c`. #326's
+  only change after the head first used (`7fb58a23`) is internal: entries are written with mode
+  0644 and flushed, as launchd requires. The API is the same.
+- Consider the toolkit's `single_local` (also from #326) for the Linux and macOS single
+  instance in place of today's hand-over. Not done: only a candidate.
+- Nothing has been tried at a real sign-in on any system: not the Windows Run value (nor Task
+  Manager's Startup apps turning it off), not the macOS LaunchAgent (nor Login Items), not a GNOME
+  or KDE session reading the XDG entry. Only the entry written, read and removed is tested (in a
+  temporary folder, and on Linux through the real `state`/`set` in a temporary `HOME`).
+- Started at sign-in where the tray is not up yet (Linux: the StatusNotifierWatcher starts after
+  Sözlük), the window opens, and the tray is tried again; when it comes and nothing has been
+  pressed in the window yet, the window goes to it. On Wayland a window cannot be hidden: there
+  it stays open.
+- The Windows uninstaller does not remove the Run value; a Run value left behind starts nothing.
 
 ## Kendini güncelleme / Self-update
 

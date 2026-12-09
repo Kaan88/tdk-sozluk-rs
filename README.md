@@ -350,6 +350,12 @@ Sözlük sonraki açılışı engellemez. Açık pencereye ulaşılamazsa (yanı
 olarak çalışıyorsa) yeni bir pencere açılır. Linux'ta Wayland bir pencerenin kendini öne
 getirmesine izin vermez: seçenekler uygulanır, pencere yalnızca dikkat ister.
 
+Kullanıcı başına bir Sözlük vardır. Tek kopya kilidi, pencere sınıfı (Wayland uygulama kimliği) ve
+uygulama menüsündeki `sozluk.desktop` aynı sabit `sozluk` adını kullanır; ayrı bir beta ya da deneme
+kanalı yoktur. Bu yüzden iki farklı Sözlük (ör. iki AppImage ya da AppImage ile kendi derlemeniz)
+aynı kullanıcıda yan yana açılmaz: ikincisi komutunu açık olana devreder. Menüdeki kayıt da en son
+açılan AppImage'ı gösterir.
+
 ### Tema ve arka plan
 
 ![Koyu temada geniş görünüm](docs/screenshots/koyu-tam-gorunum.png)

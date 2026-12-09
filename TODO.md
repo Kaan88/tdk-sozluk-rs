@@ -68,10 +68,20 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
   CGEventTap, Cmd+C through `CGEventPost`, needs the Accessibility permission. Linux: on X11
   grab the key and read the PRIMARY selection (no copy needed); Wayland has no global
   shortcuts outside the portal.
-- Yalnızca panonun metni saklanıp geri konur: panoda resim ya da dosya varsa kopyalanan sözcükle
-  değişir, pano geçmişi (Win+V) kopyalanan sözcüğü tutar. / Only the clipboard's text is saved
-  and put back: an image or files on the clipboard are replaced by the copied word, and the
-  clipboard history (Win+V) keeps the copied word.
+- Kısayol panodaki her biçimi saklayıp geri koyar (metin, HTML, RTF, resim, dosyalar). Geri
+  konmayanlar: OLE'nin canlı nesnesi (gömülü nesne yapıştırılırken kopyalayan uygulamaya
+  bağlanamaz, içeriği gelir), CF_PALETTE ve özel aralıktaki biçimler; 256 MB'ı aşan veri. Pano
+  geçmişi (Win+V) kopyalanan sözcüğü tutar. Konsol ve terminallerde (conhost, Windows Terminal,
+  mintty, PuTTY, ConEmu, WezTerm) Ctrl+C gönderilmez, Sözlük yalnızca öne gelir; sınıf adı
+  tanınmayan terminaller (Electron tabanlı Hyper, Tabby) tanınmaz. UI Automation ile seçimi
+  kopyalamadan okumak denenmedi: COM gerekir, `windows-sys` bunu bağlamaz. / The shortcut saves
+  and puts back every clipboard format (text, HTML, RTF, images, files). Not put back: OLE's
+  live object (an embedding pastes its content but cannot reach the copying application),
+  CF_PALETTE and the private ranges, and data past 256 MB. The clipboard history (Win+V) keeps
+  the copied word. In consoles and terminals (conhost, Windows Terminal, mintty, PuTTY, ConEmu,
+  WezTerm) no Ctrl+C is sent and Sözlük only comes forward; terminals whose window class is not
+  known (Electron-based Hyper, Tabby) are not recognised. Reading the selection through UI
+  Automation without a copy is not tried: it is COM, which `windows-sys` does not bind.
 - 2. aşama, belki, başlanmadı: seçim olmadan imlecin altındaki sözcüğü almak. Windows'ta UI
   Automation (TextPattern `RangeFromPoint`), olmazsa Windows.Media.Ocr; macOS'ta AX + Vision. /
   Stage 2, maybe, not started: take the word under the pointer with nothing selected. Windows:

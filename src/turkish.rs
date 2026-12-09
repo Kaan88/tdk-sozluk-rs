@@ -231,6 +231,32 @@ pub fn is_word_char(c: char) -> bool {
     c.is_alphabetic()
 }
 
+/// A combining mark (a circumflex or breve typed or pasted as its own character, as in the
+/// decomposed `ka\u{302}g\u{306}ıt`): part of the word it follows.
+pub fn is_mark(c: char) -> bool {
+    unicode_normalization::char::is_combining_mark(c)
+}
+
+/// The composed form (NFC) the headword list is in, so a decomposed `kâğıt` meets `kâğıt`. The
+/// dot above on a small `i` is dropped: `İ` lowercased by Unicode's rules is `i` and U+0307,
+/// which composes with nothing.
+pub fn normalize(s: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    if unicode_normalization::is_nfc_quick(s.chars()) == unicode_normalization::IsNormalized::Yes
+        && !s.contains('\u{307}')
+    {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    for c in s.nfc() {
+        if c == '\u{307}' && out.ends_with(['i', 'j']) {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,6 +318,16 @@ mod tests {
         assert_ne!(fold("kâğıt"), fold("kağit"));
         assert_eq!(search_key("Hâlâ"), "hala");
         assert_eq!(search_key("Kâğıt"), "kagit");
+    }
+
+    #[test]
+    fn decomposed_letters_and_the_dot_of_a_lowered_capital_i_compose() {
+        assert_eq!(normalize("ka\u{302}g\u{306}ıt"), "kâğıt");
+        assert_eq!(normalize("i\u{307}stanbul"), "istanbul");
+        assert_eq!(normalize(&"İSTANBUL".to_lowercase()), "istanbul");
+        assert_eq!(normalize("I\u{307}stanbul"), "İstanbul");
+        assert_eq!(normalize("kâğıt"), "kâğıt");
+        assert!(is_mark('\u{302}') && is_mark('\u{307}') && !is_mark('a'));
     }
 
     #[test]

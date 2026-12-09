@@ -203,6 +203,11 @@ listelenir:
   **Ayarlar → Özel adlar** bölümünde listelenir; oradan eklenir, düzeltilir ya da silinir.
 - **"Kopyaladığımı denetle"** açıkken panoya kopyaladığınız metin kendiliğinden denetlenir
   (Ctrl+Shift+V panodakini bir kez denetler).
+- Windows'ta **Ctrl+Alt+K** (Ayarlar'da açılır) herhangi bir uygulamada seçili sözcüğü arar,
+  daha uzun bir seçimi denetler. Seçim kopyalanıp okunur, pano sonra eski hâline döner: metin,
+  biçimli metin, resim ve dosyalar korunur (`Ankara'da` gibi kesme işaretli eklerin eki atılır).
+  Konsol ve terminal pencerelerinde çalışan komutu durdurmamak için kopyalamaz, yalnızca
+  Sözlük'ü öne getirir.
 
 ![Denetle sekmesi: üç bulgu, düzeltme düğmeleri ve «Kopyaladığımı denetle» anahtarı](docs/screenshots/denetle-tam.png)
 
@@ -307,7 +312,9 @@ yeni sürüm olarak sayılır.
 Windows, Linux ve macOS'ta Ayarlar'da iki anahtar vardır (ikisi de öntanımlı olarak kapalıdır):
 **"Kapatınca tepsiye gönder"** ve **"Küçültünce tepsiye gönder"**. Simgeye tıklamak pencereyi geri getirir ya da gizler; simgenin
 menüsünde Göster/Gizle ve Çık vardır. Tepsi kurulamazsa (ya da sistem desteklemiyorsa) anahtarlar
-soluk görünür ve kapat/küçült her zamanki gibi çalışır.
+soluk görünür ve kapat/küçült her zamanki gibi çalışır. Kurulamayan tepsi, istendiği sürece
+gittikçe seyrek (2 sn'den başlayıp dakikada bire dek) yeniden denenir: oturum açılırken Linux'ta
+tepsi Sözlük'ten sonra gelebilir. Tepsi gelince anahtarlar kendiliğinden çalışır olur.
 
 macOS'ta simge menü çubuğundadır: tek renkli bir kitaptır ve menü çubuğunun rengini alır.
 Simgeye tıklamak pencereyi getirir ya da gizler; menü sağ tıkla (iki parmakla ya da
@@ -485,6 +492,10 @@ içeren bir JSON dosyası verilir. Bu denetim, tüm anlam eşleştirmelerinin do
 | Ctrl+T | Sonraki tema |
 | Ctrl+M | Dar ya da geniş görünüm |
 | Ctrl+B | Sonraki arka plan (Kapalı, Mica, Akrilik); yalnızca Windows'ta |
+| Tab, Shift+Tab, Aşağı, Yukarı (Ayarlar) | Sonraki ya da önceki ayara geç; odak halkası gösterir |
+| Boşluk, Enter (Ayarlar) | Odaktaki anahtarı aç ya da kapat, düğmeye bas; tema ve dilde sonraki seçenek |
+| Sol, Sağ (Ayarlar) | Tema, arka plan ve dilde önceki ya da sonraki seçenek |
+| Esc (Ayarlar) | Odak halkasını kaldır |
 | PageUp, PageDown, Home | Sayfayı kaydır |
 
 ## Renkler
@@ -521,7 +532,8 @@ asıl dosya değişmez. Windows'ta `LOCALAPPDATA`'yı bu klasöre, `SOZLUK_DB`'y
 `sozluk/gts.sqlite` dosyasına yöneltin ve `sozluk --demo --demo-ozel --full --word kalem` çalıştırın.
 `--demo-ozel-pending` eksik bir söz için beklemeyi, `--demo-ozel-progress` Ayarlar'daki örnek
 indirme ilerlemesini ağsız gösterir. Yalnızca demoda, `--demo-shot <yol.png>` açılan pencerenin
-görüntüsünü dosyaya yazar ve pencereyi kapatır.
+görüntüsünü dosyaya yazar ve pencereyi kapatır. `--demo-action settings-tab-N` Ayarlar'da Tab'a N kez basar (odak halkasının
+görüntüsü için).
 
 `--install-update` pencere açmadan yeni sürümü kurar (macOS, Windows ve AppImage). `SOZLUK_UPDATE_MANIFEST` başka bir
 bildirim dosyasının (yalnızca `https`) adresini verir; sürüm derlemesi onu yalnızca

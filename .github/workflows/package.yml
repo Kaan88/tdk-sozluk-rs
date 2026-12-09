@@ -52,8 +52,16 @@ jobs:
           Xvfb :99 -screen 0 1280x800x24 &
           sleep 2
           target/appimage/Sozluk-*-x86_64.AppImage --appimage-extract-and-run --demo --word kalem &
-          sleep 10
-          xwininfo -root -tree | grep -i -E "s.zl.k|sozluk" || true
+          # The window must appear (its X11 class "sozluk", or its title): up to 20 s, else the job fails.
+          found=
+          for _ in $(seq 20); do
+            if xwininfo -root -tree | grep -q -i -E '"sozluk"|s.zl.k'; then found=1; break; fi
+            sleep 1
+          done
+          xwininfo -root -tree | grep -i -E 's.zl.k|sozluk' || true
+          if [ -z "$found" ]; then echo "::error::no Sözlük window appeared within 20 s" >&2; exit 1; fi
+          # Time to draw the first frame before the screenshot.
+          sleep 3
           import -window root smoke.png
           # AppRun is a link to usr/bin/sozluk (the self-update needs it), so the process is named
           # AppRun, not sozluk: find it by its arguments.

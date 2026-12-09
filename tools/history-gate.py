@@ -16,6 +16,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import zlib
 
 import history_legacy as legacy
 
@@ -55,9 +56,18 @@ def build_dump():
     raise RuntimeError('Cargo did not report the Sözlük test executable')
 
 
-def dump(executable, gts, history, out, replaced=None):
-    env = dict(os.environ, SOZLUK_AUDIT_GTS=str(gts.resolve()), SOZLUK_AUDIT_HISTORY=str(history.resolve()),
-               SOZLUK_AUDIT_OUT=str(out.resolve()))
+def dump(executable, dictionary, history, out, replaced=None):
+    """Run the app's note code over every answer. `dictionary` is (gtsy, gts): the files as the app
+    reads them, the new one first; either may be None (a client deletes gts.sqlite once gtsy is
+    complete)."""
+    gtsy, gts = dictionary
+    env = dict(os.environ, SOZLUK_AUDIT_HISTORY=str(history.resolve()), SOZLUK_AUDIT_OUT=str(out.resolve()))
+    env.pop('SOZLUK_AUDIT_GTSY', None)
+    env.pop('SOZLUK_AUDIT_GTS', None)
+    if gtsy:
+        env['SOZLUK_AUDIT_GTSY'] = str(gtsy.resolve())
+    if gts:
+        env['SOZLUK_AUDIT_GTS'] = str(gts.resolve())
     if replaced:
         env['SOZLUK_AUDIT_DATA'] = str(replaced.resolve().parent)
     subprocess.run([executable, 'history::audit::dump_history', '--ignored', '--exact'],
@@ -68,6 +78,39 @@ def jsonl(path):
     with path.open(encoding='utf-8') as f:
         for line in f:
             yield json.loads(line)
+
+
+def answers(gtsy, gts):
+    """{word: (file, fetched)}: which file answers each word and its date, read here, apart from the
+    app: gtsy.sqlite first, then gts.sqlite, the first whose row is 'ok' with entries."""
+    out = {}
+    for table, path in (('gtsy', gtsy), ('gts', gts)):
+        if not path:
+            continue
+        with closing(db(path)) as c:
+            for word, data, fetched in c.execute(f"SELECT word, data, fetched FROM {table} WHERE status = 'ok'"):
+                if word in out:
+                    continue
+                try:
+                    entries = json.loads(zlib.decompress(data))
+                except (zlib.error, TypeError, ValueError):
+                    continue
+                if isinstance(entries, list) and entries:
+                    out[word] = (table, fetched or '')
+    return out
+
+
+def dumped_answers(path):
+    return {r['word']: (r.get('source'), r['observed']) for r in jsonl(path)}
+
+
+def coverage(expected, dumped):
+    """What the dump got wrong against the files: words left out or added, and words read from
+    another file or dated otherwise than the app's lookup reads them."""
+    missing = expected.keys() - dumped.keys()
+    extra = dumped.keys() - expected.keys()
+    other = {w for w in expected.keys() & dumped.keys() if expected[w] != dumped[w]}
+    return missing, extra, other
 
 
 def version_rows(conn):
@@ -87,7 +130,8 @@ def evidence_diff(baseline, candidate):
             for x, y in zip(a, b):
                 # Rendered text is allowed to change in the date expression; old_rows contains
                 # an edition label (source of quote), not the narrowed date, and must stay put.
-                skip = {'lo', 'hi', 'tr', 'en'}
+                # `missing` names the copies without the entry inside the dates, so it moves with them.
+                skip = {'lo', 'hi', 'tr', 'en', 'missing'}
                 if {k: v for k, v in x.items() if k not in skip} != {k: v for k, v in y.items() if k not in skip}:
                     raise ValueError(f'{row_a["word"]}: {field} payload changed: {x} → {y}')
                 if x['kind'] == 'more':
@@ -272,8 +316,76 @@ def lineage_hit(archive, head, text, cut, heads):
     return False
 
 
+def copy_readings(chain):
+    """{(name, copy year): texts} of the forms from full copies: what each copy said."""
+    out = {}
+    for v in chain:
+        for source in v.sources.split(','):
+            source = source.strip()
+            if source.startswith('copy '):
+                out[v.word, source[5:9]] = v.texts
+    return out
+
+
+def ali_repair(old, new):
+    """The 2007 “appears in the idioms below” gloss given the idioms it names."""
+    return 'aşağıdaki' in old and old.rstrip('.').endswith('geçer') and new.startswith(
+        old.rstrip('.').replace('aşağıdaki', 'şu') + ': ')
+
+
+def clean_plain(t):
+    return legacy.plain(B.clean_gloss(t))
+
+
+def cleaned(old, new):
+    """The same gloss, cleaned: markup, marks, spacing, or a cut-off text marked with an ellipsis."""
+    p, q = legacy.plain(old), legacy.plain(new)
+    if p == q:
+        return True
+    if new.endswith('…') and p.startswith(q):
+        return True
+    return legacy.plain(B.clean_gloss(old)) == q
+
+
+def dropped_from(x, y):
+    """`y` is `x` with some glosses left out, the rest in order (cleaned or not)."""
+    rest = iter(x)
+    return all(any(s == t or cleaned(s, t) for s in rest) for t in y)
+
+
+def reading_change(a, b):
+    """The approved class of the difference between two archives' readings of the same copies, or
+    UNEXPLAINED: anything else changed what a copy says."""
+    ra, rb = copy_readings(a), copy_readings(b)
+    if ra.keys() != rb.keys():
+        return 'UNEXPLAINED'
+    classes = set()
+    for key, x in ra.items():
+        y = rb[key]
+        if x == y:
+            continue
+        if len(x) == len(y) and all(s == t or cleaned(s, t) for s, t in zip(x, y)):
+            classes.add('cleaning')
+        elif sorted(map(clean_plain, x)) == sorted(map(clean_plain, y)):
+            classes.add('edition ordering')
+        elif len(x) == len(y) and all(s == t or cleaned(s, t) or ali_repair(s, t) for s, t in zip(x, y)):
+            classes.add('Ali repair')
+        elif key[1] == '2007' and len(y) < len(x) and dropped_from(x, y):
+            classes.add("2007 idiom sub-entry no longer the headword's gloss")
+        else:
+            return 'UNEXPLAINED'
+    if not classes:
+        # The copies read the same; only how the forms group them differs.
+        return 'grouping'
+    return ', '.join(sorted(classes))
+
+
 def difference_classes(old, new, old_archive, new_archive, row, heads):
-    """Attribute legacy-renderer changes to the approved input changes, not new inference rules."""
+    """Attribute legacy-renderer changes to the approved input changes, not new inference rules.
+
+    The renderer is deterministic, so any difference has an input difference behind it; the check
+    is whether that input difference is one of the reviewed kinds. A copy that reads differently in
+    another way, or a copy that holds the word in one archive only, is UNEXPLAINED."""
     diff = (Counter(map(legacy.signature, old)) - Counter(map(legacy.signature, new))
             ) + (Counter(map(legacy.signature, new)) - Counter(map(legacy.signature, old)))
     changed = set()
@@ -286,13 +398,18 @@ def difference_classes(old, new, old_archive, new_archive, row, heads):
         a, b = old_archive.chain(head, heads), new_archive.chain(head, heads)
         if old_archive.spellings[head] != new_archive.spellings[head]:
             changed.add('different old-spelling forms')
-        elif any('Wayback' in v.sources for v in a):
+            continue
+        if any('Wayback' in v.sources for v in a):
             changed.add('page forms removed from inference')
-        elif [(v.first, v.last, v.sources, v.texts) for v in a] != [(v.first, v.last, v.sources, v.texts) for v in b]:
-            changed.add('edition ordering, cleaning, grouping or Ali repair')
-        else:
-            changed.add('UNEXPLAINED')
+        changed.add(reading_change(a, b))
     return changed
+
+
+def form_before(archive, head, heads, lo):
+    """The copy form a change is dated from: the last one of the chain seen by `lo`, under an old
+    spelling too."""
+    return max((v for v in archive.chain(head, heads) if not v.wb_only and v.last <= lo),
+               key=lambda v: (v.last, v.first), default=None)
 
 
 def measure(out, rows, old, quick, new, heads):
@@ -383,14 +500,16 @@ def measure(out, rows, old, quick, new, heads):
                 for s in item.get('senses', []):
                     head, ms = row['entries'][s['entry'] - 1]
                     text = ms[s['number'] - 1]
-                    if typ in ('added', 'undecided') and any(
-                            contained(text, v.texts, head) for v in new.forms[head] if v.last == item['lo']):
+                    # The form before the change, wherever the chain has it: under an old spelling
+                    # too, and with the lower date narrowed by a page sighting.
+                    before = form_before(new, head, heads, item['lo'])
+                    if typ in ('added', 'undecided') and before and contained(text, before.texts, head):
                         after[f'{typ}: most of its words are in one gloss of the form before'] += 1
                     if typ == 'added':
                         if lineage_hit(new, head, text, item['lo'], heads):
                             after['added: exact/similar lineage to allegedly missing form'] += 1
                         if (sum(len(m) for h, m in row['entries'] if h == head) == 1
-                                and any(v.last == item['lo'] and len(v.texts) == 1 for v in new.forms[head])):
+                                and before and len(before.texts) == 1):
                             after['added: 1 sense then and now'] += 1
                         sib = (v for h in copy_siblings[B.sibling_key(head)] if h != head
                                for v in new.forms[h] if v.first <= item['lo'])
@@ -457,17 +576,22 @@ def write_sample(path, populations, archive):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    for name in ('gts', 'history', 'published', 'quick', 'cache', 'out'):
+    for name in ('history', 'published', 'quick', 'cache', 'out'):
         p.add_argument('--' + name, required=True, type=Path)
+    p.add_argument('--gtsy', type=Path, help="the app's gtsy.sqlite (a copy): the dictionary the app reads first")
+    p.add_argument('--gts', type=Path, help="the old gts.sqlite (a copy), while clients still have it")
     p.add_argument('--replaced', type=Path, help="the app's replaced.sqlite (a copy), so the notes are rendered "
                                                   'as the app renders them when it is there')
     p.add_argument('--review', type=Path, help='human review JSON: {"sample_sha256": "...", "reviewer": "...", '
                                                 '"accepted": ["added-01", ...]}')
     args = p.parse_args()
+    if not args.gtsy and not args.gts:
+        p.error('give --gtsy, --gts or both, as the app has them')
+    dictionary = (args.gtsy, args.gts)
     args.out.mkdir(parents=True, exist_ok=True)
     outputs = args.out
-    if any((outputs / name).resolve() in {args.gts.resolve(), args.history.resolve(), args.published.resolve(),
-                                         args.quick.resolve()} for name in ('gate-copies.sqlite', 'gate-fixture.sqlite')):
+    if any((outputs / name).resolve() in {*(d.resolve() for d in dictionary if d), args.history.resolve(),
+                                         args.published.resolve(), args.quick.resolve()} for name in ('gate-copies.sqlite', 'gate-fixture.sqlite')):
         p.error('out must not overwrite an input database')
     copies, incomplete = B.load_copies(args.cache, offline=True)
     baseline, fixture = outputs / 'gate-copies.sqlite', outputs / 'gate-fixture.sqlite'
@@ -479,7 +603,7 @@ def main():
     files = {name: outputs / f'{name}.jsonl' for name in ('notes', 'no-evidence', 'fixture-notes')}
     executable = build_dump()
     with ThreadPoolExecutor(max_workers=3) as pool:
-        jobs = [pool.submit(dump, executable, args.gts, source, files[name], args.replaced)
+        jobs = [pool.submit(dump, executable, dictionary, source, files[name], args.replaced)
                 for name, source in [('notes', args.history), ('no-evidence', baseline), ('fixture-notes', fixture)]]
         for job in jobs:
             job.result()
@@ -489,17 +613,21 @@ def main():
         list_count = int(c.execute("SELECT value FROM meta WHERE key='headword_lists'").fetchone()[0])
         old, quick, new = legacy.Archive(old), legacy.Archive(q), legacy.Archive(c)
     checks = []
-    lines = ['# Sözlük history release gate', '', f'`gts.sqlite` SHA-256: `{B.sha256_of(args.gts)}`',
+    lines = ['# Sözlük history release gate', '',
+             *(f'`{d.name}` SHA-256: `{B.sha256_of(d)}`' for d in dictionary if d),
              f'`history.sqlite` SHA-256: `{B.sha256_of(args.history)}`', '']
 
     def check(name, ok, detail=''):
         checks.append(ok)
         lines.append(f'- {"PASS" if ok else "FAIL"} — {name}' + (f': {detail}' if detail else ''))
 
-    with closing(db(args.gts)) as c:
-        live_count = c.execute("SELECT count(*) FROM gts WHERE status='ok'").fetchone()[0]
-    dumped = sum(1 for _ in jsonl(files['notes']))
-    check('1. Real Rust note code', dumped == live_count, f'{dumped:,}/{live_count:,} live answers')
+    expected = answers(*dictionary)
+    missing, extra, other = coverage(expected, dumped_answers(files['notes']))
+    check('1. Real Rust note code over every answer the app shows, from the file it reads',
+          expected and not (missing or extra or other),
+          f'{len(expected):,} answers ({sum(s == "gtsy" for s, _ in expected.values()):,} from gtsy.sqlite); '
+          f'{len(missing)} left out, {len(extra)} extra, {len(other)} from another file or date'
+          + (f' (e.g. {sorted(missing | extra | other)[:5]})' if missing or extra or other else ''))
     try:
         actual = evidence_diff(files['no-evidence'], files['notes'])
         synthetic = evidence_diff(files['no-evidence'], files['fixture-notes'])

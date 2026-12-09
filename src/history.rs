@@ -95,7 +95,11 @@ struct Bracket {
 
 impl Bracket {
     fn text(&self) -> String {
-        let (lo, hi) = (year(&self.lo), year(&self.hi));
+        let (mut lo, mut hi) = (year(&self.lo), year(&self.hi));
+        // Never “between 2021 and 2019”, whatever went wrong upstream.
+        if !hi.is_empty() && hi < lo {
+            std::mem::swap(&mut lo, &mut hi);
+        }
         if hi.is_empty() {
             tf!(
                 "{} sonra",
@@ -127,6 +131,9 @@ enum NoteKind {
         label: Option<String>,
         senses: Vec<SenseChange>,
         dates: Bracket,
+        /// The years of the full copies inside `dates` that lack the entry: the line spans a gap,
+        /// not one entry seen changing.
+        missing: Vec<String>,
     },
     Removed {
         text: String,
@@ -195,7 +202,38 @@ fn number_list(nums: &[usize]) -> String {
     }
 }
 
-fn meanings_note(label: Option<&str>, nums: &[usize], dates: &Bracket, kind: Change) -> String {
+/// “The 2019 copy does not have the entry.”, said after a line whose dates span copies without it.
+fn missing_text(years: &[String]) -> String {
+    let (and, one) = (if en() { "and" } else { "ve" }, years.len() == 1);
+    let list = match years {
+        [] => return String::new(),
+        [only] => only.clone(),
+        [head @ .., last] => format!("{} {and} {last}", head.join(", ")),
+    };
+    if en() {
+        let (copy, does) = if one {
+            ("copy", "does")
+        } else {
+            ("copies", "do")
+        };
+        format!(" The {list} {copy} {does} not have the entry.")
+    } else {
+        let copy = if one { "kopyasında" } else { "kopyalarında" };
+        format!(" {list} {copy} madde yok.")
+    }
+}
+
+fn meanings_note(
+    label: Option<&str>,
+    nums: &[usize],
+    dates: &Bracket,
+    kind: Change,
+    missing: &[String],
+) -> String {
+    meanings_text(label, nums, dates, kind) + &missing_text(missing)
+}
+
+fn meanings_text(label: Option<&str>, nums: &[usize], dates: &Bracket, kind: Change) -> String {
     let list = number_list(nums);
     let one = nums.len() == 1;
     if kind == Change::Redefined {
@@ -248,11 +286,13 @@ impl Note {
                 label,
                 senses,
                 dates,
+                missing,
             } => meanings_note(
                 label.as_deref(),
                 &senses.iter().map(|s| s.number).collect::<Vec<_>>(),
                 dates,
                 *kind,
+                missing,
             ),
             NoteKind::Removed { text, edition, .. } => {
                 let text = quote(text);
@@ -446,6 +486,17 @@ impl History {
             out.push_str(tl(" + web arşivi", " + web archive"));
         }
         out
+    }
+
+    /// The dates of the full copies (`meta` `copies`, “2007, 2019-06-06, …”). A copy date no form of
+    /// a word covers is a copy that lacked the word: the builder joins forms of adjacent copies only.
+    fn copy_dates(&self) -> Vec<String> {
+        self.copies
+            .split(',')
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(str::to_owned)
+            .collect()
     }
 
     fn open_path(path: &Path) -> Option<History> {
@@ -686,7 +737,7 @@ fn notes_with(
     current: Current<'_>,
 ) -> Vec<Note> {
     visible_notes(
-        all_notes(history, replaced, word, entries, &current),
+        all_notes(history, replaced, word, entries, &current, show_removals),
         show_removals,
     )
 }
@@ -708,13 +759,16 @@ fn fit_notes(out: &mut Vec<Note>) {
     }
 }
 
+/// Every note found, before the box is fitted. Removals are looked for only with `removals`.
 fn all_notes(
     history: Option<&History>,
     replaced: Option<&Replaced>,
     word: &str,
     entries: &[Entry],
     current: &Current<'_>,
+    removals: bool,
 ) -> Vec<Note> {
+    let copies = history.map_or_else(Vec::new, History::copy_dates);
     let mut names = Vec::new();
     if entries.is_empty() {
         names.push(word.to_string());
@@ -803,17 +857,53 @@ fn all_notes(
             }
             siblings.push(Version::new(&s, String::new(), String::new(), texts));
         }
-        hist.sort_by(|a, b| a.last.cmp(&b.last).then(a.first.cmp(&b.first)));
+        let hist = in_order(hist);
+        let observed = day(current.fetched);
         out.extend(meaning_notes(
             group,
             many,
             hist,
-            &day(current.fetched),
-            &siblings,
-            &pages,
-            current.lookup,
+            &lineage::Evidence {
+                observed: &observed,
+                siblings: &siblings,
+                pages: &pages,
+                lookup: current.lookup,
+                copies: &copies,
+                removals,
+            },
         ));
     }
+    out
+}
+
+/// The forms in the order they were seen. A form is a span of copies that agree; when another
+/// observation (an answer `replaced.sqlite` kept, a form of the old spelling) falls inside that
+/// span, the span is cut to the two copies that bound it, so no form starts before the one before
+/// it ends and no bracket runs backwards (“between 2021 and 2019”).
+fn in_order(hist: Vec<Version>) -> Vec<Version> {
+    let ends: Vec<(String, String)> = hist
+        .iter()
+        .map(|v| (v.first.clone(), v.last.clone()))
+        .collect();
+    let mut out = Vec::with_capacity(hist.len());
+    for (k, v) in hist.into_iter().enumerate() {
+        let inside = |d: &String| v.first < *d && *d < v.last;
+        let cut = ends
+            .iter()
+            .enumerate()
+            .any(|(m, (first, last))| m != k && (inside(first) || inside(last)));
+        if cut {
+            let mut early = v.clone();
+            early.last.clone_from(&v.first);
+            let mut late = v;
+            late.first.clone_from(&late.last);
+            out.push(early);
+            out.push(late);
+        } else {
+            out.push(v);
+        }
+    }
+    out.sort_by(|a, b| a.last.cmp(&b.last).then(a.first.cmp(&b.first)));
     out
 }
 
@@ -874,17 +964,17 @@ impl Replaced {
         Some(Replaced { conn })
     }
 
-    /// (old answer, fetched, replaced, now) of the rows for `word`, newest replacement first: the
-    /// word as stored, then in Turkish lower case.
-    fn rows(&self, word: &str) -> Vec<(Vec<u8>, String, String, String)> {
+    /// (old answer, fetched, replaced, now, whether the row is keyed as `word` is spelled) of the
+    /// rows for `word`, newest replacement first: the word as stored, then in Turkish lower case.
+    fn rows(&self, word: &str) -> Vec<(Vec<u8>, String, String, String, bool)> {
         let Ok(mut st) = self.conn.prepare(
-            "SELECT data, fetched, replaced, now FROM replaced
+            "SELECT data, fetched, replaced, now, word = ?1 FROM replaced
              WHERE word = ?1 OR word = ?2 ORDER BY replaced DESC",
         ) else {
             return Vec::new();
         };
         st.query_map([word, lower(word).as_str()], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })
         .map(|rows| rows.flatten().collect())
         .unwrap_or_default()
@@ -898,9 +988,14 @@ impl Replaced {
     fn versions(&self, word: &str, heads: &[&str]) -> Vec<Version> {
         self.rows(word)
             .into_iter()
-            .filter(|(_, _, _, now)| now == "ok")
-            .filter_map(|(data, fetched, _, _)| {
+            .filter(|(_, _, _, now, _)| now == "ok")
+            .filter_map(|(data, fetched, _, _, as_spelled)| {
                 let mut es = parse(&inflate(&data)?)?;
+                // The lower-case row is another word's answer (“ırak” for “Irak”): it is a form of
+                // `word` only through an entry spelled exactly so (the “ali” answer's “Ali”).
+                if !as_spelled && !es.iter().any(|e| e.headword == word) {
+                    return None;
+                }
                 // TDK's answer for a word brings others spelled like it (`hala`: `hâlâ`): only
                 // the entries of this word are its forms, as in the lookup.
                 // Exactly as spelled, when there are any: `ali` and `Ali` are two entries of one
@@ -927,10 +1022,10 @@ impl Replaced {
 
     /// For a word TDK no longer has: its last entry.
     pub fn removed(&self, word: &str) -> Option<Removed> {
-        let (data, fetched, replaced, _) = self
+        let (data, fetched, replaced, _, _) = self
             .rows(word)
             .into_iter()
-            .find(|(_, _, _, now)| now == "notfound")?;
+            .find(|(_, _, _, now, _)| now == "notfound")?;
         let entries = parse(&inflate(&data)?)?;
         Some(Removed {
             lookup: Lookup::Found(entries),
@@ -3286,5 +3381,321 @@ mod tests {
             &["Madeni parçaları lehimle bağlamak"],
         );
         told_of(&got, 1, "Bağlamak");
+    }
+
+    // ---- the review of 2026-12-09 ----
+
+    const COPIES: &str = "2007, 2019-06-06, 2023-07-23, 2024-03-29";
+
+    fn meaning_notes_of(got: &[Note]) -> Vec<(&Change, &Bracket, &Vec<String>)> {
+        got.iter()
+            .filter_map(|n| match &n.0 {
+                NoteKind::Meaning {
+                    kind,
+                    dates,
+                    missing,
+                    ..
+                } => Some((kind, dates, missing)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_pointer_that_gained_or_lost_a_homograph_number_is_the_same_gloss() {
+        // H1: “► yaşlı (I)” and “► yaşlı” point to the same word.
+        for (then, now) in [
+            ("► yaşlı (I)", "► yaşlı"),
+            ("► yaşlı", "► yaşlı (II)"),
+            ("► yaşlı (I), ihtiyar", "► yaşlı, ihtiyar (II)"),
+        ] {
+            let h = db(
+                &[(
+                    "koca",
+                    "2019-06-06",
+                    "2024-03-29",
+                    "copy 2019,copy 2023,copy 2024",
+                    &["Eş, erkek eş", then],
+                )],
+                &[],
+            );
+            let es = [entry("koca", &["Eş, erkek eş", now])];
+            let got = notes(Some(&h), None, "koca", &es, |_| false);
+            assert!(got.is_empty(), "{then} → {now}: {got:?}");
+        }
+        // Another word pointed to is still a change.
+        let h = db(
+            &[(
+                "koca",
+                "2019-06-06",
+                "2019-06-06",
+                "copy 2019",
+                &["► yaşlı (I)"],
+            )],
+            &[],
+        );
+        let got = notes(
+            Some(&h),
+            None,
+            "koca",
+            &[entry("koca", &["► ihtiyar"])],
+            |_| false,
+        );
+        assert!(!got.is_empty());
+    }
+
+    #[test]
+    fn a_replaced_answer_inside_a_span_of_copies_never_dates_a_change_backwards() {
+        // H3: the archive saw [A, B] in 2019 and 2024; TDK's answer kept from 2021 read [A, C].
+        let _lang = english();
+        let h = db(
+            &[(
+                "w",
+                "2019-06-06",
+                "2024-03-29",
+                "copy 2019,copy 2023,copy 2024",
+                &[A, B],
+            )],
+            &[],
+        );
+        let r = replaced_db(&[("w", "2021-05-01 10:00:00", "2026-12-01", "ok", &[A, C])]);
+        let got = notes(Some(&h), Some(&r), "w", &[entry("w", &[A, D])], |_| false);
+        assert!(!got.is_empty());
+        for (_, dates, _) in meaning_notes_of(&got) {
+            assert!(dates.hi.is_empty() || dates.lo <= dates.hi, "{dates:?}");
+        }
+        for n in &got {
+            assert!(!n.text().contains("2021 and 2019"), "{}", n.text());
+        }
+        // And a bracket that comes in backwards is still read forwards.
+        let b = Bracket {
+            lo: "2021-05-01".into(),
+            hi: "2019-06-06".into(),
+        };
+        assert_eq!(b.text(), "between 2019 and 2021");
+    }
+
+    #[test]
+    fn a_lower_case_words_old_answer_is_not_a_form_of_the_capitalised_one() {
+        // H4: lower("Irak") is “ırak”, another word.
+        let r = replaced_db(&[(
+            "ırak",
+            "2026-11-28 04:00:00",
+            "2026-12-01",
+            "ok",
+            &["Uzak", "Uzakta bulunan"],
+        )]);
+        let es = [entry("Irak", &["Asya'da bir ülke"])];
+        let got = notes(None, Some(&r), "Irak", &es, |_| false);
+        assert!(got.is_empty(), "{got:?}");
+        // The rule's own case: the answer for “ali” holds “Ali” spelled exactly so.
+        let r = replaced_entries(&[(
+            "ali",
+            "2026-11-28 04:00:00",
+            "2026-12-01",
+            "ok",
+            vec![("ali", &[A][..]), ("Ali", &[B][..])],
+        )]);
+        let got = notes(None, Some(&r), "Ali", &[entry("Ali", &[C])], |_| false);
+        assert!(!got.is_empty(), "Ali's old form is in the ali answer");
+    }
+
+    #[test]
+    fn a_lead_gloss_turned_pointer_does_not_depend_on_other_glosses_changing() {
+        // H5: whether “Genişletme, yayma” → “► genişletme” is told must not turn on whether the
+        // other gloss changed in between (which splits the entry's forms).
+        type Rows<'a> = &'a [(&'a str, &'a str, &'a str, &'a str, &'a [&'a str])];
+        let told = |versions: Rows<'_>, now: &[&str]| {
+            let mut h = db(versions, &[]);
+            h.copies = COPIES.into();
+            let got = notes(Some(&h), None, "tevsi", &[entry("tevsi", now)], |_| false);
+            of(&got, 1).is_some()
+        };
+        let lead = "Genişletme, yayma";
+        let now = ["► genişletme", "Üçüncü öteki"];
+        let one: Rows<'_> = &[
+            (
+                "tevsi",
+                "2007",
+                "2019-06-06",
+                "copy 2007,copy 2019",
+                &[lead, "Üçüncü öteki"],
+            ),
+            (
+                "tevsi",
+                "2023-07-23",
+                "2024-03-29",
+                "copy 2023,copy 2024",
+                &now,
+            ),
+        ];
+        let split: Rows<'_> = &[
+            (
+                "tevsi",
+                "2007",
+                "2007",
+                "copy 2007",
+                &[lead, "Birinci öteki"],
+            ),
+            (
+                "tevsi",
+                "2019-06-06",
+                "2019-06-06",
+                "copy 2019",
+                &[lead, "İkinci öteki"],
+            ),
+            (
+                "tevsi",
+                "2023-07-23",
+                "2024-03-29",
+                "copy 2023,copy 2024",
+                &now,
+            ),
+        ];
+        assert_eq!([told(one, &now), told(split, &now)], [true, true]);
+        // A lead gloss reworded before it became a pointer (bazen) stays untold, split or not.
+        let (l1, l2) = ("Ara sıra, arada bir, kimi vakit", "Ara sıra, kimileyin");
+        let now = ["► ara sıra", "Üçüncü öteki"];
+        let one: Rows<'_> = &[
+            ("tevsi", "2007", "2007", "copy 2007", &[l1, "Üçüncü öteki"]),
+            (
+                "tevsi",
+                "2019-06-06",
+                "2019-06-06",
+                "copy 2019",
+                &[l2, "Üçüncü öteki"],
+            ),
+            (
+                "tevsi",
+                "2023-07-23",
+                "2024-03-29",
+                "copy 2023,copy 2024",
+                &now,
+            ),
+        ];
+        let split: Rows<'_> = &[
+            ("tevsi", "2007", "2007", "copy 2007", &[l1, "Birinci öteki"]),
+            (
+                "tevsi",
+                "2019-06-06",
+                "2019-06-06",
+                "copy 2019",
+                &[l2, "İkinci öteki"],
+            ),
+            (
+                "tevsi",
+                "2023-07-23",
+                "2023-07-23",
+                "copy 2023",
+                &["► ara sıra", "Dördüncü öteki"],
+            ),
+            ("tevsi", "2024-03-29", "2024-03-29", "copy 2024", &now),
+        ];
+        assert_eq!([told(one, &now), told(split, &now)], [false, false]);
+    }
+
+    #[test]
+    fn a_change_across_a_copy_without_the_entry_says_so() {
+        // z12: present in 2007, missing from the 2019 copy, back in 2023.
+        let _lang = english();
+        let old = "Bir şeyin başlangıç noktası";
+        let new = "Bir şeyin başlangıç noktası ve ilk adımı olan yer";
+        let mut h = db(
+            &[
+                (
+                    "abece",
+                    "2007",
+                    "2007",
+                    "copy 2007",
+                    &["Başlangıç noktası, ilk"],
+                ),
+                (
+                    "abece",
+                    "2023-07-23",
+                    "2024-03-29",
+                    "copy 2023,copy 2024",
+                    &[new],
+                ),
+            ],
+            &[],
+        );
+        h.copies = COPIES.into();
+        let got = notes(Some(&h), None, "abece", &[entry("abece", &[new])], |_| {
+            false
+        });
+        let lines: Vec<_> = got.iter().map(Note::text).collect();
+        assert_eq!(
+            lines,
+            [
+                "Meaning 1 was reworded between 2007 and 2023. The 2019 copy does not have the entry."
+            ]
+        );
+        // The language is already held (by `english`): switch it, never take the lock twice.
+        lang::set(Lang::Tr);
+        let tr = got[0].text();
+        lang::set(Lang::En);
+        assert!(tr.ends_with(" 2019 kopyasında madde yok."), "{tr}");
+        // With the 2019 copy holding it, nothing more is said.
+        let mut h = db(
+            &[
+                (
+                    "abece",
+                    "2007",
+                    "2019-06-06",
+                    "copy 2007,copy 2019",
+                    &["Başlangıç noktası, ilk"],
+                ),
+                (
+                    "abece",
+                    "2023-07-23",
+                    "2024-03-29",
+                    "copy 2023,copy 2024",
+                    &[new],
+                ),
+            ],
+            &[],
+        );
+        h.copies = COPIES.into();
+        let got = notes(Some(&h), None, "abece", &[entry("abece", &[new])], |_| {
+            false
+        });
+        assert!(meaning_notes_of(&got).iter().all(|(_, _, m)| m.is_empty()));
+        assert!(!got[0].text().contains("copy"), "{}", got[0].text());
+        let _ = old;
+    }
+
+    #[test]
+    fn hidden_removals_cost_no_lookup() {
+        // z24: with the removal lines off, the pointers' targets are not looked up for them.
+        let one = "Bir şeyin üst yanı";
+        let h = db(
+            &[
+                (
+                    "w",
+                    "2007",
+                    "2007",
+                    "copy 2007",
+                    &[one, "Kaldırılan anlam gizemi"],
+                ),
+                ("w", "2019-06-06", "2024-03-29", "copy 2019", &[one]),
+            ],
+            &[],
+        );
+        let es = [entry("w", &[one, "► başka"])];
+        let asked = std::cell::Cell::new(0);
+        let lookup = |_: &str| {
+            asked.set(asked.get() + 1);
+            vec![entry("başka", &["Kaldırılan anlam gizemi değil"])]
+        };
+        let cur = || Current {
+            fetched: "2026-11-29",
+            is_headword: &|_| false,
+            sibling_names: &|_| Vec::new(),
+            lookup: &lookup,
+        };
+        super::notes(Some(&h), None, "w", &es, cur());
+        assert_eq!(asked.get(), 0);
+        super::notes_with(true, Some(&h), None, "w", &es, cur());
+        assert!(asked.get() > 0, "the removal path still runs for the gate");
     }
 }

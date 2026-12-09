@@ -411,7 +411,7 @@ def wayback_pages(cache):
                     cache.commit()
                     log(f'  {fetched} fetched')
                 time.sleep(1 / RATE)
-            if (got_page := parse_page(body)).keys() == {word} and got_page[word]:
+            if page_words(word, parse_page(body)):
                 got += 1
             else:
                 tries += 1
@@ -448,20 +448,28 @@ def version_rows(copies):
         for first, last, sources, ms in forms:
             yield w, first, last, ','.join(sources), json.dumps(ms, ensure_ascii=False)
 
+def page_words(word, got):
+    """The headwords of a captured page that are the asked word's, when the page is about it: every
+    entry on it is the word spelled with other case or circumflexes ("disk (I)" and "Disk (II)"), and
+    one has meanings. Otherwise none (another word's page, a search form)."""
+    key = sibling_key(word)
+    if not got or any(sibling_key(w) != key for w in got):
+        return []
+    return [w for w in got if got[w]]
+
 def sighting_rows(copies, pages):
-    for w, date, got in pages:
-        if got.keys() != {w} or not got[w]:
-            continue
+    for asked, date, got in pages:
         interval = next(((a, b) for (lo, a), (hi, b) in zip(copies, copies[1:]) if lo < date < hi), None)
         if interval is None:
             continue
-        ms = [t for raw in got[w] if (t := clean_gloss(raw, w)) and '\ufffd' not in t
-              and not INCOMPLETE.search(t) and not t.endswith('…')]
-        if not ms:
-            continue
-        observed = Counter(map(plain, ms))
-        partial = all(observed < Counter(map(plain, d.get(w, []))) for d in interval)
-        yield w, date, json.dumps(ms, ensure_ascii=False), int(partial)
+        for w in page_words(asked, got):
+            ms = [t for raw in got[w] if (t := clean_gloss(raw, w)) and '\ufffd' not in t
+                  and not INCOMPLETE.search(t) and not t.endswith('…')]
+            if not ms:
+                continue
+            observed = Counter(map(plain, ms))
+            partial = all(observed < Counter(map(plain, d.get(w, []))) for d in interval)
+            yield w, date, json.dumps(ms, ensure_ascii=False), int(partial)
 
 # Reviewed rejections beyond the structural hyphen and case checks. Keep reasons with the pairs.
 SPELLING_DENY = {

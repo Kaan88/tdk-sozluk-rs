@@ -438,13 +438,15 @@ uygulamanın veri klasöründeki dosyayı değiştirmeyin; aşağıdaki örnek a
 
 ```sh
 python -I -X utf8 tools/build-history.py --no-wayback --offline --cache KOPYALAR --out history.sqlite
-python -X utf8 -m unittest discover -s tests
-python -X utf8 tools/history-gate.py --gts gts-kopya.sqlite --history history.sqlite \
+python -I -X utf8 -m unittest discover -s tests -p "test_history_*.py"
+python -X utf8 tools/history-gate.py --gtsy gtsy-kopya.sqlite --gts gts-kopya.sqlite --history history.sqlite \
   --published eski-yayin.sqlite --quick eski-yayinin-kopya-yapimi.sqlite --cache KOPYALAR --out denetim \
   --replaced replaced-kopya.sqlite
 ```
 
-Yayın denetimi Rust 1.100.0 ile uygulamanın kendi not kodunu çalıştırır. `gate-report.md`
+Yayın denetimi Rust 1.100.0 ile uygulamanın kendi not kodunu, sözlük dosyalarını uygulamanın okuduğu
+sırayla (önce `gtsy.sqlite`, sonra varsa eski `gts.sqlite`) okuyarak çalıştırır; `gtsy.sqlite`
+tamamlanınca istemciler eski dosyayı siler, o zaman yalnızca `--gtsy` verilir. `gate-report.md`
 sonuçları, `old-app-diff.jsonl` eski uygulamanın not farklarını, `sample-50-per-kind.md` ise
 her türden sabit tohumla seçilen 50 görünür notu ("eklendi" ve "eklendi ya da baştan yazıldı" notları yalnızca birden çok anlamlı maddelerden), güncel ve eski metinleriyle verir. Gerçek
 sayfa/liste gözlemleri olmadan tarih daraltma yalnızca test verisiyle doğrulanır. Yayın için

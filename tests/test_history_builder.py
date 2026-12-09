@@ -91,8 +91,12 @@ class HistoryBuilder(unittest.TestCase):
                  ('disk', '2024-03-30', page('disk', old)),
                  ('disk', '2017-04-20', page('disk', new))]
         sightings = list(B.sighting_rows(copies, pages))
+        # A page with the word in two cases ("disk (I)", "Disk (II)") is evidence for each of them.
         self.assertEqual([(w, d, json.loads(m), p) for w, d, m, p in sightings],
-                         [('disk', '2016-04-20', [old], 1), ('disk', '2017-04-20', [new], 0)])
+                         [('disk', '2016-04-20', [old], 1), ('disk', '2016-04-21', [old], 1),
+                          ('Disk', '2016-04-21', [new], 0), ('Disk', '2016-04-22', [new], 0),
+                          ('disk', '2017-04-20', [new], 0)])
+        sightings = [s for s in sightings if s[0] == 'disk']
         a, b = sqlite3.connect(':memory:'), sqlite3.connect(':memory:')
         B.write_history(a, copies, [])
         B.write_history(b, copies, [], sightings)
@@ -100,6 +104,26 @@ class HistoryBuilder(unittest.TestCase):
         self.assertEqual(vs, a.execute('SELECT * FROM versions ORDER BY first').fetchall())
         self.assertEqual(vs[-1][1:4], ('2019-06-06', '2024-03-29', 'copy 2019,copy 2024'))
         self.assertEqual(json.loads(vs[-1][4]), [new, old])
+
+    def test_a_page_of_the_word_in_other_cases_counts_and_another_words_does_not(self):
+        self.assertEqual(B.page_words('disk', page('disk (I)', 'a') | page('Disk (II)', 'b')), ['disk', 'Disk'])
+        self.assertEqual(B.page_words('hala', page('hâlâ', 'a')), ['hâlâ'])
+        self.assertEqual(B.page_words('disk', page('disk', 'a') | page('disket', 'b')), [])
+        self.assertEqual(B.page_words('disk', {}), [])
+        self.assertEqual(B.page_words('disk', {'disk': []}), [])
+
+    def test_a_form_never_spans_a_copy_without_the_word(self):
+        # The app reads a copy date no form covers as a copy that lacked the word (meta copies).
+        gloss = ['Başlangıç']
+        copies = [('2007', {'abece': gloss}), ('2019-06-06', {}), ('2023-07-23', {'abece': gloss}),
+                  ('2024-03-29', {'abece': gloss})]
+        rows = [r[1:4] for r in B.version_rows(copies)]
+        self.assertEqual(rows, [('2007', '2007', 'copy 2007'),
+                                ('2023-07-23', '2024-03-29', 'copy 2023,copy 2024')])
+        out = sqlite3.connect(':memory:')
+        B.write_history(out, copies, [])
+        self.assertEqual(out.execute("SELECT value FROM meta WHERE key = 'copies'").fetchone()[0],
+                         '2007, 2019-06-06, 2023-07-23, 2024-03-29')
 
     def test_laubali_page_and_list_evidence_only_narrows(self):
         old, new = 'lâubalî', 'laubali'

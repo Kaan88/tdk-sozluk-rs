@@ -39,24 +39,52 @@ fn generic(p: &str) -> bool {
         .any(|tail| p.rsplit_once(' ').is_some_and(|(_, last)| last == *tail))
 }
 
-fn target(s: &str) -> Option<String> {
+/// What follows a cross-reference mark, when the gloss is a pointer.
+fn pointer(s: &str) -> Option<&str> {
     let s = s.trim_start();
-    let t = s
-        .strip_prefix('►')
-        .or_else(|| s.strip_prefix("bk."))
-        .or_else(|| s.strip_prefix("343 "))?
-        .trim();
-    let t = t
-        .rsplit_once('(')
+    Some(
+        s.strip_prefix('►')
+            .or_else(|| s.strip_prefix("bk."))
+            .or_else(|| s.strip_prefix("343 "))?
+            .trim(),
+    )
+}
+
+/// A pointed-to word without the homograph number after it: “yaşlı (I)” is “yaşlı”.
+fn without_number(t: &str) -> &str {
+    t.rsplit_once('(')
         .filter(|(_, n)| {
             n.ends_with(')')
+                && n.len() > 1
                 && n[..n.len() - 1]
                     .chars()
                     .all(|c| "IVX0123456789".contains(c))
         })
-        .map_or(t, |(text, _)| text);
-    let p = plain(t);
+        .map_or(t, |(text, _)| text.trim_end())
+}
+
+fn target(s: &str) -> Option<String> {
+    let p = plain(without_number(pointer(s)?));
     (!p.is_empty()).then_some(p)
+}
+
+/// The words a pointer names, each without its homograph number: “► yaşlı (I), ihtiyar” and
+/// “► yaşlı, ihtiyar (II)” point to the same words. A homograph number is TDK's numbering of the
+/// target's entries, not part of this gloss's wording.
+fn targets(s: &str) -> Option<Vec<String>> {
+    let ts: Vec<String> = pointer(s)?
+        .split([',', ';'])
+        .map(|t| plain(without_number(t.trim())))
+        .filter(|t| !t.is_empty())
+        .collect();
+    (!ts.is_empty()).then_some(ts)
+}
+
+/// The same gloss: the same words, or pointers to the same words whatever homograph numbers they
+/// carry.
+fn same_gloss(a: &Version, i: usize, b: &Version, j: usize) -> bool {
+    a.plain[i] == b.plain[j]
+        || targets(&a.texts[i]).is_some_and(|t| targets(&b.texts[j]) == Some(t))
 }
 
 fn names(p: &str, target: &str) -> bool {
@@ -169,7 +197,7 @@ fn align(a: &Version, b: &Version) -> Step {
                 .filter(|(j, q)| from[*j].is_none() && !q.is_empty())
             {
                 let score = match how {
-                    Match::Exact if p == q => 1.0,
+                    Match::Exact if same_gloss(a, i, b, j) => 1.0,
                     Match::ShortSynonym if synonym_ref(a, i, b, j, true) => 1.0,
                     Match::SynonymReference if synonym_ref(a, i, b, j, false) => 1.0,
                     Match::Similar if alike(p, q) => dice(p, q).max(0.01),
@@ -390,16 +418,47 @@ fn same_opening(p: &str, q: &str) -> bool {
             && (c.starts_with(d) || d.starts_with(c)))
 }
 
+/// The full copies dated strictly inside `dates` that hold no form of the chain: the entry was not
+/// in them, so the line must not read as one entry changing continuously across them.
+fn missing_from(copies: &[String], chain: &[Version], dates: &Bracket) -> Vec<String> {
+    copies
+        .iter()
+        .filter(|d| {
+            dates.lo < **d
+                && (dates.hi.is_empty() || **d < dates.hi)
+                && !chain.iter().any(|v| v.first <= **d && **d <= v.last)
+        })
+        .map(|d| year(d))
+        .collect()
+}
+
+/// What the meaning notes are drawn from besides the forms themselves.
+pub(super) struct Evidence<'a> {
+    pub observed: &'a str,
+    pub siblings: &'a [Version],
+    pub pages: &'a [Sighting],
+    pub lookup: &'a dyn Fn(&str) -> Vec<Entry>,
+    /// The dates of the archive's full copies (`meta` `copies`).
+    pub copies: &'a [String],
+    /// Whether the removals are looked for at all (`SHOW_REMOVALS`, or the gate).
+    pub removals: bool,
+}
+
 /// Collect the latest change on each current sense's lineage, then old senses with no successor.
 pub(super) fn meaning_notes(
     entries: &[(usize, &Entry)],
     many: bool,
     mut chain: Vec<Version>,
-    observed: &str,
-    siblings: &[Version],
-    pages: &[Sighting],
-    lookup: &dyn Fn(&str) -> Vec<Entry>,
+    evidence: &Evidence<'_>,
 ) -> Vec<Note> {
+    let Evidence {
+        observed,
+        siblings,
+        pages,
+        lookup,
+        copies,
+        removals,
+    } = *evidence;
     let Some(last) = chain.last() else {
         return Vec::new();
     };
@@ -440,7 +499,8 @@ pub(super) fn meaning_notes(
         let (mut j, mut change) = (j0, None);
         let mut returned = false;
         let mut same_lead = target(&now.texts[j0]);
-        let mut ancestors = 0;
+        // The wordings this sense had before: they change only when this gloss is rewritten.
+        let mut wordings: HashSet<&str> = HashSet::new();
         for (k, step) in steps.iter().enumerate().rev() {
             let (a, b) = (&chain[k], &chain[k + 1]);
             if a.last == b.first && !matches!(step.from[j], Some((_, Match::Exact))) {
@@ -451,7 +511,6 @@ pub(super) fn meaning_notes(
             match step.from[j] {
                 Some((_, Match::Covered)) => break,
                 Some((i, how)) => {
-                    ancestors += 1;
                     if same_lead.as_ref().is_some_and(|lead| {
                         a.plain[i] != *lead
                             && !a.texts[i]
@@ -460,6 +519,7 @@ pub(super) fn meaning_notes(
                     }) {
                         same_lead = None;
                     }
+                    wordings.insert(&a.plain[i]);
                     if change.is_some() && a.plain[i] == now.plain[j0] {
                         returned = true;
                     }
@@ -525,9 +585,11 @@ pub(super) fn meaning_notes(
         }
         // A long-standing lead gloss reduced to a pointer to the same word/phrase carries no
         // new definition (e.g. the two editions starting with “Ara sıra,” → “► ara sıra”).
-        let Some((kind, k, i, j)) =
-            change.filter(|_| !returned && !(ancestors >= 3 && same_lead.is_some()))
-        else {
+        // Long-standing is counted in the wordings the sense itself went through (bazen: “Ara sıra,
+        // arada bir, kimi vakit”, “Ara sıra, kimileyin”, “► ara sıra”), not in forms of the entry:
+        // those multiply whenever another gloss changes.
+        let long_lead = same_lead.is_some() && wordings.len() >= 3;
+        let Some((kind, k, i, j)) = change.filter(|_| !returned && !long_lead) else {
             continue;
         };
         if matches!(kind, Change::Added | Change::Undecided) {
@@ -566,10 +628,16 @@ pub(super) fn meaning_notes(
                 kind,
                 label: many.then(|| format!("{} {entry}", now.word)),
                 senses,
+                missing: missing_from(copies, &chain, &dates),
                 dates,
             })
         })
         .collect();
+
+    // Removal lines are not shown this release: don't spend a lookup on them.
+    if !removals {
+        return out;
+    }
 
     if !steps.iter().any(|s| !s.gained && !s.lost.is_empty()) {
         return out;

@@ -13,9 +13,47 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
 
-use crate::turkish::{fold, lower, search_key};
+use crate::turkish::{fold, lower, normalize, search_key};
 
 const HEADWORDS: &str = include_str!("../data/gts-headwords.txt");
+
+/// Headwords that end in -mak/-mek and are not verbs, so their head is no verb stem (`par` is not
+/// one by `parmak`). Every -mak/-mek headword whose TDK entries name only a noun or adjective
+/// type (`gtsy.sqlite`, else `gts.sqlite`, 2026-12-09), less a few verbs TDK tags `isim` by
+/// mistake (`renklendirilmek`). A word that is a verb too (`ekmek`, `kaymak`, `oymak`) is not here.
+const NOT_VERBS: &[&str] = &[
+    "ahmak",
+    "altıparmak",
+    "basamak",
+    "başmak",
+    "başparmak",
+    "başyemek",
+    "beşparmak",
+    "çimek",
+    "çomak",
+    "damak",
+    "elmek",
+    "güroymak",
+    "hamak",
+    "ırmak",
+    "inhimak",
+    "kaçamak",
+    "kızılırmak",
+    "kuymak",
+    "madımak",
+    "mamak",
+    "mercimek",
+    "parmak",
+    "pomak",
+    "ramak",
+    "somak",
+    "sumak",
+    "sümek",
+    "temek",
+    "tutamak",
+    "yamak",
+    "yaşmak",
+];
 
 /// Every headword of the Güncel Türkçe Sözlük and the ways to find one.
 ///
@@ -75,6 +113,7 @@ impl Index {
                 multiword += 1;
             } else if let Some(s) = w.strip_suffix("mek").or_else(|| w.strip_suffix("mak"))
                 && s.chars().count() >= 2
+                && !NOT_VERBS.contains(&lower(w).as_str())
             {
                 stems.insert(lower(s));
             }
@@ -138,6 +177,8 @@ impl Index {
     /// Search: the words whose folded form is the query's first, then those that start with it,
     /// shortest first, up to `limit`.
     pub fn search(&self, query: &str, limit: usize) -> Vec<&str> {
+        let query = normalize(query);
+        let query = query.as_str();
         let q = search_key(query.trim());
         if q.is_empty() {
             return Vec::new();
@@ -592,12 +633,11 @@ pub(crate) fn shrink(c: &Connection) {
     let _ = c.execute_batch("PRAGMA shrink_memory");
 }
 
+/// Unpacks a stored answer, at most [`MAX_ANSWER`] of it: a damaged or hostile row stops there,
+/// not at the memory's end.
 pub(crate) fn inflate(blob: &[u8]) -> Option<String> {
-    let mut out = String::new();
-    flate2::read::ZlibDecoder::new(blob)
-        .read_to_string(&mut out)
-        .ok()?;
-    Some(out)
+    let bytes = crate::ozel::read_limited(flate2::read::ZlibDecoder::new(blob), MAX_ANSWER).ok()?;
+    String::from_utf8(bytes).ok()
 }
 
 /// Where a crawl database called `name` may be: `$<var>`, beside the program, in the app's data
@@ -1095,6 +1135,29 @@ mod tests {
         assert!(ix.search("kağıt", 3).contains(&"kâğıt"));
         assert_eq!(ix.search("kagit", 3)[0], "kâğıt");
         assert!(ix.is_stem("görün"));
+    }
+
+    #[test]
+    fn a_noun_in_mak_or_mek_gives_no_verb_stem() {
+        let ix = Index::load();
+        for w in ["par", "basa", "tuta", "mercimek", "ır", "dam", "ya"] {
+            assert!(!ix.is_stem(w), "{w}");
+        }
+        // A verb of the same spelling keeps its stem: yamak is a noun, but not ekmek or kaymak.
+        for w in ["ek", "kay", "oy", "gel", "tut", "bas"] {
+            assert!(ix.is_stem(w), "{w}");
+        }
+    }
+
+    #[test]
+    fn a_decomposed_or_dotted_query_is_found() {
+        let ix = Index::load();
+        assert!(ix.search("ka\u{302}g\u{306}ıt", 3).contains(&"kâğıt"));
+        assert!(ix.search("i\u{307}stanbul", 3).contains(&"İstanbul"));
+        assert!(
+            ix.search(&"İSTANBUL".to_lowercase(), 3)
+                .contains(&"İstanbul")
+        );
     }
 
     #[test]

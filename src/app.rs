@@ -37,6 +37,7 @@ use mdshared_app::updater;
 use std::sync::atomic::Ordering;
 
 pub mod other;
+pub mod settings_keys;
 
 pub const COMPACT: (f32, f32) = (420.0, 660.0);
 pub const FULL: (f32, f32) = (1120.0, 740.0);
@@ -96,8 +97,8 @@ pub enum Hit {
     CheckClear,
     CheckWatch,
     CheckFixAll,
-    /// Apply one finding: the token index and the text to put in.
-    Apply(usize, String),
+    /// Apply one finding: the word where the frame drew it, and the text to put in.
+    Apply(check::Fix),
     /// Keep a finding as it is.
     Keep(String),
     /// Take a word as a name from now on.
@@ -159,7 +160,12 @@ pub enum Msg {
     Dict(download::Event),
     OzelDownload(download::OzelEvent),
     OzelIndex(u64, ozel::Index),
-    OzelLive(u64, String, Dict, Result<Vec<serde_json::Value>, String>),
+    OzelLive(
+        u64,
+        String,
+        Dict,
+        Result<Vec<serde_json::Value>, ozel::LiveError>,
+    ),
     OzelAudioFailed,
     /// The answer to the one request a speaker click makes for an entry of the old file: the
     /// word, the entry's number, and the live answer.
@@ -251,6 +257,10 @@ pub struct Sozluk {
     pub scroll_track: Option<(f32, f32, f32)>,
     /// While the scrollbar is dragged: where in the thumb it was taken.
     pub scroll_grab: Option<f32>,
+    /// The Settings page's keyboard focus, over the controls it drew last.
+    pub settings_keys: settings_keys::SettingsKeys,
+    /// Where the page starts in the window (logical px), as last drawn.
+    pub page_top: f32,
 
     pub toast: Option<Toast>,
     /// The fields' text rectangles in window coordinates, from the last frame.
@@ -287,8 +297,11 @@ pub struct Sozluk {
     tray: Option<Tray>,
     /// The window is hidden to the tray.
     in_tray: bool,
-    /// There is no tray on this system (or none could be made): the switches are off.
+    /// There is no tray now: none on this system, or none could be made yet (the switches
+    /// cannot be turned on while it is so).
     pub tray_unavailable: bool,
+    /// The wait before the next try at a tray that could not be made, while one is wanted.
+    pub tray_retry: Option<Duration>,
     /// The lookup shortcut, while it is registered.
     hotkey: Option<crate::hotkey::Hotkey>,
     /// The claim on being the one running Sözlük, which second launches reach.
@@ -349,6 +362,8 @@ const LEAVE_DOCK: &str = "leave-dock";
 const FOCUS: &str = "focus";
 const DOCK_MOVE: Duration = Duration::from_millis(800);
 /// The tray menu's items.
+/// The timer of the next try at a tray that could not be made.
+const TRAY_RETRY: &str = "tray-retry";
 const TRAY_SHOW: u32 = 1;
 const TRAY_QUIT: u32 = 2;
 /// The timer that takes the keyboard for a window a second launch asked for: one turn of the loop
@@ -408,14 +423,20 @@ impl Sozluk {
         crate::lang::set(prefs.lang);
         let ix = Index::load();
         // A dictionary downloaded last time but not yet put in place goes in before it is opened.
-        if let Some(d) = data_dir.as_deref() {
+        // Not in a `--demo` run: it shares the data folder with a real Sözlük that may be running,
+        // whose files and downloads are its own to put in place or clean.
+        if let Some(d) = data_dir
+            .as_deref()
+            .filter(|_| !crate::prefs::DEMO.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            ozel::sweep_audio_files();
             download::install_pending(d);
             download::install_extra_pending(d, &download::REPLACED);
             download::install_extra_pending(d, &download::HISTORY);
             // The new dictionary, and the end of the old one once it is complete.
             download::install_extra_pending(d, &download::GTSY);
             download::retire_old(d);
-            download::clean_ozel_startup(d);
+            download::clean_startup(d);
             if prefs.ozel {
                 download::install_extra_pending(d, &download::OZEL);
             }
@@ -471,6 +492,8 @@ impl Sozluk {
             view_h: 0.0,
             scroll_track: None,
             scroll_grab: None,
+            settings_keys: Default::default(),
+            page_top: 0.0,
             toast: None,
             search_area: Rect::new(0.0, 0.0, 0.0, 0.0),
             check_area: Rect::new(0.0, 0.0, 0.0, 0.0),
@@ -495,6 +518,7 @@ impl Sozluk {
             tray: None,
             in_tray: false,
             tray_unavailable: cfg!(not(any(windows, target_os = "linux", target_os = "macos"))),
+            tray_retry: None,
             hotkey: None,
             instance: SingleInstance::default(),
             updater: Updater::detect(),
@@ -778,7 +802,7 @@ impl Sozluk {
                     .other
                     .rows
                     .iter()
-                    .any(|r| matches!(r.state, other::State::Missing | other::State::Failed))
+                    .any(|r| matches!(r.state, other::State::Missing | other::State::Failed(_)))
             {
                 self.other.reload(Some(w), self.prefs.ozel_mask, true);
             }
@@ -1252,9 +1276,10 @@ impl Sozluk {
             .collect()
     }
 
-    fn apply_fix(&mut self, i: usize, with: &str) {
-        if let Some(t) = self.check_tokens.get(i).cloned() {
-            let text = check::replace(&self.check_text, &t, with);
+    /// Applies a finding, unless the text changed under it since it was drawn (the clipboard
+    /// watcher can put in another between the frame and the click).
+    fn apply_fix(&mut self, fix: &check::Fix) {
+        if let Some(text) = check::apply(&self.check_text, &self.check_tokens, fix) {
             self.set_check_text(&text);
             self.check_field.set_text(text.lines().next().unwrap_or(""));
         }
@@ -1621,7 +1646,7 @@ impl Sozluk {
                     self.toast(cx, tl("Düzeltilmiş metin kopyalandı", "Fixed text copied"));
                 }
             }
-            Hit::Apply(i, with) => self.apply_fix(i, &with),
+            Hit::Apply(fix) => self.apply_fix(&fix),
             Hit::Keep(w) => {
                 self.kept.insert(crate::turkish::lower(&w));
             }
@@ -1718,6 +1743,7 @@ impl Sozluk {
             }
             Hit::Retry => {
                 self.live_blocked_until = None;
+                self.other.blocked_until = None;
                 self.live_error = None;
                 if let Some(w) = &self.current {
                     self.live_pending.remove(w);
@@ -1816,12 +1842,16 @@ impl Sozluk {
     }
 
     /// Makes the tray icon as the switches and the window ask: there when a switch is on or the
-    /// window is in the tray, gone otherwise. A tray that cannot be made is marked unavailable for
-    /// this run; the switches are not touched.
+    /// window is in the tray, gone otherwise. A tray that cannot be made is marked unavailable,
+    /// and tried again after a wait that grows (`tray_wait`) for as long as one is wanted; the
+    /// switches are not touched.
     fn sync_tray(&mut self, cx: &mut Cx<'_, Msg>) {
         let want = self.prefs.tray_close || self.prefs.tray_min || self.in_tray;
         if !want {
             self.tray = None;
+            if self.tray_retry.take().is_some() {
+                cx.cancel_timer(TRAY_RETRY);
+            }
         } else if self.tray.is_none() && !self.tray_unavailable {
             let proxy = cx.proxy();
             let identity = tray::Identity {
@@ -1850,13 +1880,34 @@ impl Sozluk {
                     }
                     self.tray = Some(t);
                     self.tray_menu();
+                    if self.tray_retry.take().is_some() {
+                        cx.cancel_timer(TRAY_RETRY);
+                    }
                 }
-                Err(_) => self.tray_unavailable = true,
+                Err(e) => {
+                    self.tray_unavailable = true;
+                    // A system with no tray at all is not asked again.
+                    if e.kind() != std::io::ErrorKind::Unsupported {
+                        let wait = tray_wait(self.tray_retry);
+                        self.tray_retry = Some(wait);
+                        cx.timer_at(TRAY_RETRY, cx.now() + wait);
+                    }
+                }
             }
         }
         // A tray that cannot be made (at login on Linux the watcher may not be up yet) is only
-        // missing for this run: the switches stay as they were chosen, and close and minimise
-        // behave as usual while there is no tray.
+        // missing until a later try makes it: the switches stay as they were chosen, and close
+        // and minimise behave as usual while there is no tray.
+    }
+
+    /// The tray's next try is due: one more, unless it is no longer wanted.
+    fn retry_tray(&mut self, cx: &mut Cx<'_, Msg>) {
+        if self.tray_retry.is_none() || self.tray.is_some() {
+            return;
+        }
+        self.tray_unavailable = false;
+        self.sync_tray(cx);
+        cx.request_redraw_all();
     }
 
     /// Registers the lookup shortcut when the switch is on and drops it when it is off. A key
@@ -1997,6 +2048,49 @@ impl Sozluk {
         }
     }
 
+    /// A key on the Settings page (`settings_keys`): true when it was the page's. While a text
+    /// field has the keyboard only Tab is, and it leaves the field for the next control.
+    fn settings_key(&mut self, cx: &mut Cx<'_, Msg>, name: &KeyName, shift: bool) -> bool {
+        use settings_keys::{Act, reveal};
+        if let Some(f) = self.focus {
+            if *name != KeyName::Tab {
+                return false;
+            }
+            match f {
+                Field::Name => self.settings_keys.focus_on(&Hit::NameField),
+                _ => self.settings_keys.blur(),
+            }
+            self.set_focus(None);
+        }
+        let (mode, backdrop, lang) = (
+            self.prefs.mode.index(),
+            self.prefs.backdrop.index(),
+            self.prefs.lang.index(),
+        );
+        let choice = |h: &Hit| match h {
+            Hit::Theme(_) => Some((mode, Mode::ALL.len())),
+            Hit::Backdrop(_) => Some((backdrop, 3)),
+            Hit::Lang(_) => Some((lang, crate::lang::Lang::ALL.len())),
+            _ => None,
+        };
+        let Some(act) = self.settings_keys.key(name, shift, choice) else {
+            return false;
+        };
+        match act {
+            Act::Moved(stop) => {
+                let i = self.tab.index();
+                self.scroll[i] = reveal(self.scroll[i], self.page_top, self.view_h, stop.rect);
+                if stop.hit == Hit::NameField {
+                    self.set_focus(Some(Field::Name));
+                }
+            }
+            Act::Press(h) => self.activate(cx, h),
+            Act::Done => {}
+        }
+        cx.request_redraw_all();
+        true
+    }
+
     fn key(&mut self, cx: &mut Cx<'_, Msg>, event: &Event) {
         if let Some(f) = self.menu_field() {
             self.field_key(cx, f, event);
@@ -2076,6 +2170,9 @@ impl Sozluk {
                 return;
             }
             _ => {}
+        }
+        if self.tab == Tab::Database && !m.ctrl && !m.alt && self.settings_key(cx, &name, m.shift) {
+            return;
         }
         if let Some(f) = self.focus {
             if self.field_key(cx, f, event) {
@@ -2290,6 +2387,16 @@ fn rate_limit_block(error: &str, now: Instant) -> Option<Instant> {
     error.contains("429").then(|| now + Duration::from_secs(90))
 }
 
+impl Sozluk {
+    /// api.sozluk.gov.tr answered HTTP 429 at `now`: no lookup of either kind (the Güncel Türkçe
+    /// Sözlük's or the special dictionaries') asks it again before the wait is over.
+    fn block_live(&mut self, now: Instant) {
+        let until = rate_limit_block("429", now);
+        self.live_blocked_until = until;
+        self.other.blocked_until = until;
+    }
+}
+
 pub(crate) fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2388,6 +2495,9 @@ impl App for Sozluk {
         if name == FOCUS {
             cx.window().focus_window();
         }
+        if name == TRAY_RETRY {
+            self.retry_tray(cx);
+        }
         if name == "clipboard" {
             self.poll_clipboard(cx);
         }
@@ -2415,6 +2525,20 @@ impl App for Sozluk {
             let next = if self.dark() { Mode::Light } else { Mode::Dark };
             self.set_mode(cx, next);
             cx.request_redraw_all();
+        }
+        // `--demo-action settings-tab-N`: Tab pressed N times on the Settings page, for a
+        // screenshot of the focus ring.
+        if name == "demo-action"
+            && let Some(n) = self
+                .demo_action
+                .as_deref()
+                .and_then(|a| a.strip_prefix("settings-tab-"))
+                .and_then(|n| n.parse::<usize>().ok())
+        {
+            self.set_tab(Tab::Database);
+            for _ in 0..n {
+                self.settings_key(cx, &KeyName::Tab, false);
+            }
         }
         if name == "demo-action" && self.prefs.ozel {
             match self.demo_action.as_deref() {
@@ -2501,12 +2625,17 @@ impl App for Sozluk {
                     self.rebuild_results();
                     cx.request_redraw_all();
                 }
-                if self.finish_ozel_delete() {
+                let deleted = self.finish_ozel_delete();
+                if self.finish_ozel_install() || deleted {
                     cx.request_redraw_all();
                 }
                 return;
             }
             Msg::OzelLive(id, w, d, answer) => {
+                // The special dictionaries ask the same host: its limit holds for every lookup.
+                if answer == Err(ozel::LiveError::Blocked) {
+                    self.block_live(Instant::now());
+                }
                 self.other.answer(id, &w, d, answer);
                 cx.request_redraw_all();
                 return;
@@ -2527,8 +2656,8 @@ impl App for Sozluk {
                     Err(e) => {
                         self.audio.failed(&w);
                         // The same limit the lookups keep.
-                        if let Some(until) = rate_limit_block(&e, Instant::now()) {
-                            self.live_blocked_until = Some(until);
+                        if rate_limit_block(&e, Instant::now()).is_some() {
+                            self.block_live(Instant::now());
                         }
                         self.toast(cx, tl("Ses çalınamadı", "Could not play audio"));
                     }
@@ -2565,8 +2694,8 @@ impl App for Sozluk {
                 }
             }
             Err(e) => {
-                if let Some(until) = rate_limit_block(&e, Instant::now()) {
-                    self.live_blocked_until = Some(until);
+                if rate_limit_block(&e, Instant::now()).is_some() {
+                    self.block_live(Instant::now());
                 }
                 if self.current.as_deref() == Some(w.as_str()) {
                     self.live_error = Some(e);
@@ -2691,6 +2820,9 @@ impl App for Sozluk {
             } => {
                 let h = self.hit_at(x, y);
                 let field = h.as_ref().and_then(Field::from_hit);
+                if self.tab == Tab::Database {
+                    self.settings_keys.pressed(h.as_ref());
+                }
                 // Only the pressed field keeps its run of clicks, for double and triple click.
                 for f in Field::ALL {
                     if Some(f) != field {
@@ -2977,6 +3109,16 @@ impl App for Sozluk {
     }
 }
 
+/// The wait before the next try at a tray, after `last` (none before the first): two seconds,
+/// doubled each time, a minute at most. At sign-in the desktop's tray comes up a little after
+/// the programs it starts; a desktop that never has one is asked once a minute, which costs a
+/// failed call on the session bus.
+fn tray_wait(last: Option<Duration>) -> Duration {
+    last.map_or(Duration::from_secs(2), |d| {
+        (d * 2).min(Duration::from_secs(60))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3125,5 +3267,16 @@ mod tests {
         );
         assert_eq!(rate_limit_block("HTTP 404", now), None);
         assert_eq!(rate_limit_block("timed out", now), None);
+    }
+
+    #[test]
+    fn a_tray_that_could_not_be_made_is_tried_again_ever_more_slowly() {
+        let mut waits = Vec::new();
+        let mut last = None;
+        for _ in 0..8 {
+            last = Some(tray_wait(last));
+            waits.push(last.unwrap().as_secs());
+        }
+        assert_eq!(waits, [2, 4, 8, 16, 32, 60, 60, 60]);
     }
 }

@@ -19,6 +19,8 @@ mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "5a
 winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde_json = "1"
+# Pasted text can be decomposed (NFD): compose it before the headword list sees it.
+unicode-normalization = "0.1"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 ureq = { version = "2", default-features = false, features = ["tls"] }
 # TDK sends MP3 under a WAV name. Decode just MP3 to PCM for the existing native players.

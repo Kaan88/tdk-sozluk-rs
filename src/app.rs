@@ -19,7 +19,7 @@ use mdshared_ui::textfield::{
     EditLabels, FieldArea, FieldHit, FieldInput, FieldOutcome, TextField,
 };
 use mdshared_ui::tray::{self, Tray};
-use winit::dpi::LogicalSize;
+use winit::dpi::PhysicalSize;
 use winit::window::WindowLevel;
 
 use crate::check::{self, Kind, Token};
@@ -1300,11 +1300,14 @@ impl Sozluk {
 
     // ---- window -------------------------------------------------------------------------------
 
+    /// Asks for the current view's size. The size kept is the content's (what the person sees);
+    /// winit's `request_inner_size` takes the surface's, which on Linux's client-drawn shadow is
+    /// larger by the margin on each side, so the margin in force is added back.
     pub fn apply_size(&self, cx: &mut Cx<'_, Msg>) {
-        let (w, h) = self.prefs.window_size();
-        let _ = cx
-            .window()
-            .request_inner_size(LogicalSize::new(w as f64, h as f64));
+        let want = self.prefs.window_size();
+        let s = cx.window().inner_size();
+        let (w, h) = surface_request(want, (s.width, s.height), cx.size(), cx.scale());
+        let _ = cx.window().request_inner_size(PhysicalSize::new(w, h));
     }
 
     /// Puts the window back where it was, while it is still hidden, if that place is still on a
@@ -2244,6 +2247,36 @@ fn set_icons(cx: &mut Cx<'_, Msg>) {
     let _ = BIG;
 }
 
+/// The surface size, device px, to request for a content of `want` logical px, given the surface
+/// and the content as they are now (`surface` device px, `content` logical px, at `scale`). The
+/// difference is the shadow's margin on Linux (zero elsewhere, and while maximized or minimized),
+/// which the window keeps around the content.
+fn surface_request(
+    want: (f32, f32),
+    surface: (u32, u32),
+    content: (f32, f32),
+    scale: f32,
+) -> (u32, u32) {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let side = |want: f32, surface: u32, content: f32| {
+        let content = (content.max(0.0) * scale).round();
+        let margins = if content > 0.0 {
+            (surface as f32 - content).max(0.0)
+        } else {
+            0.0
+        };
+        ((want.max(1.0) * scale).round() + margins) as u32
+    };
+    (
+        side(want.0, surface.0, content.0),
+        side(want.1, surface.1, content.1),
+    )
+}
+
 /// The window events after which a minimise by the system shows in `is_minimized`. macOS sends
 /// no resize for one: the window loses the keyboard and, once in the Dock, is reported occluded.
 fn may_follow_a_minimise(event: &winit::event::WindowEvent) -> bool {
@@ -2855,17 +2888,30 @@ impl App for Sozluk {
                 self.cancel_pointers(cx);
                 cx.request_redraw_all();
             }
-            Event::Resize { .. } => cx.request_redraw_all(),
+            Event::Resize { w, h } => {
+                // The Full view's size is kept as the content's (logical px), so the shadow's
+                // margin is not added again at every start. Not while maximized, minimized or in
+                // full screen: the screen's rectangle is not the window's. winit says full screen
+                // from before the way in until after the way out, so the resizes in between are
+                // left too.
+                let win = cx.window();
+                let parked = win.is_minimized().unwrap_or(false)
+                    || win.is_maximized()
+                    || win.fullscreen().is_some();
+                if !parked && self.prefs.full && w > 0.0 && h > 0.0 {
+                    self.prefs.full_size = Some((w.round(), h.round()));
+                }
+                cx.request_redraw_all();
+            }
             Event::CloseRequested => self.close(cx),
             _ => {}
         }
     }
 
     fn raw(&mut self, cx: &mut Cx<'_, Msg>, event: &winit::event::WindowEvent) {
-        // Position (both views) and the Full view's size are kept; saved on close. Not while
-        // minimized (Windows parks the window at -32000), maximized or in full screen (macOS's
-        // green button): the screen's rectangle is not the window's. winit says full screen from
-        // before the way in until after the way out, so the resizes in between are left too.
+        // The position (both views) is kept here, the Full view's size in `event`; saved on
+        // close. Not while minimized (Windows parks the window at -32000), maximized or in full
+        // screen (macOS's green button): the screen's rectangle is not the window's.
         let w = cx.window();
         let minimized = w.is_minimized().unwrap_or(false);
         let parked = minimized || w.is_maximized() || w.fullscreen().is_some();
@@ -2887,16 +2933,12 @@ impl App for Sozluk {
         if minimized && matches!(event, winit::event::WindowEvent::Resized(_)) {
             self.release_memory();
         }
-        let w = cx.window();
-        match event {
-            winit::event::WindowEvent::Moved(p) if !parked && p.x > -30000 && p.y > -30000 => {
-                self.prefs.pos = Some((p.x, p.y));
-            }
-            winit::event::WindowEvent::Resized(s) if !parked && self.prefs.full && s.width > 0 => {
-                let l = s.to_logical::<f32>(w.scale_factor());
-                self.prefs.full_size = Some((l.width.round(), l.height.round()));
-            }
-            _ => {}
+        if let winit::event::WindowEvent::Moved(p) = event
+            && !parked
+            && p.x > -30000
+            && p.y > -30000
+        {
+            self.prefs.pos = Some((p.x, p.y));
         }
         // A subtitle or text file dropped on the window is checked. Not a film dropped by
         // mistake: it would be read whole on this thread.
@@ -2957,6 +2999,57 @@ mod tests {
         for event in [E::Occluded(false), E::Focused(true)] {
             assert!(!may_follow_a_minimise(&event));
         }
+    }
+
+    #[test]
+    fn a_size_is_asked_for_with_the_margin_the_window_keeps_around_its_content() {
+        // No margin (Windows, macOS, KWin's shadow, maximized): the content's size.
+        assert_eq!(
+            surface_request((1120.0, 740.0), (420, 660), (420.0, 660.0), 1.0),
+            (1120, 740)
+        );
+        // Linux's client shadow: 36 logical px a side, so 72 more each way, at both scales.
+        assert_eq!(
+            surface_request((1120.0, 740.0), (492, 732), (420.0, 660.0), 1.0),
+            (1192, 812)
+        );
+        assert_eq!(
+            surface_request((420.0, 660.0), (1192, 812), (1120.0, 740.0), 1.0),
+            (492, 732)
+        );
+        assert_eq!(
+            surface_request((420.0, 660.0), (984, 1464), (420.0, 660.0), 2.0),
+            (984, 1464)
+        );
+        assert_eq!(
+            surface_request((420.0, 660.0), (738, 1098), (420.0, 660.0), 1.5),
+            (738, 1098)
+        );
+        assert_eq!(
+            surface_request((1120.0, 740.0), (738, 1098), (420.0, 660.0), 1.5),
+            (1788, 1218)
+        );
+    }
+
+    #[test]
+    fn a_window_with_no_area_or_a_nonsense_scale_asks_for_the_plain_size() {
+        // Minimized: no content to measure the margin by.
+        assert_eq!(
+            surface_request((1120.0, 740.0), (0, 0), (0.0, 0.0), 1.0),
+            (1120, 740)
+        );
+        assert_eq!(
+            surface_request((1120.0, 740.0), (0, 0), (420.0, 660.0), 1.0),
+            (1120, 740)
+        );
+        assert_eq!(
+            surface_request((420.0, 660.0), (420, 660), (420.0, 660.0), f32::NAN),
+            (420, 660)
+        );
+        assert_eq!(
+            surface_request((f32::NAN, -5.0), (420, 660), (420.0, 660.0), 0.0),
+            (1, 1)
+        );
     }
 
     #[test]

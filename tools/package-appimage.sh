@@ -53,6 +53,7 @@ Comment=Offline TDK Turkish dictionary
 Comment[tr]=Çevrim dışı TDK Güncel Türkçe Sözlük
 Exec=sozluk
 Icon=sozluk
+StartupWMClass=sozluk
 Terminal=false
 Categories=Office;Dictionary;
 Keywords=dictionary;turkish;tdk;sözlük;

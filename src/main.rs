@@ -21,7 +21,25 @@ mod turkish;
 mod update;
 mod widgets;
 
+use mdshared_ui::desktop_entry;
 use mdshared_ui::host::{self, Config};
+
+/// The window's Wayland app id and X11 class, which the desktop entry's file name, icon name and
+/// `StartupWMClass` repeat, so the launcher and the task bar match the window to its entry.
+const APP_ID: &str = "sozluk";
+
+/// What an AppImage writes about itself under the user's data folder on a launch
+/// ([`desktop_entry::ensure`]): `applications/sozluk.desktop` and the 256 px icon, so Sözlük is in
+/// the application menu with its icon. The same names, icon and categories as the entry inside the
+/// image (`tools/package-appimage.sh`). No file types: Sözlük opens no files from a file manager.
+const DESKTOP_ENTRY: desktop_entry::Spec = desktop_entry::Spec {
+    name: APP_ID,
+    display_name: "Sözlük",
+    comment: "Offline TDK Turkish dictionary",
+    icon_png: include_bytes!("../assets/icon-256.png"),
+    mime_types: &[],
+    categories: &["Office", "Dictionary"],
+};
 
 /// The launch options are in [`launch::Launch`]. Only one Sözlük runs: a second launch hands its
 /// command line to the first and ends ([`instance`]). `--install-update` installs a newer version
@@ -55,6 +73,11 @@ fn main() {
         instance::Claim::First(instance) => instance,
         instance::Claim::HandedOver => return,
     };
+    // Only from an AppImage (`$APPIMAGE`), on a thread of its own, and never for a trial run.
+    // Nothing on Windows; on macOS there is no `$APPIMAGE`.
+    if !launch.demo {
+        desktop_entry::ensure(DESKTOP_ENTRY);
+    }
     let mut app = app::Sozluk::new();
     app.instance = instance;
     app.apply_launch(&launch);
@@ -70,7 +93,7 @@ fn main() {
     let config = Config::new("Sözlük")
         .size(w, h)
         .min_size(380.0, 520.0)
-        .app_id("sozluk")
+        .app_id(APP_ID)
         .background(launch.demo && launch.demo_shot.is_some())
         // Minimised or in the tray, the window gives its drawing buffers and caches back.
         .release_when_hidden(true)
@@ -86,5 +109,27 @@ fn main() {
         && let Err(e) = restart.run()
     {
         eprintln!("sozluk: could not start the new version: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_desktop_entry_names_the_window_class_and_the_packaged_entry() {
+        assert_eq!(DESKTOP_ENTRY.name, APP_ID);
+        let package = include_str!("../tools/package-appimage.sh");
+        assert!(package.contains("sozluk.desktop"));
+        assert!(package.contains("Icon=sozluk\n"));
+        assert!(package.contains(&format!("StartupWMClass={APP_ID}\n")));
+        assert!(package.contains("Categories=Office;Dictionary;"));
+    }
+
+    #[test]
+    fn the_desktop_entry_icon_is_a_256_px_png_and_no_file_type_is_claimed() {
+        let (_, w, h) = mdshared_text::decode_png_rgba(DESKTOP_ENTRY.icon_png).expect("a PNG");
+        assert_eq!((w, h), (256, 256));
+        assert!(DESKTOP_ENTRY.mime_types.is_empty());
     }
 }

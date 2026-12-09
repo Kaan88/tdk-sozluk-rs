@@ -1,11 +1,10 @@
-# Builds the Linux AppImage and the macOS disk image (the Windows installer is still built by hand,
-# see tools/build-installer.ps1), and the update manifests the installed copies read: the zip and
-# sozluk-update-macos.txt for macOS, and sozluk-update.txt for Windows and Linux (the setup and
-# the AppImage). The setup is not built here, so it must be attached to the release, with hub.txt,
-# before the release is published; if it is not, the manifest is written with the Linux entry
-# only and Windows copies are offered nothing until this job is re-run after the setup is
-# uploaded. On a published release the files are attached to it; on a manual run they are only
-# kept as workflow artifacts. Neither package is signed with a developer certificate or notarised.
+# Builds the Linux AppImage, the macOS disk image and the Windows setup program
+# (tools/build-installer.ps1), and the files the installed copies read: the zip and
+# sozluk-update-macos.txt for macOS, sozluk-update.txt for Windows and Linux (the setup and the
+# AppImage), and hub.txt, Hub's entry for the setup (tools/write-hub.sh). hub.txt's one-line
+# English notes are the release body's `hub-notes: ...` line, else the `notes` input, else the
+# release's title. On a published release the files are attached to it; on a manual run they are
+# only kept as workflow artifacts. No package is signed with a developer certificate or notarised.
 name: package
 
 on:
@@ -13,6 +12,10 @@ on:
     inputs:
       tag:
         description: "Attach the packages to this published release (e.g. v0.8.5); empty keeps them as artifacts only. Run it from the tag's commit or one whose Cargo.toml has the same version."
+        required: false
+        default: ""
+      notes:
+        description: "hub.txt's one-line English notes, when the release body has no `hub-notes:` line."
         required: false
         default: ""
   release:
@@ -89,9 +92,36 @@ jobs:
             target/dmg/sozluk-update-macos.txt
           if-no-files-found: error
 
+  setup:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          $have = Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup *\ISCC.exe", "$env:ProgramFiles\Inno Setup *\ISCC.exe" -ErrorAction SilentlyContinue
+          if (-not $have) { choco install innosetup -y --no-progress; if ($LASTEXITCODE) { exit $LASTEXITCODE } }
+      - run: tools/build-installer.ps1
+        shell: pwsh
+      - name: The setup is of Cargo.toml's version
+        shell: bash
+        run: |
+          v="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          ls -l "target/installer/Sozluk-Setup-$v.exe"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: setup
+          path: target/installer/Sozluk-Setup-*.exe
+          if-no-files-found: error
+
   release:
     if: github.event_name == 'release' || inputs.tag != ''
-    needs: [appimage, dmg]
+    needs: [appimage, dmg, setup]
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     permissions:
@@ -117,30 +147,24 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
-      # The Windows and Linux manifest, after the macOS one and last of all. The setup and hub.txt
-      # are whatever was attached to the release by hand; `gh release download` fails when a
-      # pattern matches nothing, so only the assets the release has are asked for.
-      - name: The Windows and Linux update manifest
+      # The setup and hub.txt, then the Windows and Linux manifest, after the macOS one and last of
+      # all, so that no copy (nor Hub) is offered a setup that is not there yet.
+      - name: The setup, hub.txt and the Windows and Linux update manifest
         run: |
-          mkdir -p from-release
-          have="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
-          for asset in "Sozluk-Setup-${TAG#v}.exe" hub.txt; do
-            if printf '%s\n' "$have" | grep -qxF "$asset"; then
-              gh release download "$TAG" -p "$asset" -D from-release --clobber --repo "$GITHUB_REPOSITORY"
-            fi
-          done
-          setup="from-release/Sozluk-Setup-${TAG#v}.exe"
-          if [ -f "$setup" ]; then
-            hub=()
-            [ ! -f from-release/hub.txt ] || hub=(from-release/hub.txt)
-            tools/write-update-manifest.sh "${TAG#v}" manifest packages/Sozluk-*-x86_64.AppImage "$setup" "${hub[@]}"
-          else
-            echo "::warning::$TAG has no Sozluk-Setup-${TAG#v}.exe: Windows copies will not be offered this release until this job is re-run after the setup is uploaded."
-            tools/write-update-manifest.sh "${TAG#v}" manifest packages/Sozluk-*-x86_64.AppImage
-          fi
+          setup="packages/Sozluk-Setup-${TAG#v}.exe"
+          [ -f "$setup" ] || { echo "no $setup (is Cargo.toml's version the tag's?)" >&2; exit 1; }
+          notes="$(printf '%s\n' "$BODY" | sed -n 's/^hub-notes:[[:space:]]*//p' | head -n1)"
+          [ -n "$notes" ] || notes="$NOTES"
+          [ -n "$notes" ] || notes="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json name --jq .name)"
+          tools/write-hub.sh "${TAG#v}" "$setup" "$notes" manifest/hub.txt
+          tools/write-update-manifest.sh "${TAG#v}" manifest packages/Sozluk-*-x86_64.AppImage "$setup" manifest/hub.txt
           grep -qx "version: ${TAG#v}" manifest/sozluk-update.txt ||
             { echo "the manifest is not of $TAG (is Cargo.toml's version the tag's?)" >&2; exit 1; }
+          gh release upload "$TAG" "$setup" --clobber --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" manifest/hub.txt --clobber --repo "$GITHUB_REPOSITORY"
           gh release upload "$TAG" manifest/sozluk-update.txt --clobber --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          BODY: ${{ github.event.release.body }}
+          NOTES: ${{ inputs.notes }}

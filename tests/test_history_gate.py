@@ -65,24 +65,19 @@ class HistoryGate(unittest.TestCase):
 
     def test_check_1_fails_when_the_dump_reads_another_file_or_skips_words(self):
         with tempfile.TemporaryDirectory() as tmp:
-            gtsy, gts = Path(tmp) / 'gtsy.sqlite', Path(tmp) / 'gts.sqlite'
+            gtsy = Path(tmp) / 'gtsy.sqlite'
             answer = zlib.compress(json.dumps([{'madde': 'x'}]).encode())
-            for path, table, rows in ((gtsy, 'gtsy', [('al', 'ok', answer, '2026-12-01'),
-                                                      ('el', 'notfound', None, '2026-12-01')]),
-                                      (gts, 'gts', [('al', 'ok', answer, '2026-11-01'),
-                                                    ('el', 'ok', answer, '2026-11-02'),
-                                                    ('ol', 'ok', zlib.compress(b'[]'), '2026-11-03')])):
-                with closing(sqlite3.connect(path)) as c:
-                    c.execute(f'CREATE TABLE {table}(word TEXT PRIMARY KEY, status TEXT, data BLOB, fetched TEXT)')
-                    c.executemany(f'INSERT INTO {table} VALUES (?,?,?,?)', rows)
-                    c.commit()
-            expected = G.answers(gtsy, gts)
-            self.assertEqual(expected, {'al': ('gtsy', '2026-12-01'), 'el': ('gts', '2026-11-02')})
+            with closing(sqlite3.connect(gtsy)) as c:
+                c.execute('CREATE TABLE gtsy(word TEXT PRIMARY KEY, status TEXT, data BLOB, fetched TEXT)')
+                c.executemany('INSERT INTO gtsy VALUES (?,?,?,?)', [
+                    ('al', 'ok', answer, '2026-12-01'), ('el', 'ok', answer, '2026-12-02'),
+                    ('il', 'notfound', None, '2026-12-01'), ('ol', 'ok', zlib.compress(b'[]'), '2026-12-03')])
+                c.commit()
+            expected = G.answers(gtsy)
+            self.assertEqual(expected, {'al': ('gtsy', '2026-12-01'), 'el': ('gtsy', '2026-12-02')})
             self.assertEqual(G.coverage(expected, dict(expected)), (set(), set(), set()))
-            # The old table read where the app reads the new one; a word left out.
+            # Another file read where the app reads gtsy.sqlite; a word left out.
             self.assertEqual(G.coverage(expected, {'al': ('gts', '2026-11-01')}), ({'el'}, set(), {'al'}))
-            # Without gts.sqlite (a client deletes it once gtsy is complete), el has no answer.
-            self.assertEqual(G.answers(gtsy, None), {'al': ('gtsy', '2026-12-01')})
 
     def test_check_4_finds_a_copy_reading_no_reviewed_class_explains(self):
         def form(word, sources, texts, first='2007', last='2007'):

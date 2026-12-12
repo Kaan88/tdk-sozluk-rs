@@ -142,13 +142,27 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
 
 ## gts-yeni geçişi / gts-yeni migration
 
-- Göç kodu bir sürüm daha kalır: eski `/gts` ayrıştırıcısı (`dict::entry_old`), `gts.sqlite`'a sözcük
-  başına yedek okuma, `retire_old` ile eski dosyaların silinmesi ve indirmede eski dosyanın
-  atlanması. `status.json`'daki `gtsy.complete` bir süre yayında kaldıktan sonra sonraki bir
-  sürümde yedek, eski ayrıştırıcı ve bu temizlik kaldırılmalı (`replaced.sqlite` eski biçimde
-  kalır, `replacedy` gelene kadar ayrıştırıcı ona da gerekir). / Remove the fallback, the old
-  `/gts` parser and the cleanup in a later release, once `complete` has been published for a while;
-  `replaced.sqlite` is still in the old shape, so its reader keeps the old parser until `replacedy`.
+- 0.10.0'dan sonraki sürümde göç bitti: `gts.sqlite` ne indirilir ne okunur; `status.json`'dan
+  yalnızca `gtsy` bloğu okunur (`download::parse_status`). Kalan iki parça:
+  - Eski `/gts` ayrıştırıcısı (`dict::entry_old`) yalnızca `replaced.sqlite` için kalır (eski
+    biçimde; `Replaced::versions` ve `Replaced::removed`). `replacedy` gelince kaldırılabilir.
+    `history.sqlite` TDK yanıtı değil, anlam metinleri tutar; ayrıştırıcıyı kullanmaz.
+  - `download::remove_old` her açılışta eski sürümden kalan `gts.sqlite`, `.prev`, `.new`,
+    `.new.json`, `gts-snapshot.json` dosyalarını ve `live-cache.sqlite`'ın `gts` tablosunu siler.
+    Ucuzdur; 0.10.0'dan doğrudan güncellenen bir kurulum kalmayana kadar durmalı.
+  / Since the release after 0.10.0 the migration is done: `gts.sqlite` is neither fetched nor
+  read, and only the `gtsy` block of `status.json` is read. Two pieces remain: the old `/gts`
+  parser (`dict::entry_old`), kept for `replaced.sqlite` alone (old shape; `Replaced::versions`
+  and `Replaced::removed`) until `replacedy`; `history.sqlite` holds meaning texts, not TDK answers,
+  and does not use it. And `download::remove_old`, which deletes what an older version left of
+  the old dictionary and the cache's `gts` table at every start; cheap, and it should stay while
+  an install could still update straight from 0.10.0.
+- Sunucu: `status.json`'ın üst düzeyindeki `sha256` ve `counts` (eski dosyanın) bu sürüm kullanımdaki
+  en eski sürüm olunca kaldırılabilir; 0.10.0 onlarsız durumu okuyamaz ve hiçbir şey indirmez.
+  Üst düzeydeki `written` kalmalı: öbür sözlüklerin kaydı onu okur. / Server: the top-level
+  `sha256` and `counts` (the old file's) can go once this release is the oldest in use; 0.10.0
+  cannot read a status without them and fetches nothing. Keep the top-level `written`: the other
+  dictionaries' record reads it.
 - Doğrulanmadı: `heceleme` ve `fonemik`'in gerçek değerleri. / Unverified: the real values of
   `heceleme` and `fonemik`.
 

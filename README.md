@@ -225,9 +225,8 @@ Yıldıza ya da Ctrl+D'ye basarak bir sözcüğü sabitleyin. Sabitlenenler ve s
 ### Çevrim dışı sözlük ve günlük denetim
 
 Tam maddeler sunucudan Sözlük'ün kendisi tarafından indirilir: TDK'nin yeni arayüzünün yanıtları
-(`gtsy.sqlite`, `/gts-yeni`) ve, yenisi tamamlanana kadar, eski olanlar (`gts.sqlite`, `/gts`).
-Bir sözcük yenisinde varsa oradan, yoksa eskisinden okunur; iki dosya tek bir madde modeline
-çevrilir, bu yüzden yalnızca eskisinde olan bir sözcük de aynı görünür. Ayarlar
+(`gtsy.sqlite`, `/gts-yeni`). Eski arayüzün dosyası (`gts.sqlite`, `/gts`) artık yayımlanmaz ve
+okunmaz; eski bir sürümden kalmışsa açılışta silinir. Ayarlar
 sekmesinde indirilen madde sayısı, bulunanlar ve bulunamayanlar görünür; **"Günde bir kez denetle,
 yenisi varsa indir"** anahtarı ve **"Şimdi denetle"** düğmesi vardır. Ayrıntılar
 [Nasıl çalışır](#nasıl-çalışır) bölümünde.
@@ -237,8 +236,8 @@ yenisi varsa indir"** anahtarı ve **"Şimdi denetle"** düğmesi vardır. Ayrı
 ### `/gts-yeni` ile gelenler
 
 - **Anlamlar söz türüne göre gruplanır** (isim, sıfat…): tür bir başlık olur, anlam satırlarında
-  yinelenmez. Numaralar maddede baştan sona sürer. Yalnızca eski dosyada olan bir sözcükte
-  gruplar yoktur; madde eskisi gibi görünür.
+  yinelenmez. Numaralar maddede baştan sona sürer. TDK'nin kaldırdığı bir maddenin son hâli
+  (`replaced.sqlite`) eski biçimdedir; onda gruplar yoktur, madde eskisi gibi görünür.
 - **TDK'nin kendi eş ve karşıt anlamlıları** anlamın altında "Eş anlamlı: …" ve "Karşıt anlamlı: …"
   satırlarıdır. İkisi de yan bölmedeki **"Alt yazı için"** kutusuna girer: eş anlamlılar, anlam
   metinlerinden çıkarılanlarla birlikte üstte; karşıt anlamlılar bir çizginin altında, "Karşıt
@@ -257,8 +256,8 @@ GTS maddelerinde başlığın yanında (birden çok madde varsa her maddenin ad�
 **hoparlör** düğmesi vardır; kopyala düğmesinin boyunda ve renginde, üzerine gelince aynı vurguyla.
 Tıklayınca TDK'nin sesi (`https://api.sozluk.gov.tr/ses/<seskod>.wav`) indirilir ve çalınır; dosya
 `.wav` adını taşısa da MP3'tür, bu yüzden türü baytlarına bakılarak anlaşılır. `seskod` `gtsy.sqlite`'ten ya
-da canlı bir `/gts-yeni` yanıtından gelir; TDK vermemişse düğme gösterilmez. Yalnızca eski dosyada
-olan bir maddenin `seskod`'u yoktur: düğme görünür ve ilk tıklamada o sözcük için tek bir
+da canlı bir `/gts-yeni` yanıtından gelir; TDK vermemişse düğme gösterilmez. Eski biçimdeki bir
+maddenin (`replaced.sqlite`) `seskod`'u yoktur: düğme görünür ve ilk tıklamada o sözcük için tek bir
 `/gts-yeni` isteği yapılır (yalnızca tıklamayla; yanıt saklanır, TDK'de ses yoksa düğme kalkar).
 Öbür sözlükler maddelerindeki eski üçgen de aynı hoparlörle değişti.
 
@@ -404,30 +403,30 @@ seçilir; sağ tık **Kes, Kopyala, Yapıştır, Tümünü seç** menüsünü a�
 
 ### Sunucudan neler inip ne zaman
 
-Beş dosya vardır; hepsi isteğe bağlıdır ve uygulama onları **yalnızca okur**:
+Dört dosya vardır; hepsi isteğe bağlıdır ve uygulama onları **yalnızca okur**:
 
 | Dosya | İçeriği |
 |---|---|
 | `gtsy.sqlite` | TDK'nin güncel sözlüğü, yeni arayüzün (`/gts-yeni`) biçiminde; herkese, öbür anahtardan bağımsız indirilir. Sunucudaki tarama yenilenirken `status.json`'daki `gtsy.complete` yanlıştır. |
-| `gts.sqlite` | TDK'nin güncel sözlüğü, eski (`/gts`) biçimde. `gtsy.sqlite` tamamlanana kadar sözcük başına yedek olarak okunur; sonra silinir. |
-| `replaced.sqlite` | TDK'nin 2026-11-28'den beri değiştirdiği ya da kaldırdığı maddeler ("TDK'de artık yok" uyarısı ve Değişiklikler notları). |
+| `replaced.sqlite` | TDK'nin 2026-11-28'den beri değiştirdiği ya da kaldırdığı maddeler ("TDK'de artık yok" uyarısı ve Değişiklikler notları), eski (`/gts`) biçimde. |
 | `history.sqlite` | Tam kopyalardan alınan eski sürümler, yazım değişiklikleri ve ayrı bir tabloda Wayback gözlemleri. Sunucuda `tools/build-history.py` ile üretilir. Yeni dosya eski Sözlük sürümlerinde de okunur; yeni Sözlük, sayfa ve kopyaları karıştıran eski arşivden not üretmez. |
 | `ozel.sqlite` | TDK'nin on özel sözlüğü ve iki tarihî derleme. Yalnızca anahtar açıkken, öteki dosyalardan sonra indirilir. |
 
 Sözlük açılırken ve açık kaldığı sürece günde en çok bir kez (Ayarlar'daki "Günde bir kez
 denetle" anahtarı açıkken) sunucunun `status.json` dosyasına bakar. Bir dosya, ancak sunucudaki
 kopyanın SHA-256 sağlaması değişmişse indirilir; indirilen dosya açılıp denetlenir ve ancak
-sağlam çıkarsa yerine konur (eski `gts.sqlite`, `gts.sqlite.prev` olarak kalır; `gtsy.sqlite` bellek
-yerine dosyaya açılır, kendi dosyalarından başkasına dokunulmaz). Otomatik bir
+sağlam çıkarsa yerine konur (`gtsy.sqlite` bellek yerine dosyaya açılır, kendi dosyalarından
+başkasına dokunulmaz). Otomatik bir
 denetim başarısız olursa bir sonrakisi altı saat bekler; "Şimdi denetle" düğmesi hemen çalışır.
 Geçmiş dosyalarının veya `ozel.sqlite` dosyasının bir hatası öteki sözlük dosyalarını etkilemez.
 `ozel.sqlite.gz` bellek yerine dosyaya açılır ve açılmış dosyanın 1 GiB'ı aşmasına izin verilmez.
 `--demo` ile kendiliğinden hiçbir şey indirilmez.
 
-**Göç.** `status.json`'daki `gtsy.complete` doğru olduğunda ve `gtsy.sqlite` kurulup açıldığında
-(ilk bir kaydı okunur), Sözlük yerel `gts.sqlite` dosyasını ve `.prev`, `.new`, `.download` ile
-kayıt dosyalarını siler; `replaced.sqlite` kalır. `gtsy.sqlite` kurulmadan
-önce hiçbir şey silinmez, tamamlandıktan sonra eski dosya bir daha indirilmez.
+**Göç.** Eski sözlük dosyası (`gts.sqlite`) indirilmez ve okunmaz. Sözlük her açılışta eski bir
+sürümden kalan `gts.sqlite`, `.prev`, `.new` ve `.new.json` dosyalarını, `gts-snapshot.json`
+kaydını ve `live-cache.sqlite`'taki eski arayüzün yanıtlarını (`gts` tablosu) siler; yarım kalmış
+`gts.sqlite.download` öbür yarım indirmelerle birlikte temizlenir. `replaced.sqlite` kalır.
+`status.json`'dan yalnızca `gtsy` bloğu okunur; üst düzeydeki `sha256` ve `counts` eski dosyanındır.
 
 ### Uygulamanın yazdıkları
 
@@ -444,17 +443,16 @@ ve öbür sözlüklerin özel API'sinden alınan yanıtlar ayrı tablolarda).
 | macOS | `~/Library/Application Support/sozluk` |
 | Linux | `~/.local/share/sozluk` (`$XDG_DATA_HOME/sozluk`) |
 
-`gts.sqlite` sırayla `$SOZLUK_DB`'de, programın yanında ve veri klasöründe; `gtsy.sqlite` aynı
-sırayla `$SOZLUK_GTSY_DB`'de; `history.sqlite`
+`gtsy.sqlite` sırayla `$SOZLUK_GTSY_DB`'de, programın yanında ve veri klasöründe; `history.sqlite`
 sırayla `$SOZLUK_HISTORY`'de, veri klasöründe ve programın yanında aranır.
 
 ### Madde listesi ve tarama
 
 - Madde listesi: `data/gts-headwords.txt` (sozluk.gov.tr/data/autocomplete.json, 2026-11-27);
   programın içine gömülüdür, bu yüzden arama dosyasız ve ağsız çalışır.
-- Tam maddeler: `tools/tdk-crawl.py` taramasının `gts.sqlite` dosyası, salt okunur açılır;
-  bu yüzden tarama sürerken de okunabilir. Tarama birkaç makineye bölünebilir (`--shard i/n`);
-  parçalar `--merge` ile birleşir.
+- Tam maddeler: sunucudaki taramanın `gtsy.sqlite` dosyası (`/gts-yeni`), salt okunur açılır.
+- `tools/tdk-crawl.py` eski `/gts` arayüzünü tarar (`gts.sqlite`); uygulama bu dosyayı artık okumaz.
+  Tarama birkaç makineye bölünebilir (`--shard i/n`); parçalar `--merge` ile birleşir.
 
 ### Geçmiş arşivini çevrim dışı denetleme
 
@@ -465,14 +463,13 @@ uygulamanın veri klasöründeki dosyayı değiştirmeyin; aşağıdaki örnek a
 ```sh
 python -I -X utf8 tools/build-history.py --no-wayback --offline --cache KOPYALAR --out history.sqlite
 python -I -X utf8 -m unittest discover -s tests -p "test_history_*.py"
-python -X utf8 tools/history-gate.py --gtsy gtsy-kopya.sqlite --gts gts-kopya.sqlite --history history.sqlite \
+python -X utf8 tools/history-gate.py --gtsy gtsy-kopya.sqlite --history history.sqlite \
   --published eski-yayin.sqlite --quick eski-yayinin-kopya-yapimi.sqlite --cache KOPYALAR --out denetim \
   --replaced replaced-kopya.sqlite
 ```
 
-Yayın denetimi Rust 1.100.0 ile uygulamanın kendi not kodunu, sözlük dosyalarını uygulamanın okuduğu
-sırayla (önce `gtsy.sqlite`, sonra varsa eski `gts.sqlite`) okuyarak çalıştırır; `gtsy.sqlite`
-tamamlanınca istemciler eski dosyayı siler, o zaman yalnızca `--gtsy` verilir. `gate-report.md`
+Yayın denetimi Rust 1.100.0 ile uygulamanın kendi not kodunu, uygulamanın okuduğu sözlük dosyasını
+(`gtsy.sqlite`) okuyarak çalıştırır. `gate-report.md`
 sonuçları, `old-app-diff.jsonl` eski uygulamanın not farklarını, `sample-50-per-kind.md` ise
 her türden sabit tohumla seçilen 50 görünür notu ("eklendi" ve "eklendi ya da baştan yazıldı" notları yalnızca birden çok anlamlı maddelerden), güncel ve eski metinleriyle verir. Gerçek
 sayfa/liste gözlemleri olmadan tarih daraltma yalnızca test verisiyle doğrulanır. Yayın için
@@ -547,8 +544,8 @@ ona devredilir.
 
 Öbür sözlüklerin çevrim dışı demosu için `python tools/ozel-fixture.py <geçici-klasör>` ile örnek
 dosyaları üretin. `--sample <ozel.sqlite>` verirseniz gerçek örnek dosya geçici klasöre kopyalanır;
-asıl dosya değişmez. Windows'ta `LOCALAPPDATA`'yı bu klasöre, `SOZLUK_DB`'yi altındaki
-`sozluk/gts.sqlite` dosyasına yöneltin ve `sozluk --demo --demo-ozel --full --word kalem` çalıştırın.
+asıl dosya değişmez. Windows'ta `LOCALAPPDATA`'yı bu klasöre, `SOZLUK_GTSY_DB`'yi altındaki
+`sozluk/gtsy.sqlite` dosyasına yöneltin ve `sozluk --demo --demo-ozel --full --word kalem` çalıştırın.
 `--demo-ozel-pending` eksik bir söz için beklemeyi, `--demo-ozel-progress` Ayarlar'daki örnek
 indirme ilerlemesini ağsız gösterir. Yalnızca demoda, `--demo-shot <yol.png>` açılan pencerenin
 görüntüsünü dosyaya yazar ve pencereyi kapatır. `--demo-action settings-tab-N` Ayarlar'da Tab'a N kez basar (odak halkasının

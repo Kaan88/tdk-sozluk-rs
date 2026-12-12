@@ -169,7 +169,7 @@ pub enum Msg {
         Result<Vec<serde_json::Value>, ozel::LiveError>,
     ),
     OzelAudioFailed,
-    /// The answer to the one request a speaker click makes for an entry of the old file: the
+    /// The answer to the one request a speaker click makes for an entry of the old shape: the
     /// word, the entry's number, and the live answer.
     GtsAudio(String, String, Result<Option<String>, String>),
     /// From the updater's threads.
@@ -237,8 +237,6 @@ pub struct Sozluk {
     pub live_blocked_until: Option<Instant>,
     /// The speakers: the codes known and the request awaited.
     pub audio: crate::dict::AudioDesk,
-    /// The new dictionary could not be fetched: why, for the Settings card.
-    pub gtsy_error: Option<String>,
 
     pub check_field: TextField,
     pub check_text: String,
@@ -447,12 +445,11 @@ impl Sozluk {
             .filter(|_| !crate::prefs::DEMO.load(std::sync::atomic::Ordering::Relaxed))
         {
             ozel::sweep_audio_files();
-            download::install_pending(d);
+            download::install_extra_pending(d, &download::GTSY);
             download::install_extra_pending(d, &download::REPLACED);
             download::install_extra_pending(d, &download::HISTORY);
-            // The new dictionary, and the end of the old one once it is complete.
-            download::install_extra_pending(d, &download::GTSY);
-            download::retire_old(d);
+            // What an older version left of the old dictionary, which nothing reads any more.
+            download::remove_old(d);
             download::clean_startup(d);
             if prefs.ozel {
                 download::install_extra_pending(d, &download::OZEL);
@@ -492,7 +489,6 @@ impl Sozluk {
             live_detail: false,
             live_blocked_until: None,
             audio: crate::dict::AudioDesk::default(),
-            gtsy_error: None,
             check_field: undoable_field(),
             check_text: String::new(),
             check_tokens: Vec::new(),
@@ -668,7 +664,7 @@ impl Sozluk {
         self.store = Store::open(self.data_dir.as_deref());
         self.counts = self.store.crawl_counts();
         self.cache_n = self.store.cache_count();
-        self.dict_installed = self.data_dir.as_deref().and_then(download::installed_any);
+        self.dict_installed = self.data_dir.as_deref().and_then(download::installed);
     }
 
     fn dict_is_due(&self, missing: bool) -> bool {
@@ -719,15 +715,13 @@ impl Sozluk {
     /// the database is closed, swapped and opened again.
     fn dict_event(&mut self, cx: &mut Cx<'_, Msg>, e: download::Event) {
         match &e {
-            download::Event::GtsyFailed(why) => {
-                self.gtsy_error = Some(why.clone());
-                cx.request_redraw_all();
-                return;
-            }
-            download::Event::Checking => self.gtsy_error = None,
             download::Event::Ready(_) => {
+                // Windows does not rename a file SQLite has open.
                 self.store = Store::closed();
-                let done = self.data_dir.as_deref().map(download::install);
+                let done = self
+                    .data_dir
+                    .as_deref()
+                    .map(|d| download::install_extra(d, &download::GTSY));
                 self.reload_extras();
                 self.refresh_counts();
                 if let Some(w) = self.current.clone() {
@@ -973,8 +967,6 @@ impl Sozluk {
             // Windows does not rename a file SQLite has open.
             self.store = Store::closed();
             let _ = download::install_extra(&dir, &download::GTSY);
-            // Never before the new file is in place; then the old one goes.
-            download::retire_old(&dir);
             self.refresh_counts();
             if let Some(w) = self.current.clone() {
                 self.lookup = self.store.lookup(&w);
@@ -1046,7 +1038,7 @@ impl Sozluk {
         (self.removed.is_none() || !e.audio.is_empty()) && self.audio.shown(e)
     }
 
-    /// A click on an entry's speaker. An entry with a code plays it; one of the old file makes
+    /// A click on an entry's speaker. An entry with a code plays it; one of the old shape makes
     /// one request to `/gts-yeni` for its word (only a click does), then plays.
     fn gts_audio(&mut self, cx: &mut Cx<'_, Msg>, i: usize) {
         if crate::prefs::DEMO.load(Ordering::Relaxed) {

@@ -51,11 +51,11 @@ fn note(n: &Note) -> Value {
     row
 }
 
-/// The words a crawl database answers, as `table` holds them.
-fn answered(path: &Path, table: &str) -> BTreeSet<String> {
+/// The words `gtsy.sqlite` answers.
+fn answered(path: &Path) -> BTreeSet<String> {
     let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     let mut st = c
-        .prepare(&format!("SELECT word FROM {table} WHERE status = 'ok'"))
+        .prepare("SELECT word FROM gtsy WHERE status = 'ok'")
         .unwrap();
     st.query_map([], |r| r.get(0))
         .unwrap()
@@ -63,54 +63,40 @@ fn answered(path: &Path, table: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// Which file answers `w`, and its JSON, as `Store::lookup` reads them: the new one first, then
-/// the old one, the first with entries.
-fn source(files: &[(&'static str, Option<Connection>)], w: &str) -> Option<(&'static str, String)> {
-    files.iter().find_map(|(table, c)| {
-        let data: Vec<u8> = c
-            .as_ref()?
-            .query_row(
-                &format!("SELECT data FROM {table} WHERE word = ?1 AND status = 'ok'"),
-                [w],
-                |r| r.get(0),
-            )
-            .ok()?;
-        let json = inflate(&data)?;
-        parse(&json)
-            .is_some_and(|es| !es.is_empty())
-            .then_some((*table, json))
-    })
+/// The file's answer to `w`, as `Store::lookup` reads it: its JSON when it has entries.
+fn source(file: &Connection, w: &str) -> Option<String> {
+    let data: Vec<u8> = file
+        .query_row(
+            "SELECT data FROM gtsy WHERE word = ?1 AND status = 'ok'",
+            [w],
+            |r| r.get(0),
+        )
+        .ok()?;
+    let json = inflate(&data)?;
+    parse(&json)
+        .is_some_and(|es| !es.is_empty())
+        .then_some(json)
 }
 
 #[test]
-#[ignore = "offline release gate; requires SOZLUK_AUDIT_HISTORY, SOZLUK_AUDIT_OUT and SOZLUK_AUDIT_GTSY or SOZLUK_AUDIT_GTS"]
+#[ignore = "offline release gate; requires SOZLUK_AUDIT_HISTORY, SOZLUK_AUDIT_OUT and SOZLUK_AUDIT_GTSY"]
 fn dump_history() {
     let _language = lang::hold(Lang::Tr);
     let arg = |name| PathBuf::from(std::env::var_os(name).expect(name));
     let h = History::open_path(&arg("SOZLUK_AUDIT_HISTORY")).expect("lineage archive");
-    // The dictionary files as the app has them: `gtsy.sqlite` first, the old `gts.sqlite` while
-    // it is still there (a client deletes it once the new file is complete).
-    let gtsy = std::env::var_os("SOZLUK_AUDIT_GTSY").map(PathBuf::from);
-    let gts = std::env::var_os("SOZLUK_AUDIT_GTS").map(PathBuf::from);
-    assert!(
-        gtsy.is_some() || gts.is_some(),
-        "SOZLUK_AUDIT_GTSY or SOZLUK_AUDIT_GTS"
-    );
-    let open = |p: &Option<PathBuf>| {
-        p.as_ref()
-            .map(|p| Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap())
-    };
+    // The dictionary as the app has it: `gtsy.sqlite`.
+    let gtsy = arg("SOZLUK_AUDIT_GTSY");
+    let open = || Connection::open_with_flags(&gtsy, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     // A cache of live answers, as the app keeps one: the file's row is the one shown and dated,
     // and a cache row with another date must not blank it.
     let cache = Connection::open_in_memory().unwrap();
     cache
         .execute_batch(
-            "CREATE TABLE gts(word TEXT PRIMARY KEY, status TEXT, json TEXT, fetched TEXT);
-             CREATE TABLE gtsy(word TEXT PRIMARY KEY, status TEXT, json TEXT, fetched TEXT)",
+            "CREATE TABLE gtsy(word TEXT PRIMARY KEY, status TEXT, json TEXT, fetched TEXT)",
         )
         .unwrap();
-    let store = Store::from_connections(open(&gtsy), open(&gts), Some(cache));
-    let files = [("gtsy", open(&gtsy)), ("gts", open(&gts))];
+    let store = Store::from_connections(Some(open()), Some(cache));
+    let file = open();
     // `replaced.sqlite` as the app has it, when its folder is given.
     let replaced =
         std::env::var_os("SOZLUK_AUDIT_DATA").and_then(|d| Replaced::open(Some(Path::new(&d))));
@@ -120,18 +106,11 @@ fn dump_history() {
         Lookup::Found(es) => es,
         _ => Vec::new(),
     };
-    let mut words = BTreeSet::new();
-    if let Some(p) = &gtsy {
-        words.extend(answered(p, "gtsy"));
-    }
-    if let Some(p) = &gts {
-        words.extend(answered(p, "gts"));
-    }
-    for w in words {
+    for w in answered(&gtsy) {
         let Lookup::Found(es) = store.lookup(&w) else {
             continue;
         };
-        let (from, json) = source(&files, &w).unwrap_or_default();
+        let (from, json) = source(&file, &w).map_or(("", String::new()), |j| ("gtsy", j));
         // The answer was also seen live and cached, with today's date: the file's date stays.
         store.remember(&w, Some(&json));
         let observed = store.observed_at(&w);

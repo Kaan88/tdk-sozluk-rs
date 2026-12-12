@@ -54,10 +54,12 @@ def build(profile, sample=None):
         ("Yontma işlerinde kullanılan ucu sivri veya keskin araç", "Taşçı kalemi."),
         ("Bir listede, bir hesapta sıra ile yazılmış maddelerden her biri", "Beş kalem ilaç."),
     ]
-    gts = sqlite3.connect(dest / "gts.sqlite")
+    # The dictionary as the app reads it (`gtsy.sqlite`); the answers are in the old `/gts` shape,
+    # which the app's parser reads too.
+    gts = sqlite3.connect(dest / "gtsy.sqlite")
     with gts:
-        gts.execute("CREATE TABLE gts(word TEXT PRIMARY KEY, status TEXT, data BLOB, fetched TEXT)")
-        gts.execute("INSERT INTO gts VALUES (?,?,?,?)", (
+        gts.execute("CREATE TABLE gtsy(word TEXT PRIMARY KEY, status TEXT, data BLOB, fetched TEXT)")
+        gts.execute("INSERT INTO gtsy VALUES (?,?,?,?)", (
             "kalem", "ok", packed([{
                 "madde": "kalem", "lisan": "Arapça ḳalem", "telaffuz": "Arapça ḳalem",
                 "anlamlarListe": [{"anlam": a, "orneklerListe": [{"ornek": example}],
@@ -71,19 +73,20 @@ def build(profile, sample=None):
                 {"anlam": {"akım": "Akma işi.", "havaalanı": "Uçakların kalkıp indiği yer.",
                            "hala": "Babanın kız kardeşi.", "kâğıt": "Yazı yazmaya yarayan yaprak."}[word]},
             ]}]
-            gts.execute("INSERT INTO gts VALUES (?,?,?,?)",
+            gts.execute("INSERT INTO gtsy VALUES (?,?,?,?)",
                         (word, "ok" if answer else "notfound", packed(answer), DATE))
-        gts.execute("INSERT INTO gts VALUES (?,?,?,?)", ("defter", "ok", packed([{
+        gts.execute("INSERT INTO gtsy VALUES (?,?,?,?)", ("defter", "ok", packed([{
             "madde": "defter", "anlamlarListe": [{"anlam": "Yazı yazmak için bir araya getirilmiş kâğıt yaprakları."}],
         }]), DATE))
-        gts.execute("INSERT INTO gts VALUES (?,?,?,?)", ("cetvel", "ok", packed([{
+        gts.execute("INSERT INTO gtsy VALUES (?,?,?,?)", ("cetvel", "ok", packed([{
             "madde": "cetvel", "anlamlarListe": [{"anlam": "Düz çizgi çizmeye yarayan araç."}],
         }]), DATE))
-        gts.execute("INSERT INTO gts VALUES (?,?,?,?)", ("Işıl", "notfound", packed([]), DATE))
+        gts.execute("INSERT INTO gtsy VALUES (?,?,?,?)", ("Işıl", "notfound", packed([]), DATE))
     gts.close()
-    (dest / "gts-snapshot.json").write_text(raw({
-        "sha256": sha(dest / "gts.sqlite"),
-        "written": DATE,
+    (dest / "gtsy-snapshot.json").write_text(raw({
+        "sha256": sha(dest / "gtsy.sqlite"),
+        "newest_fetch": DATE,
+        "complete": True,
     }), encoding="utf-8")
 
     if sample is not None:

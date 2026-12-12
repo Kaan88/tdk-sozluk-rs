@@ -1,10 +1,11 @@
 //! The headword index (built into the program) and the full entries (TDK's own answers, kept in
-//! SQLite: the crawl's `gtsy.sqlite` (TDK's `/gts-yeni`) and, until that is complete, the older
-//! `gts.sqlite` (`/gts`) per word, both read-only, and this app's cache of live answers).
+//! SQLite: the crawl's `gtsy.sqlite` (TDK's `/gts-yeni`), read-only, and this app's cache of live
+//! answers from the same endpoint).
 //!
-//! Both answers' shapes become one [`Entry`] model: [`parse`] reads either, so nothing else in the
-//! program knows which file a word came from, except [`Entry::legacy`] (the old shape has no
-//! `seskod`, the audio code).
+//! [`parse`] reads `/gts-yeni`'s shape and the old `/gts` one into one [`Entry`] model: the old
+//! shape is still what `replaced.sqlite` keeps (the entries TDK replaced or removed). Nothing else
+//! in the program knows which shape an entry came in, except [`Entry::legacy`] (the old shape has
+//! no `seskod`, the audio code).
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -615,14 +616,11 @@ pub enum Lookup {
     Missing,
 }
 
-/// The databases, read-only: `gtsy.sqlite` (TDK's `/gts-yeni`, the crawl being redone) and the
-/// older `gts.sqlite` (`/gts`, the fallback per word until the new one is complete); and this
-/// app's cache of live answers (read-write).
+/// The databases: `gtsy.sqlite` (TDK's `/gts-yeni`, the crawl's), read-only, and this app's cache
+/// of live answers (read-write).
 pub struct Store {
     gtsy: Option<Connection>,
     pub gtsy_path: Option<PathBuf>,
-    crawl: Option<Connection>,
-    pub crawl_path: Option<PathBuf>,
     cache: Option<Connection>,
     pub cache_path: Option<PathBuf>,
 }
@@ -640,33 +638,21 @@ pub(crate) fn inflate(blob: &[u8]) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// Where a crawl database called `name` may be: `$<var>`, beside the program, in the app's data
-/// folder.
-fn find_db(var: &str, name: &str, data_dir: Option<&Path>) -> Option<PathBuf> {
+/// Where `gtsy.sqlite` may be: `$SOZLUK_GTSY_DB`, beside the program, in the app's data folder.
+pub fn find_gtsy_db(data_dir: Option<&Path>) -> Option<PathBuf> {
     let mut c: Vec<PathBuf> = Vec::new();
-    if let Ok(p) = std::env::var(var) {
+    if let Ok(p) = std::env::var("SOZLUK_GTSY_DB") {
         c.push(PathBuf::from(p));
     }
     if let Ok(exe) = std::env::current_exe()
         && let Some(d) = exe.parent()
     {
-        c.push(d.join(name));
+        c.push(d.join("gtsy.sqlite"));
     }
     if let Some(d) = data_dir {
-        c.push(d.join(name));
+        c.push(d.join("gtsy.sqlite"));
     }
     c.into_iter().find(|p| p.is_file())
-}
-
-/// Where the crawl's old `gts.sqlite` may be: `$SOZLUK_DB`, beside the program, in the app's data
-/// folder.
-pub fn find_crawl_db(data_dir: Option<&Path>) -> Option<PathBuf> {
-    find_db("SOZLUK_DB", "gts.sqlite", data_dir)
-}
-
-/// Where `gtsy.sqlite` may be: `$SOZLUK_GTSY_DB`, beside the program, in the app's data folder.
-pub fn find_gtsy_db(data_dir: Option<&Path>) -> Option<PathBuf> {
-    find_db("SOZLUK_GTSY_DB", "gtsy.sqlite", data_dir)
 }
 
 fn open_read_only(path: &Option<PathBuf>) -> Option<Connection> {
@@ -697,42 +683,24 @@ fn read_row(row: Option<(String, Option<String>)>, w: &str) -> Option<Got> {
     }
 }
 
-/// Whether the old file is given up in `dir`, for the new file the store will open (`gtsy`): the
-/// data folder's own is complete and reads. The record describes that file: another one (the
-/// environment's, the one beside the program) leaves the old file in use.
-fn old_is_retired_for(gtsy: Option<&Path>, dir: &Path) -> bool {
-    gtsy == Some(dir.join("gtsy.sqlite").as_path()) && crate::download::old_is_retired(dir)
-}
-
 impl Store {
     pub fn open(data_dir: Option<&Path>) -> Store {
-        // With the new file complete and readable, the old one is not a fallback any more,
-        // wherever it is. The record describes the data folder's file: another one (the
-        // environment's, the one beside the program) leaves the old file in use.
-        let gtsy = find_gtsy_db(data_dir);
-        let retired = data_dir.is_some_and(|d| old_is_retired_for(gtsy.as_deref(), d));
         Store::open_at(
-            gtsy,
-            find_crawl_db(data_dir).filter(|_| !retired),
+            find_gtsy_db(data_dir),
             data_dir.map(|d| d.join("live-cache.sqlite")),
         )
     }
 
     /// A store over these files.
-    pub fn open_at(
-        gtsy_path: Option<PathBuf>,
-        crawl_path: Option<PathBuf>,
-        cache_path: Option<PathBuf>,
-    ) -> Store {
+    pub fn open_at(gtsy_path: Option<PathBuf>, cache_path: Option<PathBuf>) -> Store {
         let gtsy = open_read_only(&gtsy_path);
-        let crawl = open_read_only(&crawl_path);
         let cache = cache_path.as_ref().and_then(|p| {
             let _ = std::fs::create_dir_all(p.parent()?);
             let c = Connection::open(p).ok()?;
-            // `gts` holds the answers of the old endpoint (kept working); `gtsy` the new one's.
+            // `/gts-yeni`'s answers. (An older version kept the old endpoint's in `gts`, which
+            // `download::remove_old` drops at start.)
             c.execute_batch(
-                "CREATE TABLE IF NOT EXISTS gts(word TEXT PRIMARY KEY, status TEXT, json TEXT, fetched TEXT);
-                 CREATE TABLE IF NOT EXISTS gtsy(word TEXT PRIMARY KEY, status TEXT, json TEXT, fetched TEXT)",
+                "CREATE TABLE IF NOT EXISTS gtsy(word TEXT PRIMARY KEY, status TEXT, json TEXT, fetched TEXT)",
             )
             .ok()?;
             Some(c)
@@ -740,8 +708,6 @@ impl Store {
         Store {
             gtsy,
             gtsy_path,
-            crawl,
-            crawl_path,
             cache,
             cache_path,
         }
@@ -749,16 +715,10 @@ impl Store {
 
     /// A store over given connections, for the offline release gate and the tests.
     #[cfg(test)]
-    pub(crate) fn from_connections(
-        gtsy: Option<Connection>,
-        crawl: Option<Connection>,
-        cache: Option<Connection>,
-    ) -> Store {
+    pub(crate) fn from_connections(gtsy: Option<Connection>, cache: Option<Connection>) -> Store {
         Store {
             gtsy,
             gtsy_path: None,
-            crawl,
-            crawl_path: None,
             cache,
             cache_path: None,
         }
@@ -770,8 +730,6 @@ impl Store {
         Store {
             gtsy: None,
             gtsy_path: None,
-            crawl: None,
-            crawl_path: None,
             cache: None,
             cache_path: None,
         }
@@ -780,19 +738,19 @@ impl Store {
     /// Gives back the page caches of the databases, for a window that is out of sight. The
     /// next lookup reads its pages again.
     pub fn release_memory(&self) {
-        for c in [&self.gtsy, &self.crawl, &self.cache].into_iter().flatten() {
+        for c in [&self.gtsy, &self.cache].into_iter().flatten() {
             shrink(c);
         }
     }
 
-    /// Whether an offline dictionary (either file) is open.
+    /// Whether the offline dictionary is open.
     pub fn has_crawl(&self) -> bool {
-        self.gtsy.is_some() || self.crawl.is_some()
+        self.gtsy.is_some()
     }
 
-    /// The file the Database tab names: the new one when there is one.
+    /// The file the Database tab names.
     pub fn crawl_file(&self) -> Option<&PathBuf> {
-        self.gtsy_path.as_ref().or(self.crawl_path.as_ref())
+        self.gtsy_path.as_ref()
     }
 
     /// One row of a crawl table or the cache: (status, the answer's text). The crawl's answers
@@ -824,17 +782,13 @@ impl Store {
     /// The entries for one headword. TDK's search ignores circumflexes, so `hala` brings `hâlâ`
     /// too: only the entries spelled as asked are kept, unless none are.
     ///
-    /// The word is looked for in `gtsy.sqlite`, then in the old `gts.sqlite`, then in the cache of
-    /// live answers (the new endpoint's, then the old one's). The first that has entries wins, so a
-    /// word the new file does not have yet is still answered from the old one; a word no file has
-    /// entries for but one says TDK has none is not found.
+    /// The word is looked for in `gtsy.sqlite`, then in the cache of live answers. The first that
+    /// has entries wins; a word neither has entries for but one says TDK has none is not found.
     pub fn lookup(&self, w: &str) -> Lookup {
         let mut none = false;
         let rows = [
             Store::in_db(self.gtsy.as_ref(), "gtsy", "data", w),
-            Store::in_db(self.crawl.as_ref(), "gts", "data", w),
             Store::in_db(self.cache.as_ref(), "gtsy", "json", w),
-            Store::in_db(self.cache.as_ref(), "gts", "json", w),
         ];
         for row in rows {
             match read_row(row, w) {
@@ -854,24 +808,17 @@ impl Store {
     /// crawl's when both databases have the word.
     pub fn observed_at(&self, word: &str) -> String {
         // The sources in the order `lookup` reads them; the first that has entries is the answer.
-        let sources = [
-            (self.gtsy.as_ref(), "gtsy", "data"),
-            (self.crawl.as_ref(), "gts", "data"),
-            (self.cache.as_ref(), "gtsy", "json"),
-            (self.cache.as_ref(), "gts", "json"),
-        ];
-        for (db, table, column) in sources {
-            let row = Store::in_db(db, table, column, word);
+        let sources = [(self.gtsy.as_ref(), "data"), (self.cache.as_ref(), "json")];
+        for (db, column) in sources {
+            let row = Store::in_db(db, "gtsy", column, word);
             if !matches!(read_row(row, word), Some(Got::Found(_))) {
                 continue;
             }
             // A file without a date leaves the note with no upper year, not a wrong one.
             let fetched = db.and_then(|c| {
-                c.query_row(
-                    &format!("SELECT fetched FROM {table} WHERE word = ?1"),
-                    [word],
-                    |r| r.get::<_, String>(0),
-                )
+                c.query_row("SELECT fetched FROM gtsy WHERE word = ?1", [word], |r| {
+                    r.get::<_, String>(0)
+                })
                 .ok()
             });
             return observed_date(fetched, None);
@@ -916,18 +863,8 @@ impl Store {
         Some(out)
     }
 
-    /// Counts of the offline dictionary: the old file's while it is there (it answers every word
-    /// until the new one is complete), else the new one's: (found, not found, to retry).
+    /// Counts of the offline dictionary: (found, not found, to retry).
     pub fn crawl_counts(&self) -> Option<(u64, u64, u64)> {
-        match (&self.crawl, &self.gtsy) {
-            (Some(c), _) => Store::counts_of(c, "gts"),
-            (None, Some(g)) => Store::counts_of(g, "gtsy"),
-            _ => None,
-        }
-    }
-
-    /// Counts in `gtsy.sqlite`.
-    pub fn gtsy_counts(&self) -> Option<(u64, u64, u64)> {
         Store::counts_of(self.gtsy.as_ref()?, "gtsy")
     }
 
@@ -935,13 +872,9 @@ impl Store {
         self.cache
             .as_ref()
             .and_then(|c| {
-                c.query_row(
-                    "SELECT (SELECT COUNT(*) FROM gts) + (SELECT COUNT(*) FROM gtsy)",
-                    [],
-                    |r| r.get::<_, i64>(0),
-                )
-                .ok()
-                .map(|n| n.max(0) as u64)
+                c.query_row("SELECT COUNT(*) FROM gtsy", [], |r| r.get::<_, i64>(0))
+                    .ok()
+                    .map(|n| n.max(0) as u64)
             })
             .unwrap_or(0)
     }
@@ -954,7 +887,7 @@ impl Store {
 pub enum Click {
     /// Play this code.
     Play(String),
-    /// Ask `/gts-yeni` for the word (the entry is of the old file and has no code yet).
+    /// Ask `/gts-yeni` for the word (the entry is of the old shape and has no code yet).
     Ask,
     /// The request for this word is on its way, or TDK has no recording: nothing to do.
     Nothing,
@@ -974,7 +907,7 @@ pub struct AudioDesk {
 
 impl AudioDesk {
     /// Whether the speaker of an entry is shown: when TDK gave a code, or, for an entry of the old
-    /// file (which has none), until an answer said TDK has none.
+    /// shape (which has none), until an answer said TDK has none.
     pub fn shown(&self, e: &Entry) -> bool {
         !e.audio.is_empty()
             || (e.legacy && !e.id.is_empty() && self.codes.get(&e.id).is_none_or(|c| !c.is_empty()))
@@ -1282,18 +1215,11 @@ mod tests {
         d
     }
 
-    /// A store over copies of the real samples: `gtsy.sqlite` (kalem, ali, kaç as `[]`) and the
-    /// old file's rows for kalem, ali, kaç and ev.
-    fn sample_store(dir: &Path, new: bool, old: bool) -> Store {
+    /// A store over a copy of the real sample `gtsy.sqlite` (kalem, ali, kaç as `[]`).
+    fn sample_store(dir: &Path) -> Store {
         let gtsy = dir.join("gtsy.sqlite");
-        let gts = dir.join("gts.sqlite");
         std::fs::copy(fixture("gtsy-sample.sqlite"), &gtsy).unwrap();
-        std::fs::copy(fixture("gts-sample.sqlite"), &gts).unwrap();
-        Store::open_at(
-            new.then_some(gtsy),
-            old.then_some(gts),
-            Some(dir.join("live-cache.sqlite")),
-        )
+        Store::open_at(Some(gtsy), Some(dir.join("live-cache.sqlite")))
     }
 
     fn found(l: Lookup) -> Vec<Entry> {
@@ -1303,17 +1229,31 @@ mod tests {
         }
     }
 
+    /// The old `/gts` answer for `word` in the real sample of the old file (kalem, ali, kaç, ev),
+    /// read as `replaced.sqlite`'s rows are: the shape the old parser is kept for.
     fn old_entries(word: &str) -> Vec<Entry> {
-        let dir = temp(&format!("old-{word}"));
-        let es = found(sample_store(&dir, false, true).lookup(word));
-        let _ = std::fs::remove_dir_all(dir);
+        let c = Connection::open_with_flags(
+            fixture("gts-sample.sqlite"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let data: Vec<u8> = c
+            .query_row(
+                "SELECT data FROM gts WHERE word = ?1 AND status = 'ok'",
+                [word],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let mut es = parse(&inflate(&data).unwrap()).unwrap();
+        keep_asked(&mut es, word);
+        assert!(!es.is_empty(), "{word}");
         es
     }
 
     #[test]
     fn the_new_kalem_reads_like_the_old_one_and_has_more() {
         let dir = temp("kalem");
-        let es = found(sample_store(&dir, true, false).lookup("kalem"));
+        let es = found(sample_store(&dir).lookup("kalem"));
         let old = &old_entries("kalem")[0];
         let new = &es[0];
         assert_eq!(es.len(), 1);
@@ -1360,7 +1300,7 @@ mod tests {
     #[test]
     fn ali_and_ali_stay_two_entries_one_a_proper_noun() {
         let dir = temp("ali");
-        let es = found(sample_store(&dir, true, false).lookup("ali"));
+        let es = found(sample_store(&dir).lookup("ali"));
         let old = old_entries("ali");
         assert_eq!(es.len(), 2);
         assert_eq!(
@@ -1395,50 +1335,44 @@ mod tests {
     }
 
     #[test]
-    fn kac_is_an_empty_list_in_the_new_file_and_the_old_file_answers_it() {
+    fn kac_is_an_empty_list_in_the_new_file_whatever_the_old_one_said() {
         let dir = temp("kac");
-        // The new file alone: TDK's `/gts-yeni` has nothing under it.
-        let only_new = sample_store(&dir, true, false);
-        assert!(matches!(only_new.lookup("kaç"), Lookup::NotFound));
+        // TDK's `/gts-yeni` has nothing under it; the old answer had an entry.
+        let store = sample_store(&dir);
+        assert!(matches!(store.lookup("kaç"), Lookup::NotFound));
         assert_eq!(parse("[]").unwrap().len(), 0);
-        drop(only_new);
-        // With the old file still there, the word it has stays answerable.
-        let both = sample_store(&dir, true, true);
-        let es = found(both.lookup("kaç"));
-        assert!(es[0].legacy);
-        drop(both);
+        assert!(old_entries("kaç")[0].legacy);
+        drop(store);
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn a_word_is_read_from_the_new_file_when_it_is_there_else_from_the_old_one() {
-        let dir = temp("fallback");
-        let store = sample_store(&dir, true, true);
+    fn a_word_is_read_from_the_new_file_only_and_the_old_shape_still_reads() {
+        let dir = temp("new-only");
+        // An old `gts.sqlite` beside the new file is not read, wherever it is.
+        std::fs::copy(fixture("gts-sample.sqlite"), dir.join("gts.sqlite")).unwrap();
+        let store = sample_store(&dir);
         let kalem = found(store.lookup("kalem"));
         assert!(!kalem[0].legacy && !kalem[0].audio.is_empty());
         let ali = found(store.lookup("ali"));
         assert!(ali.iter().all(|e| !e.legacy));
-        // `ev` is only in the old file: still answered, in the same model.
-        let ev = found(store.lookup("ev"));
+        // `ev` is only in the old file: not downloaded.
+        assert!(matches!(store.lookup("ev"), Lookup::Missing));
+        assert!(matches!(store.lookup("zzzz"), Lookup::Missing));
+        drop(store);
+        // The old shape (what `replaced.sqlite` keeps) reads in the same model.
+        let ev = old_entries("ev");
         assert!(ev[0].legacy && ev[0].audio.is_empty());
         assert!(!ev[0].meanings.is_empty() && !ev[0].meanings[0].text.is_empty());
         assert_eq!(ev[0].meanings[0].kind, "");
         assert!(!ev[0].meanings[0].tags.is_empty());
-        // In neither: not downloaded.
-        assert!(matches!(store.lookup("zzzz"), Lookup::Missing));
-        // Without the old file the same word is simply not there.
-        drop(store);
-        assert!(matches!(
-            sample_store(&dir, true, false).lookup("ev"),
-            Lookup::Missing
-        ));
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn live_answers_are_kept_in_the_new_shape_and_old_cached_answers_still_work() {
+    fn live_answers_are_kept_in_the_new_shape_and_old_cached_answers_are_not_read() {
         let dir = temp("cache");
-        let store = Store::open_at(None, None, Some(dir.join("live-cache.sqlite")));
+        let store = Store::open_at(None, Some(dir.join("live-cache.sqlite")));
         let json = std::fs::read_to_string(fixture("gts-yeni-guzel.json")).unwrap();
         assert!(matches!(store.lookup("güzel"), Lookup::Missing));
         store.remember("güzel", Some(&json));
@@ -1450,31 +1384,24 @@ mod tests {
         assert!(matches!(store.lookup("kaç"), Lookup::NotFound));
         store.remember("boş", Some("[]"));
         assert!(matches!(store.lookup("boş"), Lookup::NotFound));
-        // What the old endpoint cached before keeps working.
-        let c = Connection::open(dir.join("live-cache.sqlite")).unwrap();
-        c.execute(
-            "INSERT INTO gts VALUES ('anka', 'ok', ?1, 'x')",
-            [r#"[{"madde":"anka","ozel_mi":"1","birlesikler":"a, b"}]"#],
-        )
-        .unwrap();
-        c.execute("INSERT INTO gts VALUES ('eski', 'notfound', NULL, 'x')", [])
-            .unwrap();
-        drop(c);
-        let anka = found(store.lookup("anka"));
-        assert!(anka[0].legacy && anka[0].proper);
-        assert_eq!(anka[0].compounds, ["a", "b"]);
-        assert!(matches!(store.lookup("eski"), Lookup::NotFound));
-        assert_eq!(store.cache_count(), 5);
+        assert_eq!(store.cache_count(), 3);
         drop(store);
-        // An old cache file without the new table gets it when opened.
+        // What the old endpoint cached in an older version is not read (and not counted) by a
+        // store that finds it before the start-up drops it.
         let old = dir.join("old-cache.sqlite");
         let c = Connection::open(&old).unwrap();
         c.execute_batch(
-            "CREATE TABLE gts(word TEXT PRIMARY KEY, status TEXT, json TEXT, fetched TEXT)",
+            r#"CREATE TABLE gts(word TEXT PRIMARY KEY, status TEXT, json TEXT, fetched TEXT);
+               INSERT INTO gts VALUES ('anka', 'ok', '[{"madde":"anka","ozel_mi":"1"}]', 'x');
+               INSERT INTO gts VALUES ('eski', 'notfound', NULL, 'x');"#,
         )
         .unwrap();
         drop(c);
-        let again = Store::open_at(None, None, Some(old));
+        let again = Store::open_at(None, Some(old));
+        assert!(matches!(again.lookup("anka"), Lookup::Missing));
+        assert!(matches!(again.lookup("eski"), Lookup::Missing));
+        assert_eq!(again.cache_count(), 0);
+        // It gets the new table when opened.
         again.remember("x", Some(r#"[{"madde":"x","seskod":"x1"}]"#));
         assert_eq!(found(again.lookup("x"))[0].audio, "x1");
         drop(again);
@@ -1621,43 +1548,6 @@ mod tests {
         let m = &parse(old).unwrap()[0].meanings[0];
         assert!(m.targets.is_empty());
         assert_eq!(m.text, "► a, A");
-    }
-
-    #[test]
-    fn a_damaged_complete_gtsy_leaves_the_old_file_in_use() {
-        // Fix 1: the store keeps gts.sqlite unless gtsy.sqlite is complete AND reads.
-        let dir = temp("damaged-complete");
-        let gtsy = dir.join("gtsy.sqlite");
-        let bytes = std::fs::read(fixture("gtsy-sample.sqlite")).unwrap();
-        std::fs::copy(fixture("gts-sample.sqlite"), dir.join("gts.sqlite")).unwrap();
-        std::fs::write(&gtsy, &bytes).unwrap();
-        std::fs::write(
-            dir.join("gtsy-snapshot.json"),
-            r#"{"sha256":"aa","complete":true}"#,
-        )
-        .unwrap();
-        // Readable: the old file is given up (and `ev`, only in it, is gone).
-        assert!(old_is_retired_for(Some(&gtsy), &dir));
-        assert!(matches!(
-            Store::open_at(Some(gtsy.clone()), None, None).lookup("ev"),
-            Lookup::Missing
-        ));
-        // Damaged: the record still says complete, the old file stays in use.
-        std::fs::write(&gtsy, b"damaged").unwrap();
-        assert!(!old_is_retired_for(Some(&gtsy), &dir));
-        let store = Store::open(Some(&dir));
-        assert!(
-            matches!(store.lookup("ev"), Lookup::Found(_)),
-            "every word was Missing while gts.sqlite sat unused"
-        );
-        drop(store);
-        // Another file than the folder's (the environment's) is not the one the record describes.
-        let other = dir.join("elsewhere.sqlite");
-        std::fs::write(&other, &bytes).unwrap();
-        std::fs::write(&gtsy, &bytes).unwrap();
-        assert!(!old_is_retired_for(Some(&other), &dir));
-        assert!(!old_is_retired_for(None, &dir));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

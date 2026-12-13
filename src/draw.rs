@@ -2636,7 +2636,9 @@ fn draw_database(
     let installed = s
         .dict_installed
         .as_ref()
-        .map_or_else(|| "—".to_string(), |snap| snap.written.clone());
+        .map(|snap| snap.written.clone())
+        .filter(|w| !w.is_empty())
+        .unwrap_or_else(|| "—".to_string());
     let mut rows: Vec<(String, String)> = Vec::new();
     if s.store.has_crawl() {
         rows.push((
@@ -3198,6 +3200,9 @@ fn draw_files_update(
             false,
             None,
         ),
+        Some(Event::Ready(snap)) if snap.written.is_empty() => {
+            (tl("Güncellendi", "Updated").to_string(), false, None)
+        }
         Some(Event::Ready(snap)) => (
             tf!("Güncellendi ({})", "Updated ({})", snap.written),
             false,

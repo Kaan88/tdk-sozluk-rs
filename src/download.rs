@@ -62,14 +62,16 @@ pub enum Event {
 
 /// Reads a `status.json`: the dictionary's snapshot is its `gtsy` block's checksum (a 64-digit
 /// hex `sha256`), written when the block's `newest_fetch` says (as [`installed`] names the file
-/// in place), else when the top-level `written` does. `None` without that checksum. The
-/// top-level `sha256` and `counts` (the old `gts.sqlite`'s) are not read.
+/// in place), else when the top-level `written` does (an empty one counts as none; with neither,
+/// `written` is empty). `None` without that checksum. The top-level `sha256` and `counts` (the old
+/// `gts.sqlite`'s) are not read.
 pub fn parse_status(json: &str) -> Option<Snapshot> {
     let sha256 = parse_extra_status(json, &GTSY)?;
     let v: Value = serde_json::from_str(json).ok()?;
     let written = [&v["gtsy"]["newest_fetch"], &v["written"]]
         .into_iter()
-        .find_map(Value::as_str)
+        .filter_map(Value::as_str)
+        .find(|w| !w.is_empty())
         .unwrap_or("")
         .to_string();
     Some(Snapshot { written, sha256 })
@@ -880,7 +882,10 @@ impl GtsySnapshot {
             sha256,
             entries: f["entries"].as_u64(),
             words: f["words"].as_u64(),
-            newest_fetch: f["newest_fetch"].as_str().map(str::to_string),
+            newest_fetch: f["newest_fetch"]
+                .as_str()
+                .filter(|w| !w.is_empty())
+                .map(str::to_string),
             complete: f["complete"].as_bool().unwrap_or(false),
         }
     }
@@ -1021,25 +1026,13 @@ fn fetch_gtsy<R: Read>(
 }
 
 /// A cheap look at an installed `gtsy.sqlite` before it is taken as the published one: it opens,
-/// and the first answer it holds as found reads as entries. (The download was compared with its
-/// checksum and `quick_check`ed before it was kept; a full check of a file this size at every
-/// check would take seconds.)
+/// and [`crate::dict::gtsy_reads`] (as the store looks at it when it opens). The download was
+/// compared with its checksum and `quick_check`ed before it was kept.
 fn check_gtsy_light(path: &Path) -> Result<(), String> {
     use rusqlite::{Connection, OpenFlags};
     let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| e.to_string())?;
-    let data: Vec<u8> = c
-        .query_row(
-            "SELECT data FROM gtsy WHERE status = 'ok' LIMIT 1",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|e| e.to_string())?;
-    let json = crate::dict::inflate(&data).ok_or("an entry does not unpack")?;
-    match crate::dict::parse(&json) {
-        Some(es) if !es.is_empty() => Ok(()),
-        _ => Err("an entry does not read".into()),
-    }
+    crate::dict::gtsy_reads(&c)
 }
 
 /// What an older version left of the old dictionary (`gts.sqlite`, TDK's `/gts`) in the data
@@ -1053,46 +1046,71 @@ const OLD_FILES: [&str; 5] = [
     "gts-snapshot.json",
 ];
 
-/// Called once at start, before the databases are opened, whatever else the folder holds: deletes
+/// Called once at start, before the databases are opened, whatever else the folder holds (even no
+/// `gtsy.sqlite`: the app then has no offline dictionary until a check downloads one): deletes
 /// what is left of the old dictionary, which nothing reads any more (an install of 0.10.0 that
 /// never saw `gtsy.complete` still has the 40 MB file), and the old endpoint's answers in the cache
 /// of live answers (`live-cache.sqlite`'s `gts` table). `replaced.sqlite` is not part of it.
 /// Whether the old database was there and is gone.
 pub fn remove_old(dir: &Path) -> bool {
-    drop_old_answers(&dir.join("live-cache.sqlite"));
     let db = dir.join(OLD_FILES[0]);
     let existed = db.exists();
-    // The database first: if it cannot go (another Sözlük has it open), its records stay with it
-    // and the next start tries again.
+    // The database first: if it cannot go (another Sözlük has it open), its records and the
+    // cache's old table stay with it, and the next start tries again.
     if remove_if_present(&db).is_err() {
         return false;
     }
+    drop_old_answers(&dir.join("live-cache.sqlite"));
     for f in &OLD_FILES[1..] {
         let _ = remove_if_present(&dir.join(f));
     }
     existed
 }
 
-/// Drops the table of the old endpoint's answers from a cache of live answers, if there is one.
-/// The cache is a cache: whatever goes wrong leaves it as it was.
+/// 0.10.0 also read `gts.sqlite` beside the program (a copy put there by hand; it wrote nothing
+/// there itself), so that one goes too, at start and outside `--demo`, as [`remove_old`]'s. Nothing
+/// else is touched there: the folder is not the app's.
+pub fn remove_old_beside_program() {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(d) = exe.parent()
+    {
+        let _ = remove_if_present(&d.join(OLD_FILES[0]));
+    }
+}
+
+/// Drops the table of the old endpoint's answers from a cache of live answers, if it has one.
+/// A read-only look comes first, so that a cache without it (every start after the first) is not
+/// opened for writing; and neither waits for a lock another process holds (the next start tries
+/// again). The cache is a cache: whatever goes wrong leaves it as it was.
 fn drop_old_answers(cache: &Path) {
+    use rusqlite::{Connection, OpenFlags};
     if !cache.is_file() {
         return;
     }
-    if let Ok(c) = rusqlite::Connection::open_with_flags(
-        cache,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    ) {
+    let open = |flags| {
+        let c = Connection::open_with_flags(cache, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX).ok()?;
+        c.busy_timeout(Duration::ZERO).ok()?;
+        Some(c)
+    };
+    let has_old = open(OpenFlags::SQLITE_OPEN_READ_ONLY).is_some_and(|c| {
+        c.query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'gts'",
+            [],
+            |_| Ok(()),
+        )
+        .is_ok()
+    });
+    if has_old && let Some(c) = open(OpenFlags::SQLITE_OPEN_READ_WRITE) {
         let _ = c.execute_batch("DROP TABLE IF EXISTS gts");
     }
 }
 
 /// The dictionary in place, as recorded when it was installed: its checksum, written as the newest
-/// fetch in it.
+/// fetch in it (empty when the record names none, as in [`parse_status`]).
 pub fn installed(dir: &Path) -> Option<Snapshot> {
     let g = gtsy_installed(dir)?;
     Some(Snapshot {
-        written: g.newest_fetch.unwrap_or_else(|| "gts-yeni".into()),
+        written: g.newest_fetch.unwrap_or_default(),
         sha256: g.sha256,
     })
 }
@@ -1403,6 +1421,16 @@ mod tests {
             parse_status(&with(r#""written":"2026-12-12 04:00:00","#)),
             snap("2026-12-12 04:00:00")
         );
+        // An empty `newest_fetch` is none: the top-level `written` is used, else nothing.
+        let empty = |fields: &str| {
+            format!(r#"{{{fields}"gtsy":{{"sha256":"{digest}","newest_fetch":""}}}}"#)
+        };
+        assert_eq!(
+            parse_status(&empty(r#""written":"2026-12-12 04:00:00","#)),
+            snap("2026-12-12 04:00:00")
+        );
+        assert_eq!(parse_status(&empty(r#""written":"","#)), snap(""));
+        assert_eq!(parse_status(&empty("")), snap(""));
         // The old file's checksum alone is no dictionary; nor is a block without a full checksum.
         for bad in [
             "",
@@ -1575,6 +1603,59 @@ mod tests {
                      "something_new": [1, 2]}
         })
         .to_string()
+    }
+
+    #[test]
+    fn an_empty_newest_fetch_is_no_date_and_the_installed_file_then_has_none() {
+        let d = temp("empty-newest");
+        let digest = "ab".repeat(32);
+        let status = format!(r#"{{"gtsy":{{"sha256":"{digest}","newest_fetch":""}}}}"#);
+        assert_eq!(GtsySnapshot::parse(&status).unwrap().newest_fetch, None);
+        std::fs::write(d.join("gtsy.sqlite"), gtsy_bytes()).unwrap();
+        for record in [
+            format!(r#"{{"sha256":"{digest}"}}"#),
+            format!(r#"{{"sha256":"{digest}","newest_fetch":""}}"#),
+        ] {
+            std::fs::write(d.join("gtsy-snapshot.json"), record).unwrap();
+            let snap = installed(&d).unwrap();
+            assert_eq!((snap.written.as_str(), snap.sha256), ("", digest.clone()));
+        }
+        std::fs::write(
+            d.join("gtsy-snapshot.json"),
+            format!(r#"{{"sha256":"{digest}","newest_fetch":"2026-12-11 17:38:00"}}"#),
+        )
+        .unwrap();
+        assert_eq!(installed(&d).unwrap().written, "2026-12-11 17:38:00");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn the_worker_names_the_dictionary_it_has_and_fails_on_a_status_without_one() {
+        let d = temp("fetch-outcomes");
+        let snap = Snapshot {
+            written: "2026-11-30 15:30:00".into(),
+            sha256: "ab".repeat(32),
+        };
+        let quiet = |_: Event| true;
+        // No `gtsy` block (and no extras): nothing is downloaded, and the worker says why.
+        assert_eq!(
+            fetch(&d, &quiet, snap.clone(), "{}"),
+            Err("the server publishes no dictionary".to_string())
+        );
+        // The published file is in place: up to date, with no download.
+        let bytes = gtsy_bytes();
+        let status = gtsy_status(&sha(&bytes), true);
+        std::fs::write(d.join("gtsy.sqlite"), &bytes).unwrap();
+        std::fs::write(
+            d.join("gtsy-snapshot.json"),
+            GtsySnapshot::parse(&status).unwrap().record(),
+        )
+        .unwrap();
+        assert_eq!(
+            fetch(&d, &quiet, snap.clone(), &status),
+            Ok(Event::UpToDate(snap))
+        );
+        let _ = std::fs::remove_dir_all(d);
     }
 
     /// The data folder of a user with the old dictionary and its leftovers, and `replaced.sqlite`.
@@ -1778,6 +1859,49 @@ mod tests {
         for dir in [d, empty, with] {
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    #[test]
+    fn the_old_answers_wait_for_no_lock_and_a_cache_without_them_is_left_alone() {
+        let d = temp("old-answers");
+        let cache = d.join("live-cache.sqlite");
+        let tables = |c: &rusqlite::Connection| -> Vec<String> {
+            c.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        let c = rusqlite::Connection::open(&cache).unwrap();
+        c.execute_batch(
+            "CREATE TABLE gts(word TEXT PRIMARY KEY, status TEXT, json TEXT, fetched TEXT);
+             CREATE TABLE gtsy(word TEXT PRIMARY KEY, status TEXT, json TEXT, fetched TEXT);",
+        )
+        .unwrap();
+        // Another Sözlük is writing the cache: the start does not wait for it, and drops the
+        // table at a later start.
+        c.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let t = Instant::now();
+        drop_old_answers(&cache);
+        assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+        c.execute_batch("COMMIT").unwrap();
+        assert_eq!(tables(&c), ["gts", "gtsy"]);
+        drop_old_answers(&cache);
+        assert_eq!(tables(&c), ["gtsy"]);
+        // Without the table, the cache is only read, even when another process writes it.
+        c.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let t = Instant::now();
+        drop_old_answers(&cache);
+        assert!(t.elapsed() < Duration::from_secs(1));
+        c.execute_batch("COMMIT").unwrap();
+        // A cache that is not a database is left as it was.
+        let junk = d.join("junk.sqlite");
+        std::fs::write(&junk, "not a database").unwrap();
+        drop_old_answers(&junk);
+        assert_eq!(std::fs::read_to_string(&junk).unwrap(), "not a database");
+        drop(c);
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

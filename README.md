@@ -256,9 +256,9 @@ GTS maddelerinde başlığın yanında (birden çok madde varsa her maddenin ad�
 **hoparlör** düğmesi vardır; kopyala düğmesinin boyunda ve renginde, üzerine gelince aynı vurguyla.
 Tıklayınca TDK'nin sesi (`https://api.sozluk.gov.tr/ses/<seskod>.wav`) indirilir ve çalınır; dosya
 `.wav` adını taşısa da MP3'tür, bu yüzden türü baytlarına bakılarak anlaşılır. `seskod` `gtsy.sqlite`'ten ya
-da canlı bir `/gts-yeni` yanıtından gelir; TDK vermemişse düğme gösterilmez. Eski biçimdeki bir
-maddenin (`replaced.sqlite`) `seskod`'u yoktur: düğme görünür ve ilk tıklamada o sözcük için tek bir
-`/gts-yeni` isteği yapılır (yalnızca tıklamayla; yanıt saklanır, TDK'de ses yoksa düğme kalkar).
+da canlı bir `/gts-yeni` yanıtından gelir; TDK vermemişse düğme gösterilmez. Eski biçimdeki
+maddelerin (`replaced.sqlite`'in, kaldırıldı notunun altında gösterilenler) `seskod`'u yoktur, bu
+yüzden onlarda düğme yoktur ve ses için hiçbir istek yapılmaz.
 Öbür sözlükler maddelerindeki eski üçgen de aynı hoparlörle değişti.
 
 ### Eksik maddeyi sozluk.gov.tr'ye sorma
@@ -407,7 +407,7 @@ Dört dosya vardır; hepsi isteğe bağlıdır ve uygulama onları **yalnızca o
 
 | Dosya | İçeriği |
 |---|---|
-| `gtsy.sqlite` | TDK'nin güncel sözlüğü, yeni arayüzün (`/gts-yeni`) biçiminde; herkese, öbür anahtardan bağımsız indirilir. Sunucudaki tarama yenilenirken `status.json`'daki `gtsy.complete` yanlıştır. |
+| `gtsy.sqlite` | TDK'nin güncel sözlüğü, yeni arayüzün (`/gts-yeni`) biçiminde; herkese, öbür anahtardan bağımsız indirilir. `status.json`'daki `gtsy.complete` sunucudaki taramanın bitip bitmediğini söyler; uygulama ona bakmaz, yayımlanan dosyayı indirir. |
 | `replaced.sqlite` | TDK'nin 2026-11-28'den beri değiştirdiği ya da kaldırdığı maddeler ("TDK'de artık yok" uyarısı ve Değişiklikler notları), eski (`/gts`) biçimde. |
 | `history.sqlite` | Tam kopyalardan alınan eski sürümler, yazım değişiklikleri ve ayrı bir tabloda Wayback gözlemleri. Sunucuda `tools/build-history.py` ile üretilir. Yeni dosya eski Sözlük sürümlerinde de okunur; yeni Sözlük, sayfa ve kopyaları karıştıran eski arşivden not üretmez. |
 | `ozel.sqlite` | TDK'nin on özel sözlüğü ve iki tarihî derleme. Yalnızca anahtar açıkken, öteki dosyalardan sonra indirilir. |
@@ -424,9 +424,15 @@ Geçmiş dosyalarının veya `ozel.sqlite` dosyasının bir hatası öteki sözl
 
 **Göç.** Eski sözlük dosyası (`gts.sqlite`) indirilmez ve okunmaz. Sözlük her açılışta eski bir
 sürümden kalan `gts.sqlite`, `.prev`, `.new` ve `.new.json` dosyalarını, `gts-snapshot.json`
-kaydını ve `live-cache.sqlite`'taki eski arayüzün yanıtlarını (`gts` tablosu) siler; yarım kalmış
-`gts.sqlite.download` öbür yarım indirmelerle birlikte temizlenir. `replaced.sqlite` kalır.
-`status.json`'dan yalnızca `gtsy` bloğu okunur; üst düzeydeki `sha256` ve `counts` eski dosyanındır.
+kaydını ve `live-cache.sqlite`'taki eski arayüzün yanıtlarını (`gts` tablosu) siler; programın
+yanına elle konmuş bir `gts.sqlite` de silinir. Yarım kalmış `gts.sqlite.download` öbür yarım
+indirmelerle birlikte temizlenir. `replaced.sqlite` kalır. Bu silme koşulsuzdur: klasörde
+`gtsy.sqlite` yoksa (ör. 0.10.0'dan doğrudan güncellenen ve yeni dosyayı hiç indirmemiş bir
+kurulumda) bir denetim onu indirene kadar çevrim dışı sözlük yoktur ve eksik maddeler canlı
+sorulur. Anahtar açıksa bu denetim açılışta hemen yapılır, kapalıysa "Şimdi denetle" ile.
+Açılamayan ya da maddeleri okunamayan bir `gtsy.sqlite` de yokmuş gibi sayılır ve yeniden
+indirilir. `status.json`'dan yalnızca `gtsy` bloğu okunur (tarih için `newest_fetch`, o boşsa üst
+düzeydeki `written`); üst düzeydeki `sha256` ve `counts` eski dosyanındır.
 
 ### Uygulamanın yazdıkları
 

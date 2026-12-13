@@ -4,10 +4,10 @@
 //!
 //! [`parse`] reads `/gts-yeni`'s shape and the old `/gts` one into one [`Entry`] model: the old
 //! shape is still what `replaced.sqlite` keeps (the entries TDK replaced or removed). Nothing else
-//! in the program knows which shape an entry came in, except [`Entry::legacy`] (the old shape has
-//! no `seskod`, the audio code).
+//! in the program knows which shape an entry came in (the old shape has no `seskod`, the audio code,
+//! so its entries have no speaker).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -20,7 +20,7 @@ const HEADWORDS: &str = include_str!("../data/gts-headwords.txt");
 
 /// Headwords that end in -mak/-mek and are not verbs, so their head is no verb stem (`par` is not
 /// one by `parmak`). Every -mak/-mek headword whose TDK entries name only a noun or adjective
-/// type (`gtsy.sqlite`, else `gts.sqlite`, 2026-12-09), less a few verbs TDK tags `isim` by
+/// type (`gtsy.sqlite`, 2026-12-09), less a few verbs TDK tags `isim` by
 /// mistake (`renklendirilmek`). A word that is a verb too (`ekmek`, `kaymak`, `oymak`) is not here.
 const NOT_VERBS: &[&str] = &[
     "ahmak",
@@ -255,8 +255,6 @@ pub struct Entry {
     /// TDK marks the entry as a proper noun (`ozel_mi`, `ozelMi`). Its capital letter does not
     /// say so: `Acem işi` is not one.
     pub proper: bool,
-    /// TDK's number of the entry (`madde_id`), as text; empty when the answer has none.
-    pub id: String,
     /// The audio code (`seskod`): `https://api.sozluk.gov.tr/ses/<code>.wav`. Empty when TDK gave
     /// none, and for every entry of the old shape.
     pub audio: String,
@@ -267,8 +265,6 @@ pub struct Entry {
     /// Empty when TDK gave none. The old shape's `on_taki`, a prefix before the headword, is
     /// set on one entry only (`(...) demek`) and is not read.
     pub suffix: String,
-    /// The entry was read from the old `/gts` shape.
-    pub legacy: bool,
 }
 
 /// The word types the line under the headword names.
@@ -354,15 +350,6 @@ fn flag(v: &Value, k: &str) -> bool {
     }
 }
 
-/// A number TDK gives as a number or as text, as text.
-fn id_text(v: &Value, k: &str) -> String {
-    match v.get(k) {
-        Some(Value::Number(n)) => n.to_string(),
-        Some(Value::String(t)) => t.trim().to_string(),
-        _ => String::new(),
-    }
-}
-
 /// The date of the answer `Store::lookup` gives: the crawl's row when it has one, else the cache's.
 /// Empty when neither is dated, so a note names no upper year it cannot know.
 pub fn observed_date(crawl: Option<String>, cache: Option<String>) -> String {
@@ -411,8 +398,8 @@ pub fn parse(json: &str) -> Option<Vec<Entry>> {
 }
 
 /// The old `/gts` entry. Its `*_html` variants, `madde_duz`, `anlam_say`, `anlam_gor`, `font`,
-/// `gosterim_tarihi`, `cesit_say`, `kelime_no` and `on_taki` are not read: the app never drew them
-/// (`on_taki` is set on one entry only).
+/// `gosterim_tarihi`, `cesit_say`, `kelime_no`, `madde_id` and `on_taki` are not read: the app never
+/// drew them (`on_taki` is set on one entry only).
 fn entry_old(e: &Value) -> Entry {
     Entry {
         headword: s(e, "madde"),
@@ -434,9 +421,7 @@ fn entry_old(e: &Value) -> Entry {
             .map(|a| names(a))
             .unwrap_or_default(),
         proper: s(e, "ozel_mi") == "1",
-        id: id_text(e, "madde_id"),
         suffix: s(e, "taki"),
-        legacy: true,
         ..Entry::default()
     }
 }
@@ -498,12 +483,10 @@ fn entry_new(e: &Value) -> Entry {
         compounds: list("birlesikKelimeler"),
         idioms: list("atasozleri"),
         proper: flag(e, "ozelMi"),
-        id: id_text(e, "madde_id"),
         audio: s(e, "seskod"),
         syllables: s(e, "heceleme"),
         phonemic: s(e, "fonemik"),
         suffix: s(e, "taki"),
-        legacy: false,
     }
 }
 
@@ -663,6 +646,23 @@ fn open_read_only(path: &Option<PathBuf>) -> Option<Connection> {
     .ok()
 }
 
+/// A cheap look at an offline dictionary (`gtsy.sqlite`): the first answer it holds as found
+/// unpacks and reads as entries. A full check of a file this size would take seconds.
+pub(crate) fn gtsy_reads(c: &Connection) -> Result<(), String> {
+    let data: Vec<u8> = c
+        .query_row(
+            "SELECT data FROM gtsy WHERE status = 'ok' LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let json = inflate(&data).ok_or("an entry does not unpack")?;
+    match parse(&json) {
+        Some(es) if !es.is_empty() => Ok(()),
+        _ => Err("an entry does not read".into()),
+    }
+}
+
 /// What a store row says: the entries, or that TDK has none.
 enum Got {
     Found(Vec<Entry>),
@@ -691,9 +691,12 @@ impl Store {
         )
     }
 
-    /// A store over these files.
+    /// A store over these files. A `gtsy.sqlite` that does not read ([`gtsy_reads`]) is not
+    /// opened: the app then has no offline dictionary and fetches one as if there were no file
+    /// (the worker fetches the published file again when the one in place does not read).
     pub fn open_at(gtsy_path: Option<PathBuf>, cache_path: Option<PathBuf>) -> Store {
-        let gtsy = open_read_only(&gtsy_path);
+        let gtsy = open_read_only(&gtsy_path).filter(|c| gtsy_reads(c).is_ok());
+        let gtsy_path = gtsy_path.filter(|_| gtsy.is_some());
         let cache = cache_path.as_ref().and_then(|p| {
             let _ = std::fs::create_dir_all(p.parent()?);
             let c = Connection::open(p).ok()?;
@@ -877,72 +880,6 @@ impl Store {
                     .map(|n| n.max(0) as u64)
             })
             .unwrap_or(0)
-    }
-}
-
-// ---- the speaker -------------------------------------------------------------------------------
-
-/// What a click on an entry's speaker does.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Click {
-    /// Play this code.
-    Play(String),
-    /// Ask `/gts-yeni` for the word (the entry is of the old shape and has no code yet).
-    Ask,
-    /// The request for this word is on its way, or TDK has no recording: nothing to do.
-    Nothing,
-    /// The live endpoint asked to be left alone for a while.
-    Wait,
-}
-
-/// The audio codes the speaker buttons know, and the words whose answer is awaited. A request is
-/// made only for a click, once per word (`ali` and `Ali` are one answer), and not while the
-/// live endpoint's block lasts.
-#[derive(Default)]
-pub struct AudioDesk {
-    /// TDK's number of an entry → its `seskod` (empty: TDK has none).
-    codes: HashMap<String, String>,
-    asking: HashSet<String>,
-}
-
-impl AudioDesk {
-    /// Whether the speaker of an entry is shown: when TDK gave a code, or, for an entry of the old
-    /// shape (which has none), until an answer said TDK has none.
-    pub fn shown(&self, e: &Entry) -> bool {
-        !e.audio.is_empty()
-            || (e.legacy && !e.id.is_empty() && self.codes.get(&e.id).is_none_or(|c| !c.is_empty()))
-    }
-
-    pub fn click(&mut self, word: &str, e: &Entry, blocked: bool) -> Click {
-        let known = if e.audio.is_empty() {
-            self.codes.get(&e.id).cloned()
-        } else {
-            Some(e.audio.clone())
-        };
-        match known {
-            Some(code) if !code.is_empty() => Click::Play(code),
-            Some(_) => Click::Nothing,
-            None if blocked => Click::Wait,
-            None if self.asking.insert(word.to_string()) => Click::Ask,
-            None => Click::Nothing,
-        }
-    }
-
-    /// The answer to the request for `word`, clicked from entry `id`: the code to play, `None`
-    /// when the answer has no such entry or it has no recording (the speaker goes then; the caller
-    /// says so).
-    pub fn answer(&mut self, word: &str, id: &str, entries: &[Entry]) -> Option<String> {
-        self.asking.remove(word);
-        for e in entries {
-            self.codes.insert(e.id.clone(), e.audio.clone());
-        }
-        let code = self.codes.entry(id.to_string()).or_default();
-        (!code.is_empty()).then(|| code.clone())
-    }
-
-    /// The request for `word` failed.
-    pub fn failed(&mut self, word: &str) {
-        self.asking.remove(word);
     }
 }
 
@@ -1257,13 +1194,10 @@ mod tests {
         let old = &old_entries("kalem")[0];
         let new = &es[0];
         assert_eq!(es.len(), 1);
-        assert!(!new.legacy && old.legacy);
         assert_eq!(new.headword, "kalem");
         // `lisan` and `lisanKoken` are what the old `lisan` said as one.
         assert_eq!(new.origin, "Arapça ḳalem");
         assert_eq!(new.origin, old.origin);
-        assert_eq!(new.id, "37625");
-        assert_eq!(new.id, old.id);
         assert_eq!(new.audio, "k0682");
         assert_eq!(old.audio, "");
         // The meanings, in the old order, with the same words (the new ones end in a full stop).
@@ -1309,7 +1243,6 @@ mod tests {
         );
         let (common, proper) = (&es[0], &es[1]);
         assert!(!common.proper && proper.proper);
-        assert_eq!((common.id.as_str(), proper.id.as_str()), ("8668", "8667"));
         assert_eq!(
             (common.audio.as_str(), proper.audio.as_str()),
             ("a2502", "a2501")
@@ -1341,7 +1274,7 @@ mod tests {
         let store = sample_store(&dir);
         assert!(matches!(store.lookup("kaç"), Lookup::NotFound));
         assert_eq!(parse("[]").unwrap().len(), 0);
-        assert!(old_entries("kaç")[0].legacy);
+        assert!(!old_entries("kaç")[0].meanings.is_empty());
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1353,19 +1286,72 @@ mod tests {
         std::fs::copy(fixture("gts-sample.sqlite"), dir.join("gts.sqlite")).unwrap();
         let store = sample_store(&dir);
         let kalem = found(store.lookup("kalem"));
-        assert!(!kalem[0].legacy && !kalem[0].audio.is_empty());
+        assert!(!kalem[0].audio.is_empty());
         let ali = found(store.lookup("ali"));
-        assert!(ali.iter().all(|e| !e.legacy));
+        assert!(ali.iter().all(|e| !e.audio.is_empty()));
         // `ev` is only in the old file: not downloaded.
         assert!(matches!(store.lookup("ev"), Lookup::Missing));
         assert!(matches!(store.lookup("zzzz"), Lookup::Missing));
         drop(store);
         // The old shape (what `replaced.sqlite` keeps) reads in the same model.
         let ev = old_entries("ev");
-        assert!(ev[0].legacy && ev[0].audio.is_empty());
+        assert!(ev[0].audio.is_empty());
         assert!(!ev[0].meanings.is_empty() && !ev[0].meanings[0].text.is_empty());
         assert_eq!(ev[0].meanings[0].kind, "");
         assert!(!ev[0].meanings[0].tags.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_gtsy_that_does_not_read_is_no_dictionary_and_the_cache_still_answers() {
+        let dir = temp("damaged");
+        let gtsy = dir.join("gtsy.sqlite");
+        let json = std::fs::read_to_string(fixture("gts-yeni-guzel.json")).unwrap();
+        let damaged: [&dyn Fn(&Path); 4] = [
+            // Not a database at all.
+            &|p| std::fs::write(p, b"SQLite format 3\0 but nothing after").unwrap(),
+            // A database without the table.
+            &|p| {
+                Connection::open(p)
+                    .unwrap()
+                    .execute_batch("CREATE TABLE other(x)")
+                    .unwrap()
+            },
+            // The table, with a found answer that does not unpack.
+            &|p| {
+                let c = Connection::open(p).unwrap();
+                c.execute_batch(
+                    "CREATE TABLE gtsy(word TEXT PRIMARY KEY, status TEXT, data BLOB, fetched TEXT);
+                     INSERT INTO gtsy VALUES ('kalem', 'ok', x'00112233', '2026-12-11');",
+                )
+                .unwrap();
+            },
+            // The table, with nothing found in it.
+            &|p| {
+                Connection::open(p)
+                    .unwrap()
+                    .execute_batch(
+                        "CREATE TABLE gtsy(word TEXT PRIMARY KEY, status TEXT, data BLOB, fetched TEXT)",
+                    )
+                    .unwrap()
+            },
+        ];
+        for (i, make) in damaged.iter().enumerate() {
+            let _ = std::fs::remove_file(&gtsy);
+            make(&gtsy);
+            let store = Store::open_at(Some(gtsy.clone()), Some(dir.join("live-cache.sqlite")));
+            // As with no file: the app fetches the dictionary at once (with the switch on).
+            assert!(!store.has_crawl(), "{i}");
+            assert_eq!(store.crawl_file(), None, "{i}");
+            assert_eq!(store.crawl_counts(), None, "{i}");
+            assert!(matches!(store.lookup("kalem"), Lookup::Missing), "{i}");
+            store.remember("güzel", Some(&json));
+            assert_eq!(found(store.lookup("güzel"))[0].audio, "g2739", "{i}");
+        }
+        // The real file reads.
+        let store = sample_store(&dir);
+        assert!(store.has_crawl() && store.crawl_counts().is_some());
+        drop(store);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1377,7 +1363,6 @@ mod tests {
         assert!(matches!(store.lookup("güzel"), Lookup::Missing));
         store.remember("güzel", Some(&json));
         let es = found(store.lookup("güzel"));
-        assert!(!es[0].legacy);
         assert_eq!(es[0].audio, "g2739");
         // An empty list is kept as "TDK has nothing".
         store.remember("kaç", None);
@@ -1430,12 +1415,10 @@ mod tests {
         // As TDK has them: `sanmak` in the old shape, `Agop` in the new one.
         let old = &parse(r#"[{"madde":"sanmak","on_taki":null,"taki":"ır","anlamlarListe":[]}]"#)
             .unwrap()[0];
-        assert!(old.legacy);
         assert_eq!(old.suffix, "ır");
         assert_eq!(old.shown_suffix(), "-ır");
         let new =
             &parse(r#"[{"madde":"Agop","taki":"p'u","seskod":"","anlamGruplari":[]}]"#).unwrap()[0];
-        assert!(!new.legacy);
         assert_eq!(new.shown_suffix(), "-p'u");
         let dashed = Entry {
             suffix: "-ğı".into(),
@@ -1462,11 +1445,9 @@ mod tests {
         assert_eq!(e.syllables, "an-ka-ra");
         assert_eq!(e.phonemic, "/ankara/");
         assert!(e.proper);
-        assert_eq!(e.id, "5");
         assert_eq!(e.audio, "a1");
         assert_eq!(e.suffix, "");
         assert_eq!(e.shown_suffix(), "");
-        assert!(!e.legacy);
         assert_eq!(e.compounds, ["Ankara keçisi"]);
         assert_eq!(e.idioms, ["Ankara'nın taşı"]);
         // Without groups, each meaning names its own word type; one the tags lack is put first.
@@ -1548,47 +1529,5 @@ mod tests {
         let m = &parse(old).unwrap()[0].meanings[0];
         assert!(m.targets.is_empty());
         assert_eq!(m.text, "► a, A");
-    }
-
-    #[test]
-    fn the_speaker_asks_once_per_word_waits_when_blocked_and_says_when_there_is_no_recording() {
-        let ali = |id: &str| Entry {
-            headword: "ali".into(),
-            id: id.into(),
-            legacy: true,
-            ..Entry::default()
-        };
-        let (a, b) = (ali("8668"), ali("8667"));
-        let mut desk = AudioDesk::default();
-        assert!(desk.shown(&a) && desk.shown(&b));
-        // Fix 7: ali and Ali are one request, not two.
-        assert_eq!(desk.click("ali", &a, false), Click::Ask);
-        assert_eq!(desk.click("ali", &b, false), Click::Nothing);
-        // A failed request lets the next click ask again; a block stops the asking.
-        desk.failed("ali");
-        assert_eq!(desk.click("ali", &a, true), Click::Wait);
-        assert_eq!(desk.click("ali", &a, false), Click::Ask);
-        // Fix 6: the answer has `ali` with a code, and no `Ali` at all, or one without a code.
-        let got = |id: &str, code: &str| Entry {
-            id: id.into(),
-            audio: code.into(),
-            ..Entry::default()
-        };
-        assert_eq!(
-            desk.answer("ali", "8668", &[got("8668", "a2502"), got("8667", "")]),
-            Some("a2502".to_string())
-        );
-        assert!(desk.shown(&a));
-        assert!(!desk.shown(&b), "no recording: the speaker goes");
-        assert_eq!(desk.click("ali", &a, false), Click::Play("a2502".into()));
-        // The answer lacks the clicked entry's number: no recording.
-        let mut other = AudioDesk::default();
-        assert_eq!(other.click("x", &a, false), Click::Ask);
-        assert_eq!(other.answer("x", "8668", &[got("1", "c1")]), None);
-        assert!(!other.shown(&a));
-        // An entry that came with its code plays it without asking.
-        let mut direct = AudioDesk::default();
-        let with = got("5", "k1");
-        assert_eq!(direct.click("w", &with, true), Click::Play("k1".into()));
     }
 }

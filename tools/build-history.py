@@ -1,6 +1,6 @@
 r"""Build data/history.sqlite: how the entries of TDK's Güncel Türkçe Sözlük read in earlier years, for the
 notes Sözlük shows under an entry. Full copies decide the changes; captures only give positive sightings.
-The history is never mixed into gts.sqlite, which holds only TDK's current entries.
+The history is never mixed into gtsy.sqlite, which holds only TDK's current entries.
 
 usage: python -I -X utf8 tools/build-history.py [--out PATH] [--cache DIR] [--no-wayback] [--rate R]
                                                 [--per-year N] [--limit N]
@@ -33,7 +33,7 @@ The result (--out, default data/history.sqlite):
   spellings(old, new, last_old, first_new)  a headword that disappeared while one written differently
       appeared (joined, split, hyphenated, a letter changed): "yeşilbiber" -> "yeşil biber".
   meta(key, value)  when it was built and from what.
-Copy it next to gts.sqlite (%LOCALAPPDATA%\sozluk) for the app; Sözlük reads it read-only.
+Copy it next to gtsy.sqlite (%LOCALAPPDATA%\sozluk) for the app; Sözlük reads it read-only.
 """
 import gzip, hashlib, html, json, os, re, sqlite3, sys, tarfile, time, unicodedata, urllib.parse
 import urllib.error, urllib.request, zlib

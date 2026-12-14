@@ -135,6 +135,7 @@ impl Prefs {
         let (mut x, mut y, mut fw, mut fh) = (None, None, None, None);
         // 0.11.0 and older saved no count: they knew ten dictionaries.
         let mut known = 10;
+        let mut mask = None;
         for (k, v) in settings::pairs(text) {
             match k {
                 "theme" => p.mode = Mode::from_key(v),
@@ -146,7 +147,7 @@ impl Prefs {
                 "watch_clipboard" => p.watch_clipboard = v == "1",
                 "auto_dict" => p.auto_dict = v != "0",
                 "ozel" => p.ozel = v == "1",
-                "ozel_mask" => p.ozel_mask = v.parse().unwrap_or(crate::ozel::Dict::DEFAULT),
+                "ozel_mask" => mask = v.parse().ok(),
                 "ozel_dicts" => known = v.parse().unwrap_or(known),
                 "history_notes" => p.history_notes = v != "0",
                 "update_check" => p.update_check = v != "0",
@@ -178,7 +179,10 @@ impl Prefs {
         }
         p.pos = x.zip(y);
         p.full_size = fw.zip(fh);
-        p.ozel_mask = crate::ozel::Dict::upgrade(p.ozel_mask, known);
+        // A mask not saved, or unreadable, is the default; a saved one is widened if older.
+        p.ozel_mask = mask.map_or(crate::ozel::Dict::DEFAULT, |m| {
+            crate::ozel::Dict::upgrade(m, known)
+        });
         p
     }
 
@@ -409,11 +413,17 @@ mod tests {
     }
 
     #[test]
-    fn settings_from_ten_dictionaries_get_the_new_three_only_when_all_or_default_were_on() {
+    fn settings_from_ten_dictionaries_get_the_new_three_only_when_all_ten_were_on() {
         use crate::ozel::Dict;
         let new = Dict::Bati.bit() | Dict::Ls.bit() | Dict::Hts.bit();
         assert_eq!(Prefs::parse("ozel_mask=1023\n").ozel_mask, 8191);
-        assert_eq!(Prefs::parse("ozel_mask=959\n").ozel_mask, Dict::DEFAULT);
+        assert_eq!(
+            Prefs::parse("ozel_mask=959\n").ozel_mask,
+            959,
+            "the old default"
+        );
+        assert_eq!(Prefs::parse("theme=dark\n").ozel_mask, Dict::DEFAULT);
+        assert_eq!(Prefs::parse("ozel_mask=x\n").ozel_mask, Dict::DEFAULT);
         let chosen = 959 & !Dict::Ads.bit();
         assert_eq!(
             Prefs::parse(&format!("ozel_mask={chosen}\n")).ozel_mask,

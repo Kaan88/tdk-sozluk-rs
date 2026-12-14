@@ -999,10 +999,14 @@ fn the_three_new_dictionaries_have_ids_bits_and_live_urls() {
 }
 
 #[test]
-fn a_mask_from_ten_dictionaries_gets_the_new_ones_only_if_all_or_default_were_on() {
+fn a_mask_from_ten_dictionaries_gets_the_new_ones_only_if_all_ten_were_on() {
     let new = Dict::Bati.bit() | Dict::Ls.bit() | Dict::Hts.bit();
     assert_eq!(Dict::upgrade(1023, 10), 8191, "all ten on: all thirteen on");
-    assert_eq!(Dict::upgrade(959, 10), Dict::DEFAULT, "the old default");
+    assert_eq!(
+        Dict::upgrade(959, 10),
+        959,
+        "the old default keeps them off"
+    );
     let chosen = 1023 & !Dict::Kisi.bit();
     assert_eq!(Dict::upgrade(chosen, 10), chosen, "a choice is kept");
     assert_eq!(Dict::upgrade(0, 10), 0);

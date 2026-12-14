@@ -58,16 +58,15 @@ impl Dict {
     }
 
     /// A shown-dictionaries mask saved when Sözlük knew only the first `known` dictionaries
-    /// (ten up to 0.11.0, whose settings do not say). The ones added since are off in it only
-    /// because they did not exist: a mask with every dictionary on, or with the default of its
-    /// day, gets them too; any other choice is kept, with them off.
+    /// (ten up to 0.11.0, whose settings do not say). The ones added since are switched on only
+    /// where every dictionary of its day was on; any other choice is kept, with them off.
     pub fn upgrade(mask: u16, known: usize) -> u16 {
         if known >= Self::ALL.len() {
             return mask;
         }
         let old_all = (1u16 << known) - 1;
         let mask = mask & old_all;
-        if mask == old_all || mask == old_all & Self::DEFAULT {
+        if mask == old_all {
             mask | (Self::DEFAULT & !old_all)
         } else {
             mask

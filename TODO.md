@@ -142,7 +142,8 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
   madde, anlam, …}, where `column_order` names the extra fields. Whether `column_order` comes as
   a list or as text, and which other fields carry a meaning, is unverified; both forms are read.
   Settings saved by 0.11.0 or older have no `ozel_dicts`: their mask is of ten dictionaries, and
-  the three new ones are switched on only where all ten, or the old default, were on.
+  the three new ones are switched on only where all ten were on (1023; owner's choice, not for
+  the old default 959).
 - Köken Bilgisi and Osmanlıca have no positive sample rows, so their generic rendering remains.
   Tarama `resim` is a reference (`1_1` in the sample), not an image URL; its resolution and
   which dictionaries actually return `seskod` remain unverified.

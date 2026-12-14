@@ -139,6 +139,12 @@ def build(profile, sample=None):
             ("havaalanı", "lehceler"): [{"asil": "havaalanı", "turkce": "havaalanı", "azerice1": "hava limanı", "tatarca1": "һава аланы"}],
             ("hala", "yeni-derleme"): [{"madde_basi": "hala", "anlam": "Babanın kız kardeşi.", "derleme_yeri": "Örnek yer"}],
             ("kâğıt", "ts"): [{"kelime": "kâğıt", "tarama": [{"kelime": "kâğıt", "anlam": "Yazılı yaprak.", "cilt": 4, "resim": None}]}],
+            ("akım", "bati"): [{"kelime_id": 1, "sozcuk": "akım", "kistdil": "Fr.", "dilacik": "courant", "anlam": "<i>Örnek kayıt.</i>"}],
+            ("kalem", "ls"): [{"sozluk_id": "tatarca", "sozluk_ad": "Türkçe-Tatarca Sözlük", "writer": "", "year": None,
+                               "column_order": [], "madde": "kalem", "anlam": "каләм"}],
+            ("kalem", "hts"): [{"sozluk_id": "lugati-naci", "sozluk_ad": "Lügat-i Naci", "writer": "Muallim Naci", "year": 1891,
+                                "column_order": ["osmanlica"], "madde": "kalem", "anlam": "Yazı aracı (örnek kayıt).",
+                                "osmanlica": "قلم"}],
         }
         for word in words:
             for dictionary in DICT:

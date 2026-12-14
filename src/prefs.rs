@@ -148,7 +148,13 @@ impl Prefs {
                 "auto_dict" => p.auto_dict = v != "0",
                 "ozel" => p.ozel = v == "1",
                 "ozel_mask" => mask = v.parse().ok(),
-                "ozel_dicts" => known = v.parse().unwrap_or(known),
+                // Only Sözlük writes the count, so one it cannot read is taken as the current one,
+                // and never as fewer than the ten every saved mask knew.
+                "ozel_dicts" => {
+                    known = v
+                        .parse::<usize>()
+                        .map_or(crate::ozel::Dict::ALL.len(), |n| n.max(10))
+                }
                 "history_notes" => p.history_notes = v != "0",
                 "update_check" => p.update_check = v != "0",
                 "dict_checked" => p.dict_checked = v.parse().unwrap_or(0),
@@ -437,6 +443,25 @@ mod tests {
         assert!(p.render().contains("ozel_dicts=13"));
         assert_eq!(Prefs::parse(&p.render()).ozel_mask, 1023);
         assert_eq!(Prefs::parse(&p.render()).ozel_mask & new, 0);
+        // Saved with the count, a mask is kept as it is, whatever its value.
+        assert_eq!(
+            Prefs::parse("ozel_mask=959\nozel_dicts=13\n").ozel_mask,
+            959
+        );
+        assert_eq!(
+            Prefs::parse("ozel_dicts=13\nozel_mask=8127\n").ozel_mask,
+            8127
+        );
+        // A count it cannot read is the current one; one below ten is ten.
+        assert_eq!(
+            Prefs::parse("ozel_mask=8127\nozel_dicts=x\n").ozel_mask,
+            8127
+        );
+        assert_eq!(
+            Prefs::parse("ozel_mask=1023\nozel_dicts=0\n").ozel_mask,
+            8191
+        );
+        assert_eq!(Prefs::parse("ozel_mask=959\nozel_dicts=3\n").ozel_mask, 959);
     }
 
     #[test]

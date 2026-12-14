@@ -14,7 +14,7 @@
 > Sözlük bu yüzden yazıldı. Bütün maddeleri bilgisayarınızda tutar; TDK'nin sitesi çökse de
 > sözcük aramak, satır denetlemek ve eş anlamlılara bakmak kesintisiz sürer. Maddeler TDK'nin
 > kendi yanıtlarından alınır ve her gün güncellenir; sözlüğün içeriği değiştirilmez. TDK'nin
-> öbür on sözlüğü de, atasözlerinden kişi adlarına, aynı biçimde maddelerin altında durur.
+> öbür on üç sözlüğü de, atasözlerinden kişi adlarına, aynı biçimde maddelerin altında durur.
 >
 > Sözlük bağımsız bir programdır; Türk Dil Kurumu ile bir bağı yoktur, kurum tarafından
 > desteklenmez ya da onaylanmaz. Maddelerin bütün hakları Türk Dil Kurumuna aittir.
@@ -151,7 +151,9 @@ de kullanılır. Arap harfli sözcükler önerilmez. Bu listede hangi sözcüğ�
 yazmadığı için tek sözlük kapsamında yalnızca o sözlükte bulunduğu bilinen başlıklar önerilir.
 Öneriyi tıklamak veya oklarla seçip Enter'a basmak onu açar. Tek sözlükte veya **Öbür sözlükler**
 kapsamında öneri seçmeden Enter'a basmak yazılan sözü arar. Ayarlar'da hangi sözlüklerin
-gösterileceğini seçebilirsiniz; Osmanlıca başta gizlidir. Aynı kartta **Hazır** satırı dosyayla
+gösterileceğini seçebilirsiniz; Osmanlıca başta gizlidir. 0.12.0'da gelen üç sözlük (Batı
+Kökenli Kelimeler, Lehçe Sözlükleri, Tarihî Sözlükler), önceden on sözlüğün hepsini gösteren
+kurulumlarda kendiliğinden açılır; başka bir seçim yapmış olanlar onları Ayarlar'dan açabilir. Aynı kartta **Hazır** satırı dosyayla
 gelen atasözü ve ad sayılarını, **TDK'den alınan söz** satırı sunucunun TDK'den aldığı ve toplam
 söz sayılarını gösterir. İndirme sırasında ilerleme
 çubuğu indirilen baytları gösterir. **Şimdi denetle** yalnızca bu dosyayı denetler. **Dosyayı sil**,

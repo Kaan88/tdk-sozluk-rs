@@ -1101,3 +1101,30 @@ fn lehce_and_tarihi_entries_name_their_source_dictionary() {
     );
     assert!(empty.head.is_empty() && empty.source.is_empty() && empty.lines.is_empty());
 }
+
+#[test]
+fn lehce_and_tarihi_entries_read_other_headword_keys_float_years_and_repeated_fields() {
+    let _lang = crate::lang::hold(crate::lang::Lang::Tr);
+    let e = render(
+        Dict::Hts,
+        &json!({"sozluk_ad":"Lügat-i Naci","writer":"Muallim Naci","year":1891.0,
+                "column_order":["osmanlica","osmanlica","kelime"],"kelime":"kitap",
+                "anlam":"Yazılmış şey","osmanlica":"كتاب"}),
+    );
+    assert_eq!(e.head, "kitap");
+    assert_eq!(e.source, "Lügat-i Naci (Muallim Naci, 1891)");
+    assert_eq!(
+        lines(&e),
+        [("", "Yazılmış şey", false), ("Osmanlıca", "كتاب", false)]
+    );
+    // A Lehçe field that happens to match the headword is still shown.
+    let ls = render(
+        Dict::Ls,
+        &json!({"sozluk_ad":"S","madde":"kitap","column_order":["turkce"],"turkce":"kitap"}),
+    );
+    assert_eq!(lines(&ls), [("Türkçe", "kitap", false)]);
+    let year = render(Dict::Ls, &json!({"sozluk_ad":"S","year":"1999"}));
+    assert_eq!(year.source, "S (1999)");
+    let odd = render(Dict::Ls, &json!({"sozluk_ad":"S","year":1999.5}));
+    assert_eq!(odd.source, "S (1999.5)");
+}

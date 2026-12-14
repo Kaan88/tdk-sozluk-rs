@@ -114,7 +114,7 @@ pub fn render(d: Dict, v: &Value) -> Entry {
         Dict::Koken => &["word"],
         Dict::Osmanlica => &["transkripsiyon", "madde"],
         Dict::Bati => &["sozcuk"],
-        Dict::Ls | Dict::Hts => &["madde"],
+        Dict::Ls | Dict::Hts => &["madde", "kelime", "sozcuk"],
     };
     let mut e = Entry {
         head: first(v, head_keys),
@@ -282,9 +282,13 @@ fn gathered(e: &mut Entry, v: &Value) {
     };
     e.fields(v, &[("anlam", "")]);
     let shown = ["madde", "anlam", "sozluk_id", "sozluk_ad", "writer", "year"];
-    for key in column_order(v) {
-        if !shown.contains(&key.as_str()) {
-            e.line(field_label(&key), text(v, &key));
+    let order = column_order(v);
+    for (i, key) in order.iter().enumerate() {
+        // A name listed twice is shown once, and a headword key used for the headword not again.
+        let head = ["kelime", "sozcuk"].contains(&key.as_str()) && text(v, key) == e.head;
+        let repeated = order[..i].contains(key) || head;
+        if !shown.contains(&key.as_str()) && !repeated {
+            e.line(field_label(key), text(v, key));
         }
     }
 }
@@ -648,7 +652,11 @@ fn name_senses(text: &str) -> String {
 pub(super) fn text(v: &Value, k: &str) -> String {
     match v.get(k) {
         Some(Value::String(s)) => plain(s),
-        Some(Value::Number(n)) => n.to_string(),
+        // A whole number sent as a float (a year as 1891.0) reads as the whole number.
+        Some(Value::Number(n)) => match n.as_f64() {
+            Some(f) if n.is_f64() && f.fract() == 0.0 && f.abs() < 1e15 => (f as i64).to_string(),
+            _ => n.to_string(),
+        },
         _ => String::new(),
     }
 }

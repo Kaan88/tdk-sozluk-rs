@@ -109,9 +109,12 @@ düğmesi bulunur; Geri ve İleri düğmeleri açılan maddeler arasında gezdir
 
 ### TDK'nin öbür sözlükleri
 
-Güncel Türkçe Sözlük'ün yanında TDK'nin ozel.sozluk.gov.tr'deki on sözlüğü: Atasözleri ve
+Güncel Türkçe Sözlük'ün yanında TDK'nin ozel.sozluk.gov.tr'deki on üç sözlüğü: Atasözleri ve
 Deyimler, Kişi Adları, Derleme, Yeni Derleme, Tarama, Eren Türk Dilinin Etimolojik Sözlüğü, Köken
-Bilgisi, Karşılaştırmalı Türk Lehçeleri, Bilim ve Sanat Terimleri ve Osmanlıca.
+Bilgisi, Karşılaştırmalı Türk Lehçeleri, Bilim ve Sanat Terimleri, Osmanlıca, Türkçede Batı Kökenli
+Kelimeler Sözlüğü, TDK Lehçe Sözlükleri ve TDK Tarihî Sözlükler. Son ikisi birkaç sözlüğü bir
+arada sunar; her maddenin üstünde geldiği sözlüğün adı yazar (örneğin Türkçe-Tatarca Sözlük,
+Lügat-i Naci).
 
 **Ayarlar → TDK'nin öbür sözlükleri → İndir ve maddelerin altında göster** öntanımlı olarak
 kapalıdır; kapalıyken ne bir şey indirilir ne de Ara sayfası değişir. Açınca `ozel.sqlite`
@@ -121,9 +124,10 @@ indirilir ve günde bir kez denetlenir.
 
 - **Atasözleri ve Deyimler** (13.603 söz) ile **Kişi Adları** (10.686 ad) dosyayla birlikte gelir;
   ilk günden çevrim dışı çalışır. Ayarlar kartındaki **Hazır** satırı bunları gösterir.
-- Öbür sekiz sözlük, sunucu TDK'ye sözcük sözcük sorup doldurdukça dosyaya girer. TDK istekleri
-  yavaşlattığı için bu haftalar sürer; **TDK'den alınan söz** satırı ne kadarının geldiğini
-  gösterir.
+- Öbür on bir sözlük, sunucu TDK'ye sözcük sözcük sorup doldurdukça dosyaya girer. TDK istekleri
+  yavaşlattığı için bu aylar sürer (on üç sözlüğün hepsi için yaklaşık altı ay); **TDK'den alınan
+  söz** satırı ne kadarının geldiğini gösterir. O zamana kadar bu sözlüklerin çoğu yanıtı canlı
+  sorgudan gelir.
 - Dosyada henüz olmayan bir söz, siz baktığınızda TDK'ye bir kez sorulur ve bu bilgisayarda
   saklanır. TDK'nin bu yanıtları yarım dakikayı bulabilir; TDK yanıt vermezse
   **ozel.sozluk.gov.tr'de aç** bağlantısı çıkar.

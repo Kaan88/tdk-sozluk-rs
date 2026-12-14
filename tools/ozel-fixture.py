@@ -12,7 +12,7 @@ from pathlib import Path
 
 DICT = [
     "ads", "koken-bilgisi", "etms", "ds", "yeni-derleme", "ts",
-    "osmanlica", "lehceler", "bilim-sanat", "kisi-ad",
+    "osmanlica", "lehceler", "bilim-sanat", "kisi-ad", "bati", "ls", "hts",
 ]
 DATE = "2026-11-30 09:00:00"
 

@@ -967,3 +967,133 @@ fn a_stored_answer_unpacks_only_up_to_the_cap() {
     assert!(crate::dict::inflate(&pack((MAX_REPLY + 1) as usize)).is_none());
     assert!(crate::dict::inflate(b"not zlib").is_none());
 }
+
+#[test]
+fn the_three_new_dictionaries_have_ids_bits_and_live_urls() {
+    for (d, id) in [(Dict::Bati, "bati"), (Dict::Ls, "ls"), (Dict::Hts, "hts")] {
+        assert_eq!(d.id(), id);
+        assert_eq!(Dict::from_id(id), Some(d));
+        assert_ne!(Dict::DEFAULT & d.bit(), 0, "{d:?} is shown by default");
+        assert_eq!(
+            recent(&recent_key("kitap", Scope::One(d))),
+            ("kitap", Scope::One(d))
+        );
+    }
+    assert_eq!(
+        live_url("Pastör", Dict::Bati),
+        "https://api.sozluk.gov.tr/bati?ara=past%C3%B6r&searchType=web"
+    );
+    assert_eq!(
+        live_url("kitap", Dict::Hts),
+        "https://api.sozluk.gov.tr/hts?ara=kitap&searchType=web"
+    );
+    // Every dictionary has its own bit, and the ten older ones kept theirs.
+    let all = Dict::ALL.iter().fold(0u16, |m, d| {
+        assert_eq!(m & d.bit(), 0, "{d:?}");
+        m | d.bit()
+    });
+    assert_eq!(all, (1 << 13) - 1);
+    assert_eq!(Dict::Kisi.bit(), 1 << 9);
+    assert_eq!(Dict::DEFAULT, 8191 & !Dict::Osmanlica.bit());
+    assert_eq!(dictionaries(Scope::Other, Dict::DEFAULT).count(), 12);
+}
+
+#[test]
+fn a_mask_from_ten_dictionaries_gets_the_new_ones_only_if_all_or_default_were_on() {
+    let new = Dict::Bati.bit() | Dict::Ls.bit() | Dict::Hts.bit();
+    assert_eq!(Dict::upgrade(1023, 10), 8191, "all ten on: all thirteen on");
+    assert_eq!(Dict::upgrade(959, 10), Dict::DEFAULT, "the old default");
+    let chosen = 1023 & !Dict::Kisi.bit();
+    assert_eq!(Dict::upgrade(chosen, 10), chosen, "a choice is kept");
+    assert_eq!(Dict::upgrade(0, 10), 0);
+    for mask in [0, chosen, 8191, Dict::DEFAULT & !new] {
+        assert_eq!(Dict::upgrade(mask, 13), mask, "a 13-bit mask is as saved");
+    }
+}
+
+#[test]
+fn offline_rows_of_the_new_dictionaries_are_read_and_suggested() {
+    let f = Fixture::new("new-dicts");
+    let hts = json!([{"sozluk_id":"lugati-naci","sozluk_ad":"Lügat-i Naci","madde":"kitap",
+                      "anlam":"Yazılı yaprak","column_order":["osmanlica"],"osmanlica":"كتاب"}]);
+    f.snapshot("kitap", Dict::Hts, hts.clone(), "2026-12-14 10:00:00");
+    f.snapshot("kitap", Dict::Ls, json!([]), "2026-12-14 10:00:00");
+    let st = Store::open(&f.0);
+    assert_eq!(
+        st.lookup("kitap", Dict::Hts).unwrap().records,
+        hts.as_array().unwrap().clone()
+    );
+    assert!(st.lookup("kitap", Dict::Ls).unwrap().records.is_empty());
+    assert!(st.lookup("kitap", Dict::Bati).is_none(), "asks TDK");
+    assert_eq!(
+        st.preview("kitap", Dict::Hts).as_deref(),
+        Some("Yazılı yaprak")
+    );
+    let ix = Index::load(&f.0.join("ozel.sqlite")).unwrap();
+    let found: Vec<_> = ix
+        .search("kit", Scope::One(Dict::Hts), Dict::DEFAULT)
+        .collect();
+    assert_eq!(found, vec![("kitap", Some(Dict::Hts))]);
+}
+
+#[test]
+fn bati_shows_the_meaning_and_its_source_language() {
+    let _lang = crate::lang::hold(crate::lang::Lang::Tr);
+    let e = render(
+        Dict::Bati,
+        &json!({"kelime_id":1,"sozcuk":"pastör","kistdil":"Fr.","dilacik":"pasteor",
+                "anlam":"<p>Süt vb.ni <i>pastörize</i> etmek için kullanılan araç.</p>"}),
+    );
+    assert_eq!(e.head, "pastör");
+    assert!(e.source.is_empty());
+    assert_eq!(
+        lines(&e),
+        [
+            ("", "Süt vb.ni pastörize etmek için kullanılan araç.", false),
+            ("Köken", "Fr. pasteor", false),
+        ]
+    );
+    let bare = render(
+        Dict::Bati,
+        &json!({"sozcuk":"x","kistdil":null,"dilacik":""}),
+    );
+    assert!(bare.lines.is_empty());
+}
+
+#[test]
+fn lehce_and_tarihi_entries_name_their_source_dictionary() {
+    let _lang = crate::lang::hold(crate::lang::Lang::Tr);
+    let ls = render(
+        Dict::Ls,
+        &json!({"sozluk_id":"tatarca","sozluk_ad":"Türkçe-Tatarca Sözlük","writer":"",
+                "year":null,"column_order":[],"madde":"kitap","anlam":"китап"}),
+    );
+    assert_eq!(ls.head, "kitap");
+    assert_eq!(ls.source, "Türkçe-Tatarca Sözlük");
+    assert_eq!(lines(&ls), [("", "китап", false)]);
+
+    let hts = render(
+        Dict::Hts,
+        &json!({"sozluk_id":"lugati-naci","sozluk_ad":"Lügat-i Naci","writer":"Muallim Naci",
+                "year":1891,"column_order":["osmanlica","madde","anlam"],"madde":"kitap",
+                "anlam":"Yazılmış <b>şey</b>","osmanlica":"كتاب"}),
+    );
+    assert_eq!(hts.source, "Lügat-i Naci (Muallim Naci, 1891)");
+    assert_eq!(
+        lines(&hts),
+        [("", "Yazılmış şey", false), ("Osmanlıca", "كتاب", false)]
+    );
+    // The field list may come as text; an unknown field keeps its own name.
+    for order in [json!("[\"osmanlica\",\"not\"]"), json!("osmanlica, not")] {
+        let e = render(
+            Dict::Hts,
+            &json!({"sozluk_ad":"S","madde":"m","column_order":order,"osmanlica":"o","not":"n"}),
+        );
+        assert_eq!(lines(&e), [("Osmanlıca", "o", false), ("not", "n", false)]);
+    }
+    let empty = render(
+        Dict::Ls,
+        &json!({"madde":null,"anlam":null,"column_order":null}),
+    );
+    assert!(empty.head.is_empty() && empty.source.is_empty() && empty.lines.is_empty());
+}

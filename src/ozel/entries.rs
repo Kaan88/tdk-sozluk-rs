@@ -41,6 +41,9 @@ pub struct Line {
 #[derive(Debug, Default)]
 pub struct Entry {
     pub head: String,
+    /// The source dictionary of an entry from a dictionary that gathers several (Lehçe
+    /// Sözlükleri, Tarihî Sözlükler), shown above the headword.
+    pub source: String,
     pub group: Group,
     pub lines: Vec<Line>,
     pub table: Vec<Line>,
@@ -110,6 +113,8 @@ pub fn render(d: Dict, v: &Value) -> Entry {
         Dict::Kisi => &["ad"],
         Dict::Koken => &["word"],
         Dict::Osmanlica => &["transkripsiyon", "madde"],
+        Dict::Bati => &["sozcuk"],
+        Dict::Ls | Dict::Hts => &["madde"],
     };
     let mut e = Entry {
         head: first(v, head_keys),
@@ -254,8 +259,81 @@ pub fn render(d: Dict, v: &Value) -> Entry {
             e.fields(v, &[("referances", tl("Kaynaklar", "Sources"))]);
         }
         Dict::Osmanlica => osmanlica(&mut e, v),
+        Dict::Bati => {
+            e.fields(v, &[("anlam", "")]);
+            e.line(
+                tl("Köken", "Origin"),
+                joined(&[text(v, "kistdil"), text(v, "dilacik")], " "),
+            );
+        }
+        Dict::Ls | Dict::Hts => gathered(&mut e, v),
     }
     e
+}
+
+/// Lehçe Sözlükleri and Tarihî Sözlükler answer with one record per source dictionary
+/// (`sozluk_ad`, by `writer`, `year`); `column_order` names its fields beyond the meaning.
+fn gathered(e: &mut Entry, v: &Value) {
+    let by = joined(&[text(v, "writer"), text(v, "year")], ", ");
+    e.source = match (text(v, "sozluk_ad"), by.is_empty()) {
+        (name, true) => name,
+        (name, false) if name.is_empty() => by,
+        (name, false) => format!("{name} ({by})"),
+    };
+    e.fields(v, &[("anlam", "")]);
+    let shown = ["madde", "anlam", "sozluk_id", "sozluk_ad", "writer", "year"];
+    for key in column_order(v) {
+        if !shown.contains(&key.as_str()) {
+            e.line(field_label(&key), text(v, &key));
+        }
+    }
+}
+
+/// The field names in `column_order`: a list, or a list written as text, or names separated
+/// by commas.
+fn column_order(v: &Value) -> Vec<String> {
+    let names = |list: &[Value]| -> Vec<String> {
+        list.iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    match v.get("column_order") {
+        Some(Value::Array(list)) => names(list),
+        Some(Value::String(s)) => match serde_json::from_str::<Value>(s) {
+            Ok(Value::Array(list)) => names(&list),
+            _ => s
+                .split(',')
+                .map(|k| k.trim().trim_matches(['"', '\'', '[', ']']).trim())
+                .filter(|k| !k.is_empty())
+                .map(str::to_string)
+                .collect(),
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// A field's label: the language names TDK's keys spell without Turkish letters, else the key.
+fn field_label(key: &str) -> &str {
+    match key {
+        "osmanlica" => tl("Osmanlıca", "Ottoman"),
+        "turkce" => tl("Türkçe", "Turkish"),
+        "azerice" => tl("Azerbaycanca", "Azerbaijani"),
+        "baskurtca" => tl("Başkurtça", "Bashkir"),
+        "kazakca" => tl("Kazakça", "Kazakh"),
+        "kirgizca" => tl("Kırgızca", "Kyrgyz"),
+        "ozbekce" => tl("Özbekçe", "Uzbek"),
+        "tatarca" => tl("Tatarca", "Tatar"),
+        "turkmence" => tl("Türkmence", "Turkmen"),
+        "uygurca" => tl("Uygurca", "Uyghur"),
+        "rusca" => tl("Rusça", "Russian"),
+        "ornek" => tl("Örnek", "Example"),
+        "kaynak" => tl("Kaynak", "Source"),
+        "aciklama" => tl("Açıklama", "Note"),
+        other => other,
+    }
 }
 
 /// The raw string of a field, for the few that are split on their HTML before reading as text.
@@ -464,28 +542,14 @@ fn forms(v: &Value) -> Vec<Line> {
     }
     langs
         .into_iter()
-        .map(|(lang, values)| {
-            let label = match lang {
-                "azerice" => tl("Azerbaycanca", "Azerbaijani"),
-                "baskurtca" => tl("Başkurtça", "Bashkir"),
-                "kazakca" => tl("Kazakça", "Kazakh"),
-                "kirgizca" => tl("Kırgızca", "Kyrgyz"),
-                "ozbekce" => tl("Özbekçe", "Uzbek"),
-                "tatarca" => tl("Tatarca", "Tatar"),
-                "turkmence" => tl("Türkmence", "Turkmen"),
-                "uygurca" => tl("Uygurca", "Uyghur"),
-                "rusca" => tl("Rusça", "Russian"),
-                other => other,
-            };
-            Line {
-                label: label.into(),
-                quote: false,
-                text: values
-                    .into_iter()
-                    .filter(|v| !v.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            }
+        .map(|(lang, values)| Line {
+            label: field_label(lang).into(),
+            quote: false,
+            text: values
+                .into_iter()
+                .filter(|v| !v.is_empty())
+                .collect::<Vec<_>>()
+                .join(", "),
         })
         .collect()
 }

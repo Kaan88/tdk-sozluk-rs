@@ -30,10 +30,13 @@ pub enum Dict {
     Lehceler,
     Bilim,
     Kisi,
+    Bati,
+    Ls,
+    Hts,
 }
 
 impl Dict {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 13] = [
         Self::Ads,
         Self::Koken,
         Self::Etms,
@@ -44,11 +47,31 @@ impl Dict {
         Self::Lehceler,
         Self::Bilim,
         Self::Kisi,
+        Self::Bati,
+        Self::Ls,
+        Self::Hts,
     ];
     pub const DEFAULT: u16 = ((1 << Self::ALL.len()) - 1) & !Self::Osmanlica.bit();
 
     pub const fn bit(self) -> u16 {
         1 << self as u8
+    }
+
+    /// A shown-dictionaries mask saved when Sözlük knew only the first `known` dictionaries
+    /// (ten up to 0.11.0, whose settings do not say). The ones added since are off in it only
+    /// because they did not exist: a mask with every dictionary on, or with the default of its
+    /// day, gets them too; any other choice is kept, with them off.
+    pub fn upgrade(mask: u16, known: usize) -> u16 {
+        if known >= Self::ALL.len() {
+            return mask;
+        }
+        let old_all = (1u16 << known) - 1;
+        let mask = mask & old_all;
+        if mask == old_all || mask == old_all & Self::DEFAULT {
+            mask | (Self::DEFAULT & !old_all)
+        } else {
+            mask
+        }
     }
 
     pub fn id(self) -> &'static str {
@@ -63,6 +86,9 @@ impl Dict {
             Self::Lehceler => "lehceler",
             Self::Bilim => "bilim-sanat",
             Self::Kisi => "kisi-ad",
+            Self::Bati => "bati",
+            Self::Ls => "ls",
+            Self::Hts => "hts",
         }
     }
 
@@ -88,12 +114,22 @@ impl Dict {
             ),
             Self::Bilim => tl("Bilim ve Sanat Terimleri", "Science and Arts Terminology"),
             Self::Kisi => tl("Kişi Adları Sözlüğü", "Given Names Dictionary"),
+            Self::Bati => tl(
+                "Türkçede Batı Kökenli Kelimeler Sözlüğü",
+                "Dictionary of Western Loanwords in Turkish",
+            ),
+            Self::Ls => tl("TDK Lehçe Sözlükleri", "TDK Turkic Language Dictionaries"),
+            Self::Hts => tl("TDK Tarihî Sözlükler", "TDK Historical Dictionaries"),
         }
     }
 
     pub fn menu_name(self) -> &'static str {
         match self {
             Self::Etms => tl("Eren Etimolojik Sözlüğü", "Eren's Etymological Dictionary"),
+            Self::Bati => tl(
+                "Batı Kökenli Kelimeler Sözlüğü",
+                "Western Loanwords Dictionary",
+            ),
             _ => self.name(),
         }
     }
@@ -110,6 +146,9 @@ impl Dict {
             Self::Lehceler => tl("KTLS", "CTL"),
             Self::Bilim => tl("Terim", "Terms"),
             Self::Kisi => tl("Ad", "Names"),
+            Self::Bati => tl("BKKS", "WL"),
+            Self::Ls => tl("LS", "TL"),
+            Self::Hts => tl("HTS", "HD"),
         }
     }
 
@@ -125,6 +164,9 @@ impl Dict {
             Self::Lehceler => tl("Lehçeler", "Turkic Languages"),
             Self::Bilim => self.name(),
             Self::Kisi => tl("Kişi Adları", "Given Names"),
+            Self::Bati => tl("Batı Kökenli", "Western Loanwords"),
+            Self::Ls => tl("Lehçe Sözlükleri", "Turkic Language Dictionaries"),
+            Self::Hts => tl("Tarihî Sözlükler", "Historical Dictionaries"),
         }
     }
 

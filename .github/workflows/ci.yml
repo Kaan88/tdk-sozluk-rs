@@ -24,7 +24,7 @@ env:
 jobs:
   windows:
     runs-on: >-
-      ${{ vars.KWEB_VM_ENABLED == 'true' &&
+      ${{ vars.KWEB_VM_WINDOWS_WINDOWS == 'true' &&
         github.actor == 'Kaan88' && github.triggering_actor == 'Kaan88' &&
         ((github.event_name == 'push' && github.ref_type == 'branch') ||
          github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' ||
@@ -52,7 +52,7 @@ jobs:
 
   linux:
     runs-on: >-
-      ${{ vars.KWEB_VM_ENABLED == 'true' &&
+      ${{ vars.KWEB_VM_LINUX_LINUX == 'true' &&
         github.actor == 'Kaan88' && github.triggering_actor == 'Kaan88' &&
         ((github.event_name == 'push' && github.ref_type == 'branch') ||
          github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' ||
@@ -68,7 +68,7 @@ jobs:
           persist-credentials: false
       - run: |
           packages=(
-            cmake pkg-config fonts-dejavu-core libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev
+            cmake pkg-config fonts-dejavu-core libfontconfig1-dev libfreetype-dev libx11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev
           )
           if [[ "${{ runner.environment }}" == github-hosted ]]; then
             sudo apt-get update

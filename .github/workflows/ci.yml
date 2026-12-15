@@ -68,7 +68,7 @@ jobs:
           persist-credentials: false
       - run: |
           packages=(
-            cmake pkg-config fonts-dejavu-core libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev
+            cmake pkg-config fonts-dejavu-core libfontconfig1-dev libfreetype-dev libx11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev
           )
           if [[ "${{ runner.environment }}" == github-hosted ]]; then
             sudo apt-get update

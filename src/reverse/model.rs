@@ -13,7 +13,7 @@ use ort::session::Session;
 use ort::value::TensorRef;
 use unicode_normalization::UnicodeNormalization;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use crate::lang::tl;
 
 /// The start of a pack.

@@ -233,13 +233,34 @@ Yıldıza ya da Ctrl+D'ye basarak bir sözcüğü sabitleyin. Sabitlenenler ve s
 
 Aklınıza gelmeyen bir sözcüğü anlatın ("açık yerde duyulan korku"), "Anlamdan" sekmesi anlamı buna
 uyan maddeleri sıralar; bir sonuca tıklamak ya da Enter onu açar. Sözcük türüyle (isim, sıfat,
-fiil, zarf, özel isim) daraltılabilir. Arama çevrim dışı sözlükten yapılır: sekme ilk açıldığında
-ve sözlük her değiştiğinde Sözlük anlamların dizinini (`reverse.sqlite`, veri klasöründe) bir
-kez kurar (tam sözlükte birkaç saniye). Sözcükler ilk beş harfleriyle, Türkçe harfler sadeleşerek
-eşleşir (`kemiklerin` → `kemik`). Veri klasöründe `reverse-vectors.bin` varsa anlam yakınlığı da
-katılır: başka sözcüklerle anlatılan anlamlar da bulunur (dosyayı
-`tools/build-reverse-vectors.py` yapar; indirilebilir modeller sonraki adımdır, plan:
-[docs/REVERSE-SEARCH-PLAN.md](docs/REVERSE-SEARCH-PLAN.md)).
+fiil, zarf, özel isim) daraltılabilir. Yalnızca başka bir sözcüğe gönderen maddeler
+(`agorafobi` → `alan korkusu`) gönderdikleri sözcüğün yanında görünür. Arama çevrim dışı
+sözlükten yapılır: sekme ilk açıldığında ve sözlük her değiştiğinde Sözlük anlamların dizinini
+(`reverse.sqlite`, veri klasöründe) bir kez kurar (tam sözlükte birkaç saniye).
+
+**Model olmadan** anlattığınız sözcükler anlamlarda aranır; sözcükler ilk beş harfleriyle, Türkçe
+harfler sadeleşerek eşleşir (`kemiklerin` → `kemik`).
+
+**Anlam modeliyle** başka sözcüklerle anlatılanlar da bulunur. **Ayarlar → Anlam modeli**'nden iki
+boydan biri indirilir, istenince silinir; kendiliğinden hiçbir şey indirilmez. Model bu bilgisayarda
+çalışır, yazdıklarınız bir yere gönderilmez. 55 gündelik anlatımla yapılan denemede doğru sözcük ilk
+on sonuçta şu kadar kez çıktı (ayrıntılar:
+[docs/REVERSE-SEARCH-PLAN.md](docs/REVERSE-SEARCH-PLAN.md)):
+
+| Arama | İlk onda | İndirme (Windows) | Diskte |
+|---|---|---|---|
+| Sözcüklerle | 20 / 55 | yok | yok |
+| Küçük model | 32 / 55 | 53 MB | 80 MB |
+| Orta model | 37 / 55 | 110 MB | 154 MB |
+
+Linux ve macOS'ta indirme yaklaşık 6 MB daha büyüktür. Intel işlemcili Mac'lerde model çalışmaz.
+Windows'ta Microsoft Visual C++ 2015-2022 x64 çalışma zamanının güncel bir sürümü gerekir; yoksa
+sekme bunu söyler ve sözcüklerle arar. Model ilk aramada yüklenir; üç dakika kullanılmayınca ya da
+pencere gizlenince bellekten çıkar. Dosyalar bu deponun `anlamdan-1` sürümündedir;
+`tools/build-reverse-model.py` yapar, program yalnızca içine yazılı SHA-256 sağlamasına uyanı kabul
+eder. Kullanılanlar: [multilingual-e5](https://huggingface.co/intfloat/multilingual-e5-base) ve
+[ONNX Runtime](https://github.com/microsoft/onnxruntime), ikisi de MIT
+([bildirimler](docs/ANLAMDAN-LICENSES.md)).
 
 ### Çevrim dışı sözlük ve günlük denetim
 
@@ -371,8 +392,9 @@ sozluk --word kalem        # açık pencere "kalem" maddesini gösterir
 | (yok) | Yalnızca öne gelir. |
 | `--word W` | Ara sekmesinde W maddesini açar (Geri önceki maddeye döner). |
 | `--search Q` | Ara sekmesinde Q için eşleşmeleri listeler. |
+| `--reverse ANLATIM` | Anlamdan sekmesinde bu anlatıma uyan sözcükleri listeler. |
 | `--check METİN` | Metni denetler; başka bir sayfa istenmemişse Denetle sekmesini gösterir. |
-| `--tab lookup\|check\|pinned\|settings` | O sekmeye geçer. |
+| `--tab lookup\|check\|pinned\|reverse\|settings` | O sekmeye geçer. |
 | `--theme`, `--lang`, `--full`, `--compact` | Ayarı değiştirir; açılıştaki gibi, sonraki kayıtta kalıcı olur. |
 
 `--demo` açılışları ayrı sayılır: bir demo penceresi olağan Sözlük'e hiçbir şey devretmez, ondan
@@ -456,7 +478,8 @@ düzeydeki `written`); üst düzeydeki `sha256` ve `counts` eski dosyanındır.
 ### Uygulamanın yazdıkları
 
 Sözlük yukarıdaki dosyaların içine yazmaz; yalnızca açıp okur, yenileri indiğinde dosyanın
-tamamı değişir. Veri klasöründe kendi yazdığı iki dosya vardır: `settings.ini` (ayarlar,
+tamamı değişir. Anlamdan sekmesinin `reverse.sqlite` dizini ve `anlamdan` klasörü (indirilen model)
+dışında, veri klasöründe kendi yazdığı iki dosya vardır: `settings.ini` (ayarlar,
 sabitlenenler, son bakılanlar) ve `live-cache.sqlite` (eksik bir madde istenince sozluk.gov.tr'den
 ve öbür sözlüklerin özel API'sinden alınan yanıtlar ayrı tablolarda).
 
@@ -586,7 +609,7 @@ asıl dosya değişmez. Windows'ta `LOCALAPPDATA`'yı bu klasöre, `SOZLUK_GTSY_
 `--demo-ozel-pending` eksik bir söz için beklemeyi, `--demo-ozel-progress` Ayarlar'daki örnek
 indirme ilerlemesini ağsız gösterir. Yalnızca demoda, `--demo-shot <yol.png>` açılan pencerenin
 görüntüsünü dosyaya yazar ve pencereyi kapatır. `--demo-action settings-tab-N` Ayarlar'da Tab'a N kez basar (odak halkasının
-görüntüsü için).
+görüntüsü için), `--demo-action model-card` Anlam modeli kartına gider.
 
 `--install-update` pencere açmadan yeni sürümü kurar (macOS, Windows ve AppImage). `SOZLUK_UPDATE_MANIFEST` başka bir
 bildirim dosyasının (yalnızca `https`) adresini verir; sürüm derlemesi onu yalnızca

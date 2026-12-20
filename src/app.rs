@@ -107,6 +107,12 @@ pub enum Hit {
     ReverseField,
     /// Keep the reverse search to one word type (an index of `reverse::KINDS`), or to none.
     ReverseKind(Option<usize>),
+    /// Download this size of the meaning model (an index of `reverse::files::SIZES`).
+    ModelGet(usize),
+    ModelCancel,
+    ModelRemove,
+    /// Show the meaning model's card in Settings.
+    ModelCard,
     CheckPaste,
     CheckClear,
     CheckWatch,
@@ -199,8 +205,10 @@ pub enum Msg {
     Autostart(u64, crate::autostart::Done),
     /// The reverse search's index was built (as `reverse.sqlite.new`): the number of meanings.
     ReverseBuilt(Result<usize, String>),
-    /// The reverse search's meaning vectors, or none when their file did not read.
-    ReverseLoaded(Option<Box<reverse::Semantic>>),
+    /// From the meaning model with this number.
+    Meaning(u64, reverse::worker::Said),
+    /// From the meaning model's download.
+    Model(reverse::files::Event),
 }
 
 pub struct Toast {
@@ -260,13 +268,15 @@ pub struct Sozluk {
     pub name_editing: Option<String>,
 
     /// Reverse search: the description, the word type kept to (an index of
-    /// [`reverse::KINDS`]), what it found, and the index and meaning vectors behind it.
+    /// [`reverse::KINDS`]), what it found, and the index and meaning model behind it.
     pub reverse_field: TextField,
     pub reverse_kind: Option<usize>,
     pub reverse_results: Vec<reverse::Found>,
     pub reverse: Option<reverse::Engine>,
-    pub reverse_sem: Option<Box<reverse::Semantic>>,
     pub reverse_state: ReverseState,
+    pub meaning: reverse_tab::Meaning,
+    /// Settings is to scroll to the meaning model's card when it is next drawn.
+    pub show_model: bool,
 
     pub hits: Vec<(Rect, Hit)>,
     pub rows_y: Vec<(Dict, f32)>,
@@ -485,6 +495,7 @@ impl Sozluk {
             download::remove_old(d);
             download::remove_old_beside_program();
             download::clean_startup(d);
+            reverse::files::clean(d);
             if prefs.ozel {
                 download::install_extra_pending(d, &download::OZEL);
             }
@@ -532,8 +543,9 @@ impl Sozluk {
             reverse_kind: None,
             reverse_results: Vec::new(),
             reverse: None,
-            reverse_sem: None,
             reverse_state: ReverseState::Idle,
+            meaning: Default::default(),
+            show_model: false,
             hits: Vec::new(),
             rows_y: Vec::new(),
             hover: None,
@@ -594,6 +606,7 @@ impl Sozluk {
         } else {
             s.other.read_snapshot_files(s.data_dir.as_deref());
         }
+        s.find_model();
         if let Some(w) = s.prefs.last.clone() {
             s.open_word(&w, false);
         }
@@ -1910,6 +1923,13 @@ impl Sozluk {
                 self.reverse_kind = if self.reverse_kind == k { None } else { k };
                 self.reverse_query();
             }
+            Hit::ModelGet(size) => self.get_model(size),
+            Hit::ModelCancel => self.cancel_model(),
+            Hit::ModelRemove => self.remove_model(cx),
+            Hit::ModelCard => {
+                self.set_tab(Tab::Database);
+                self.show_model = true;
+            }
             Hit::Title | Hit::Content | Hit::Suggestions | Hit::Scrollbar | Hit::Alt(_) => {}
         }
         cx.request_redraw_all();
@@ -1961,11 +1981,7 @@ impl Sozluk {
     /// page caches back. The host does the same with what it draws with
     /// (`Config::release_when_hidden`).
     fn release_memory(&mut self) {
-        // The meaning vectors are the largest thing held; they come back at the next search.
-        self.reverse_sem = None;
-        if let Some(r) = &self.reverse {
-            r.release_memory();
-        }
+        self.release_reverse();
         self.other.release_memory();
         self.store.release_memory();
         if let Some(h) = &self.history {
@@ -2652,9 +2668,10 @@ impl App for Sozluk {
         self.sync_tray(cx);
         self.sync_hotkey(cx, false);
         self.proxy = Some(cx.proxy());
-        // A launch that opened the reverse search before there was a proxy for its worker.
+        // A launch that opened the reverse search before there was a proxy for its workers.
         if self.tab == Tab::Reverse {
             self.ensure_reverse();
+            self.reverse_query();
         }
         if !crate::prefs::DEMO.load(std::sync::atomic::Ordering::Relaxed) {
             self.autostart_sys = crate::autostart::Real::new();
@@ -2820,7 +2837,13 @@ impl App for Sozluk {
             self.scroll[Tab::Lookup.index()] = (y - 150.0).max(0.0);
             cx.request_redraw_all();
         }
-        if name == "demo-shot" && self.demo_shot.is_some() {
+        if name == "demo-action" && self.demo_action.as_deref() == Some("model-card") {
+            self.activate(cx, Hit::ModelCard);
+        }
+        if name == "demo-shot" && self.meaning.waiting() {
+            // The picture is of the model's answer.
+            cx.timer_at("demo-shot", cx.now() + Duration::from_millis(200));
+        } else if name == "demo-shot" && self.demo_shot.is_some() {
             self.take_demo_shot = true;
             cx.request_redraw_all();
         }
@@ -2869,7 +2892,8 @@ impl App for Sozluk {
             Msg::Focus => return self.focus_shown(cx),
             Msg::Autostart(asked, done) => return self.autostart_done(cx, asked, done),
             Msg::ReverseBuilt(built) => return self.reverse_built(cx, built),
-            Msg::ReverseLoaded(sem) => return self.reverse_loaded(cx, sem),
+            Msg::Meaning(id, said) => return self.meaning_said(cx, id, said),
+            Msg::Model(e) => return self.model_event(cx, e),
         };
         self.live_pending.remove(&w);
         match r {

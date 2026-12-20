@@ -2604,19 +2604,18 @@ fn draw_reverse(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) -> 
             )
             .to_string(),
         ),
-        ReverseState::Loading => Some(
-            tl(
-                "Anlam vektörleri yükleniyor…",
-                "Loading the meaning vectors…",
-            )
-            .to_string(),
-        ),
         ReverseState::Failed(why) => Some(tf!(
             "Dizin hazırlanamadı: {}",
             "The index could not be built: {}",
             crate::lang::plain_error(why)
         )),
-        ReverseState::Idle => None,
+        ReverseState::Idle => s.meaning.failed.as_ref().map(|why| {
+            tf!(
+                "Anlam modeli çalışmadı, sözcüklerle aranıyor: {}",
+                "The meaning model did not run, searching by words: {}",
+                why
+            )
+        }),
     };
     if let Some(note) = note {
         y += w::infobar(
@@ -2635,23 +2634,40 @@ fn draw_reverse(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) -> 
 
     if s.reverse_field.text().trim().is_empty() {
         let n = s.reverse.as_ref().map_or(0, |e| e.meanings as u64);
-        let how = match &s.reverse_sem {
-            Some(sem) => tf!(
-                "{} anlam · anlamdaki sözcüklerle ve anlam yakınlığıyla arar (vektörler {} MB)",
-                "{} meanings · searches by their words and by closeness of meaning (vectors {} MB)",
-                fmt_n(n),
-                fmt_n((sem.size() >> 20) as u64)
-            ),
-            None => tf!(
+        let how = if s.meaning.installed.is_some() && s.meaning.failed.is_none() {
+            tf!(
+                "{} anlam · anlam yakınlığına göre arar",
+                "{} meanings · searches by closeness of meaning",
+                fmt_n(n)
+            )
+        } else {
+            tf!(
                 "{} anlam · anlamlardaki sözcüklerle arar",
                 "{} meanings · searches by the words of the meanings",
                 fmt_n(n)
-            ),
+            )
         };
         p.text(Face::Ui, 12.5, x + 4.0, y + 10.0, &how, pal.muted, wid);
-        return y + 24.0 - page.y;
+        y += 30.0;
+        if crate::reverse::files::SUPPORTED && s.meaning.installed.is_none() {
+            let text = tl(
+                "Başka sözcüklerle anlattıklarınızı da bulması için bir anlam modeli indirin. Model bu bilgisayarda çalışır.",
+                "Download a meaning model to also find what you describe in other words. It runs on this computer.",
+            );
+            p.paragraph(Face::Ui, 12.5, x + 4.0, y, wid - 8.0, text, pal.muted);
+            y += p.paragraph_height(Face::Ui, 12.5, wid - 8.0, text) + 10.0;
+            let label = tl("Modelleri göster", "Show the models");
+            let bw = w::text_button_w(p, label);
+            let r = Rect::new(x + 4.0, y, bw, 28.0);
+            g.btn(p, r, label, Hit::ModelCard, false);
+            y += 36.0;
+        }
+        return y - page.y;
     }
-    if s.reverse_results.is_empty() && s.reverse.is_some() && s.reverse_state == ReverseState::Idle
+    if s.reverse_results.is_empty()
+        && s.reverse.is_some()
+        && s.reverse_state == ReverseState::Idle
+        && !s.meaning.waiting()
     {
         p.text(
             Face::Ui,
@@ -2676,17 +2692,20 @@ fn draw_reverse(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) -> 
             pal.text,
             r.w - 24.0,
         );
-        if !f.kind.is_empty() {
+        // The word type, then the words that only point to this one.
+        let beside = match (f.kind.is_empty(), f.names.is_empty()) {
+            (_, true) => f.kind.clone(),
+            (true, false) => f.names.clone(),
+            (false, false) => format!("{} · {}", f.kind, f.names),
+        };
+        if !beside.is_empty() {
             let nw = p.measure(Face::Semibold, 13.5, &f.word);
-            p.text(
-                Face::Ui,
-                11.5,
-                r.x + 22.0 + nw,
-                r.y + 15.0,
-                &f.kind,
-                pal.muted,
-                r.w - 40.0 - nw,
-            );
+            let room = r.w - 34.0 - nw;
+            if room > 40.0 {
+                let beside = p.elide(Face::Ui, 11.5, &beside, room);
+                let at = r.x + 22.0 + nw;
+                p.text(Face::Ui, 11.5, at, r.y + 15.0, &beside, pal.muted, room);
+            }
         }
         p.text(
             Face::Ui,
@@ -2898,6 +2917,12 @@ fn draw_database(
 
     // TDK's other dictionaries: numbers, the dictionaries to show and the file's delete.
     y += other::settings(s, g, p, Rect::new(x, y, wid, 0.0)) + 12.0;
+
+    if std::mem::take(&mut s.show_model) {
+        s.scroll[Tab::Database.index()] = (y - page.y - 12.0).max(0.0);
+        g.anim.wake_at(Instant::now());
+    }
+    y += draw_model(s, g, p, x, y, wid) + 12.0;
 
     // The history notes.
     let rows: Vec<(String, String)> = match s.history.as_ref() {
@@ -3486,6 +3511,120 @@ fn draw_files_update(
         g.btn(p, r, label, Hit::DictCheck, true);
     }
     card.h
+}
+
+/// The meaning model's card ("Anlamdan" tab): what it is for, then each size with its button, and
+/// the running download. Returns the height.
+fn draw_model(s: &Sozluk, g: &mut Pg<'_>, p: &mut Painter, x: f32, y: f32, wid: f32) -> f32 {
+    use crate::reverse::files::{Event as E, SIZES, SUPPORTED};
+    let pal = g.c.pal;
+    let m = &s.meaning;
+    let inner = wid - 28.0;
+    let about = if SUPPORTED {
+        tl(
+            "İndirilirse Anlamdan sekmesi başka sözcüklerle anlattıklarınızı da bulur. Model bu bilgisayarda çalışır; yazdıklarınız bir yere gönderilmez.",
+            "With one, the By meaning tab also finds what you describe in other words. The model runs on this computer; what you type is not sent anywhere.",
+        )
+    } else {
+        tl(
+            "Intel işlemcili Mac'lerde anlam modeli çalışmaz; Anlamdan sekmesi sözcüklerle arar.",
+            "The meaning model does not run on Intel Macs; the By meaning tab searches by words.",
+        )
+    };
+    let about_h = p.paragraph_height(Face::Ui, 12.5, inner, about);
+    let status = match (&m.failed, &m.download) {
+        _ if m.stopping() => Some((tl("Durduruluyor…", "Stopping…").to_string(), false)),
+        (_, Some((_, E::Progress(n, total)))) if *total > 0 => Some((
+            tf!(
+                "İndiriliyor: {} / {}",
+                "Downloading: {} of {}",
+                file_size(*n),
+                file_size(*total)
+            ),
+            false,
+        )),
+        (_, Some((_, E::Progress(..)))) => {
+            Some((tl("Denetleniyor…", "Checking…").to_string(), false))
+        }
+        (_, Some((_, E::Failed(why)))) => Some((
+            tf!("Olmadı: {}", "Failed: {}", crate::lang::plain_error(why)),
+            true,
+        )),
+        (Some(why), _) => Some((
+            tf!("Model çalışmadı: {}", "The model did not run: {}", why),
+            true,
+        )),
+        _ => None,
+    };
+    let status_h = status.as_ref().map_or(0.0, |(t, _)| {
+        p.paragraph_height(Face::Ui, 12.5, inner, t) + if m.busy() { 18.0 } else { 8.0 }
+    });
+    const ROW: f32 = 48.0;
+    let rows = if SUPPORTED { SIZES.len() } else { 0 };
+    let h = 40.0 + about_h + 10.0 + rows as f32 * ROW + status_h + 4.0;
+    let card = Rect::new(x, y, wid, h);
+    w::card(p, &g.c, card);
+    let left = card.x + 14.0;
+    p.text(
+        Face::Semibold,
+        13.5,
+        left,
+        card.y + 20.0,
+        tl("Anlam modeli", "Meaning model"),
+        pal.text,
+        inner,
+    );
+    let mut ry = card.y + 36.0;
+    p.paragraph(Face::Ui, 12.5, left, ry, inner, about, pal.muted);
+    ry += about_h + 10.0;
+    for (i, size) in SIZES.iter().enumerate().take(rows) {
+        let here = m.installed.as_ref().is_some_and(|k| k.size == i);
+        let (label, hit) = match &m.download {
+            Some((k, _)) if m.busy() && *k == i => (tl("Durdur", "Stop"), Hit::ModelCancel),
+            _ if here => (tl("Sil", "Delete"), Hit::ModelRemove),
+            _ => (tl("İndir", "Download"), Hit::ModelGet(i)),
+        };
+        let bw = w::text_button_w(p, label).max(76.0);
+        let text_w = inner - bw - 12.0;
+        let name = match size.key {
+            "small" => tl("Küçük", "Small"),
+            _ => tl("Orta: daha isabetli", "Medium: more accurate"),
+        };
+        p.text(Face::Ui, 13.0, left, ry + 12.0, name, pal.text, text_w);
+        let sizes = if here {
+            tf!("Kurulu · {}", "Installed · {}", file_size(size.disk()))
+        } else {
+            tf!(
+                "{} indirilir, diskte {}",
+                "{} to download, {} on the disk",
+                file_size(size.download()),
+                file_size(size.disk())
+            )
+        };
+        p.text(Face::Ui, 12.0, left, ry + 31.0, &sizes, pal.muted, text_w);
+        let r = Rect::new(card.right() - 14.0 - bw, ry + 7.0, bw, 28.0);
+        // While one is downloaded only its Stop can be pressed.
+        if m.stopping() || m.busy() && hit != Hit::ModelCancel {
+            p.frame(r, RADIUS, pal.field, pal.line);
+            p.text_center(Face::Ui, 12.5, r, label, pal.faint);
+        } else {
+            g.btn(p, r, label, hit, false);
+        }
+        ry += ROW;
+    }
+    if let Some((text, warn)) = status {
+        let ink = if warn { pal.warn } else { pal.muted };
+        p.paragraph(Face::Ui, 12.5, left, ry, inner, &text, ink);
+        if let Some((_, E::Progress(n, total))) = &m.download
+            && m.busy()
+        {
+            let bar = Rect::new(left, ry + status_h - 12.0, inner, 4.0);
+            p.rbox(bar, 2.0, pal.hover);
+            let done = (*n as f32 / (*total).max(1) as f32).clamp(0.0, 1.0);
+            p.rbox(Rect::new(bar.x, bar.y, bar.w * done, 4.0), 2.0, pal.accent);
+        }
+    }
+    h
 }
 
 /// How long ago, in words: "az önce", "12 dk önce", "3 saat önce", "2 gün önce".

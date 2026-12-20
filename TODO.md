@@ -193,6 +193,14 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
 - Doğrulanmadı: `heceleme` ve `fonemik`'in gerçek değerleri. / Unverified: the real values of
   `heceleme` and `fonemik`.
 
+## Anlam modeli / Meaning model
+
+- `anlamdan-1` sürümü yayımlanana dek Ayarlar'daki indirme başarısız olur; yayımlandıktan sonra her
+  sistemde gerçek bir indirme denenmeli. / Downloads in Settings fail until the pre-release
+  `anlamdan-1` is published; then a real download is to be tried on each system.
+- Modelin kendisi yalnızca Windows'ta çalıştırıldı; Linux ve Mac'te denenmedi. / The model itself has
+  run on Windows only, not on Linux or a Mac.
+
 ## Belki / Maybe
 
 - Sıkışık görünümden "Alt yazı için" içeriği (eş ve karşıt anlamlı yongaları, harf farklarıyla)

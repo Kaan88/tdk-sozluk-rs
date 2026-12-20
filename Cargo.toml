@@ -25,12 +25,15 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 ureq = { version = "2", default-features = false, features = ["tls"] }
 # TDK sends MP3 under a WAV name. Decode just MP3 to PCM for the existing native players.
 symphonia = { version = "0.6.1", default-features = false, features = ["mp3"] }
+# The meaning model of the "Anlamdan" tab runs on ONNX Runtime, a library downloaded with the model and
+# loaded at run time: only the bindings are in the program.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-17"] }
 # The updater's transport: WinHTTP on Windows, the system libcurl loaded at run time elsewhere.
 mdshared-fetch = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "1641f1e35dbfbe541d337f03bdef5a869335a8a6" }
 
 # The system-wide lookup shortcut: only Windows has it so far.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 opt-level = 3

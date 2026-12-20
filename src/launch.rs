@@ -7,10 +7,11 @@ use crate::theme::Mode;
 
 /// What a command line asks for: `--demo` (settings untouched), `--demo-switch`,
 /// `--demo-lookup-key` (with `--demo`: the Ctrl+Alt+K shortcut on), `--word W`,
-/// `--tab lookup|check|pinned|database`, `--check TEXT`, `--search Q`, `--theme
-/// system|light|dark`, `--lang tr|en`, `--full`, `--compact`, `--scroll
+/// `--tab lookup|check|pinned|reverse|database`, `--check TEXT`, `--search Q`, `--reverse
+/// DESCRIPTION`, `--theme system|light|dark`, `--lang tr|en`, `--full`, `--compact`, `--scroll
 /// PIXELS`, `--demo-action scope:<dict id>` (that dictionary's own page, switched on for the
-/// run) or `open-<dict id>` (its row open under the entry, scrolled into view), and
+/// run), `open-<dict id>` (its row open under the entry, scrolled into view) or `model-card` (the
+/// meaning model's card in Settings), and
 /// `--update-failed` (added by the Windows setup when an update did not finish), and `--tray`
 /// (the start-at-sign-in entry's: the window starts hidden in the tray). Anything else is
 /// ignored.

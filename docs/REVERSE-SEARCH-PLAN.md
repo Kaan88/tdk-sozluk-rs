@@ -6,17 +6,16 @@ progress; it is updated with each commit on the branch `claude/sozluk-reverse-se
 
 ## Decisions (the owner's)
 
-- **Hybrid** ("Queue hybrid"): keyword search (SQLite FTS5) and static embeddings, the two
-  rankings merged.
-- **Models are opt-in downloads** ("Add it"): nothing is added to the installer. Only FTS5 is
-  built in. The static model and two transformer models (a small and a large one) are each one
-  download of model plus precomputed meaning vectors, checked by SHA-256, hosted as GitHub
-  release assets like the updates. Settings shows a picker, the size on disk and a Remove button.
+- **Models are opt-in downloads** ("Add it"): nothing is added to the installer. Only the keyword
+  search (SQLite FTS5) is built in. Settings shows the models, their sizes and a Delete button.
   New or changed TDK meanings get vectors embedded locally as they arrive.
-- **Runtime** (2026-12-20): ONNX Runtime, downloaded with each transformer model (10–20 MB more per
-  model), not candle built in: the installer grows by about 2 MB only.
-- **Unloading**: the model is unloaded when the window is minimised and after a short idle
-  timeout. Reverse search is not used from the lookup shortcut, so a reload after it is fine.
+- **Two models, small and medium, both compressed**; no large one and no static word vectors
+  (first planned as a hybrid of keywords and static vectors; the measurements below ended that).
+  With a model its ranking is used alone; keywords are for a copy without one.
+- **Pointer words** are shown beside the word they point to (`agorafobi` beside `alan korkusu`).
+- **Runtime**: ONNX Runtime, downloaded with the model, not candle built in.
+- **Unloading**: the model is unloaded when the window is out of sight and after a short idle
+  time. Reverse search is not used from the lookup shortcut, so a reload after it is fine.
 - Order: toolkit move → gtsy work (PR #44) → hybrid reverse search (this branch) → opt-in model
   downloads. No merge and no release without the owner's word.
 
@@ -37,59 +36,37 @@ progress; it is updated with each commit on the branch `claude/sozluk-reverse-se
 - Results are words, each with the meaning that fits best; a word type filter (isim, sıfat,
   fiil, zarf, özel isim).
 
-### Meaning ranking (opt-in file)
+### Meaning ranking (opt-in download)
 
-- `reverse-vectors.bin` in the data folder: static word vectors for every word form of the
-  dictionary's meanings and for every five-letter stem (`~stem`), int8 with a scale per row
-  (format in `src/reverse.rs`, `Vectors`). Made by `tools/build-reverse-vectors.py` from a
-  model2vec model distilled from a multilingual sentence model.
-- A text's vector is the mean of its words' (a word not in the file is found by its stem); the
-  meaning vectors are made when the file is loaded (a mean of word vectors is cheap), so a new
-  dictionary needs no new vectors file. Brute-force dot product over all meanings.
-- Merged with the keyword ranking by reciprocal rank fusion (k = 60).
-- Dropped when the window is hidden (with the other memory the app gives back), loaded again at
-  the next search.
-
-### Transformer models (step 4)
-
-- A small (multilingual-e5-small int8, about 120 MB) and a large one (e5-base or bge-m3 class),
-  each one download: the model and its meaning vectors, made by a tool on the owner's PC.
-- Runs in process on ONNX Runtime, a library downloaded with the model and loaded at run time. The query is embedded by the model; meanings TDK added since the vectors were made
-  are embedded locally as they arrive.
-- Unloaded when minimised and after an idle timeout (2–5 min).
+- `tools/build-reverse-model.py` makes the files of the GitHub pre-release `anlamdan-1` (never the
+  latest release: self-update reads that one): per model an `.onnx` and a `.pack`, and ONNX Runtime
+  for each system. `src/reverse/files_table.rs` holds their sizes and SHA-256.
+- **Model**: multilingual-e5-small or -base with only the word pieces Turkish text needs (about
+  31,500 of 250,000) and weights as signed bytes.
+- **Pack** (`Pack` in `src/reverse/model.rs`): the word pieces, a projection of the model's vectors
+  to 256 numbers, and the vector of every meaning by the hash of its text. The app splits text
+  itself (`Pieces`); on all 106,700 meaning texts it does so as the model's own tokenizer does.
+- **Worker** (`src/reverse/worker.rs`): one thread holds the model. It gives each meaning of the
+  index its vector from the pack, else from an earlier run (`.extra`), else from the model, a few at
+  a time between searches. A search is a dot product over all meanings. It ends after three minutes
+  without a search and when the window goes out of sight.
+- The library is checked against its SHA-256 before each load. On Windows the Visual C++ runtime's
+  version is looked at first: ONNX Runtime ends the process with one older than 14.40.
+- One model at a time, in `anlamdan` in the data folder; the other size and older versions' files
+  are deleted when a download is done and at start.
 
 ## Milestones
 
-Step 3, hybrid reverse search:
-
 - [x] `src/reverse.rs`: index build from `gtsy.sqlite`, FTS5 search with F5 stems and word type
-      filter, vectors file reader, meaning vectors, reciprocal rank fusion; tests with real
-      fixtures and written entries.
-- [x] Tab "Anlamdan" / "By meaning" (Ctrl+4; first called "Tersine" / "Reverse"; Settings moves to Ctrl+5): the field (wired as the
-      check field: `FieldInput`, edit menu, drag), the word type control, the results (a click or
-      Enter opens the word), notes while the index is built or the vectors load.
-- [x] `tools/build-reverse-vectors.py`: model2vec model → `reverse-vectors.bin`, with the
-      dictionary's words and stems; size report. Tried with `--fake-dim` only (hashed vectors):
-      the cloud machine cannot download a model.
-- [x] Measure on a synthetic dictionary of 97,000 words and 161,452 meanings (random words of
-      the headword list; real meanings may differ): index built in 3.5 s, 34 MB on disk; a
-      keyword search 7 ms; vectors file 12 MB at 128 numbers a word (23 MB at 256) for 67,000
-      forms and 21,000 stems; meaning vectors made in 0.7 s, 30 MB held; both rankings 16–20 ms.
-      (`cargo test --release bench_reverse -- --ignored --nocapture` with `SOZLUK_BENCH_GTSY`
-      and `SOZLUK_BENCH_VECTORS`.)
-- [ ] Measure on the real dictionary and a real model (the owner's PC), and tune
-      `MIN_SIMILARITY` (0.3, untuned) and the stopwords.
-- [x] Tried on screen under Xvfb with a sample dictionary (keyword results; hashed vectors
-      loaded).
-- [x] README.
-
-Step 4, opt-in models:
-
-- [ ] Settings: model picker (none, static, small, large), size on disk, Remove.
-- [ ] Download with SHA-256 from release assets (the updater's way), into the data folder.
-- [ ] Transformer inference in process; idle timeout and unload on minimise.
-- [ ] Local embedding of new meanings; vectors file per model.
-- [ ] Tool to make each model's download; the owner publishes the release assets.
+      filter; tests with real fixtures and written entries.
+- [x] Tab "Anlamdan" / "By meaning" (Ctrl+4; Settings moves to Ctrl+5): the field, the word type
+      control, the results, notes while the index is built.
+- [x] Measured on the real dictionary and real models.
+- [x] The tool that makes the downloads; both models and the runtime made.
+- [x] Download with SHA-256, Settings card, Delete.
+- [x] Inference in process, idle end and unload out of sight, local vectors for new meanings.
+- [ ] The owner publishes the pre-release `anlamdan-1` (the app's downloads fail until then), then
+      the download is tried for real on each system.
 
 ## Measured on the real dictionary (2026-12-20)
 
@@ -109,13 +86,16 @@ the first 5 and 10 results:
 - The equal-weight merge with the keywords takes a transformer's gain away (first 30
   descriptions, top 10: e5-small 18 → 12, e5-base 21 → 11). Keywords at 0.15 to 0.3 of the weight
   do not help either. With a transformer, use its ranking alone.
-- bge-m3 is twice the size of e5-base and not better here. An int8 e5-base is not tried yet.
-- Meaning vectors kept as signed bytes lose little. Putting the headword or the names that point to
-  it before the meaning does not help.
+- bge-m3 is twice the size of e5-base and not better here.
+- Putting the headword or the names that point to it before the meaning does not help.
 - `agorafobi` has no meaning of its own in TDK's data: it points to `alan korkusu`, so it can never
-  be a result (12,478 headwords are pointed to like this). Show such names beside the result.
+  be a result (12,478 headwords are pointed to like this). Such names are shown beside the result.
 
-## Progress log
+As shipped (word pieces cut, signed bytes per channel, vectors of 256 numbers as signed bytes):
 
-- 2026-12-20: engine and tab built and tested; tab seen on screen; measured on a synthetic full
-  dictionary. No real vectors file yet: the meaning ranking's quality is unknown.
+| Model | Top 5 | Top 10 | Model file | All of it, gzip'd, on Windows |
+|---|---|---|---|---|
+| small | 28 | 32 | 33 MB | 53 MB |
+| medium | 33 | 37 | 106 MB | 110 MB |
+
+The 55 descriptions also chose the models and their settings, so expect somewhat less of others.

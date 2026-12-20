@@ -203,176 +203,104 @@ fn an_index_of_another_version_or_none_does_not_open_and_a_build_replaces_the_fi
 }
 
 #[test]
-fn rankings_merge_by_reciprocal_rank() {
-    let f = |w: &str| Found {
-        word: w.into(),
-        kind: String::new(),
-        text: String::new(),
-    };
-    let a = vec![f("a"), f("b"), f("c")];
-    let b = vec![f("c"), f("d"), f("b")];
-    // b and c are in both; c is first in one, b second and third.
-    assert_eq!(
-        words_of(&merge(&[a.clone(), b.clone()], 10)),
-        ["c", "b", "a", "d"]
-    );
-    assert_eq!(words_of(&merge(&[a, b], 2)), ["c", "b"]);
-    assert!(merge(&[], 5).is_empty());
-}
-
-/// A vectors file of these words.
-fn vectors_file(dim: usize, rows: &[(&str, Vec<f32>)]) -> Vec<u8> {
-    let mut b = MAGIC.to_vec();
-    b.extend((dim as u32).to_le_bytes());
-    b.extend((rows.len() as u32).to_le_bytes());
-    for (name, _) in rows {
-        b.extend((name.len() as u16).to_le_bytes());
-        b.extend(name.as_bytes());
-    }
-    let mut scales = Vec::new();
-    for (_, v) in rows {
-        let m = v.iter().fold(0.0_f32, |m, x| m.max(x.abs())).max(1e-9);
-        scales.push(m / 127.0);
-        b.extend(v.iter().map(|x| (x / m * 127.0).round() as i8 as u8));
-    }
-    for s in scales {
-        b.extend(s.to_le_bytes());
-    }
-    b
+fn a_word_that_only_points_to_another_is_shown_beside_it() {
+    let dir = temp("names");
+    let gtsy = sample_gtsy(&dir);
+    let points: serde_json::Value = serde_json::json!([{"madde": "kuyruk acısı korkusu", "ozelMi": false,
+        "anlamlarListe": [{"anlam": "", "orneklerListe": [], "ozelliklerListe": [],
+            "sozcukTuru": "isim", "anlamEsAnlam": [], "anlamKarsitAnlam": [],
+            "anlamReferans": [{"hedef_madde": "klostrofobi"}]}]}]);
+    let es = parse(&points.to_string()).unwrap();
+    assert_eq!(es[0].meanings[0].targets, ["klostrofobi"]);
+    Connection::open(&gtsy)
+        .unwrap()
+        .execute(
+            "INSERT INTO gtsy VALUES ('kuyruk acısı korkusu', 'ok', ?1, '2026-12-20')",
+            params![zlib(&points.to_string())],
+        )
+        .unwrap();
+    let out = dir.join(FILE);
+    build(&gtsy, &out).unwrap();
+    let e = Engine::open(&out).unwrap();
+    let got = e.search_words("kapalı yer", None, 1);
+    assert_eq!(got[0].word, "klostrofobi");
+    assert_eq!(got[0].names, "kuyruk acısı korkusu");
+    assert_eq!(e.search_words("kemik doku", None, 1)[0].names, "");
 }
 
 #[test]
-fn vectors_read_and_a_text_is_the_mean_of_its_words() {
-    let file = vectors_file(
-        3,
-        &[
-            ("korku", vec![1.0, 0.0, 0.0]),
-            ("~kalab", vec![0.0, 1.0, 0.0]),
-            ("yer", vec![0.0, 0.0, 2.0]),
-        ],
-    );
-    let v = Vectors::parse(&file).unwrap();
-    assert_eq!(v.dim, 3);
-    // `kalabalık` by its stem; `yer` scaled; unknown words left out.
-    let e = v.embed("korku kalabalık yer bilinmeyen").unwrap();
-    let r = 1.0 / 6.0_f32.sqrt();
-    for (a, b) in e.iter().zip([r, r, 2.0 * r]) {
-        assert!((a - b).abs() < 0.01, "{e:?}");
-    }
-    assert!(v.embed("bilinmeyen").is_none());
-    // Broken files.
-    assert!(Vectors::parse(b"nothing").is_err());
-    assert!(Vectors::parse(&file[..file.len() - 1]).is_err());
-    let mut longer = file.clone();
-    longer.push(0);
-    assert!(Vectors::parse(&longer).is_err());
+fn the_models_answer_is_read_back_in_its_order() {
+    let (_dir, e) = built("found");
+    let docs = e.docs().unwrap();
+    assert_eq!(docs.len(), e.meanings);
+    let id = |w: &str| docs.iter().find(|d| d.word == w).unwrap().id;
+    let got = e.found(&[id("klostrofobi"), id("Ankara"), -1, id("agorafobi")]);
+    assert_eq!(words_of(&got), ["klostrofobi", "Ankara", "agorafobi"]);
+    assert_eq!(got[1].kind, "özel isim");
 }
 
+/// The search on a full dictionary and a real model, its time and what it finds: `SOZLUK_BENCH_GTSY`
+/// (a `gtsy.sqlite`) and `SOZLUK_BENCH_MODEL` (data folders a model was downloaded to, as in `PATH`).
+/// `cargo test --release bench_reverse -- --ignored --nocapture`.
 #[test]
-fn meaning_vectors_find_a_word_by_other_words_and_merge_with_the_index() {
-    let (_dir, e) = built("semantic");
-    // "dehşet" never occurs in a meaning; its vector is korku's.
-    let fear = vec![1.0, 0.0, 0.0, 0.0];
-    let place = vec![0.0, 1.0, 0.0, 0.0];
-    let closed = vec![0.0, 0.0, 1.0, 0.0];
-    let file = vectors_file(
-        4,
-        &[
-            ("dehşet", fear.clone()),
-            ("~korku", fear.clone()),
-            ("~yerle", place.clone()),
-            ("~acik", vec![0.0, 0.5, 0.0, 0.0]),
-            ("~kalab", vec![0.0, 0.7, 0.0, 0.0]),
-            ("~kapal", closed.clone()),
-            ("kapalı", closed),
-            ("~kemik", vec![0.0, 0.0, 0.0, 1.0]),
-        ],
-    );
-    let sem = Semantic::new(&e, Vectors::parse(&file).unwrap());
-    assert!(sem.size() > 0);
-    // Words alone find nothing for "dehşet"; the vectors find both fears.
-    assert!(e.search_words("dehşet", None, 5).is_empty());
-    let got = sem.search("dehşet kalabalık açık", None, 5);
-    assert_eq!(got[0].word, "agorafobi", "{got:?}");
-    assert!(words_of(&got).contains(&"klostrofobi"));
-    // Kept to a word type.
-    assert!(sem.search("dehşet", Some("sıfat"), 5).is_empty());
-    // Merged: the index's and the vectors' agree on klostrofobi for "kapalı dehşet".
-    let both = search(&e, Some(&sem), "kapalı dehşet", None, 5);
-    assert_eq!(both[0].word, "klostrofobi", "{both:?}");
-    // Without vectors, the index alone.
-    assert_eq!(
-        words_of(&search(&e, None, "kapalı yer", None, 1)),
-        ["klostrofobi"]
-    );
-}
-
-/// Timings on a full dictionary: `SOZLUK_BENCH_GTSY` (a `gtsy.sqlite`) and, optionally,
-/// `SOZLUK_BENCH_VECTORS` (a vectors file). `cargo test --release bench_reverse -- --ignored
-/// --nocapture`.
-#[test]
-#[ignore]
+#[ignore = "needs the dictionary and a downloaded model"]
 fn bench_reverse() {
-    use std::time::Instant;
-    let Ok(gtsy) = std::env::var("SOZLUK_BENCH_GTSY") else {
-        return;
-    };
+    use std::time::{Duration, Instant};
+    let gtsy = std::env::var("SOZLUK_BENCH_GTSY").expect("SOZLUK_BENCH_GTSY");
+    let models = std::env::var_os("SOZLUK_BENCH_MODEL").expect("SOZLUK_BENCH_MODEL");
     let dir = temp("bench");
     let out = dir.join(FILE);
     let t = Instant::now();
     let n = build(Path::new(&gtsy), &out).unwrap();
-    let size = std::fs::metadata(&out).unwrap().len();
-    println!(
-        "build: {n} meanings in {:?}, {} MB",
-        t.elapsed(),
-        size >> 20
-    );
-    let e = Engine::open(&out).unwrap();
-    let show = |got: &[Found]| {
-        let first: Vec<&str> = got.iter().take(10).map(|f| f.word.as_str()).collect();
-        println!("      {}", first.join(" | "));
-    };
-    // Descriptions in words of their own, not the dictionary's.
+    let size = std::fs::metadata(&out).unwrap().len() >> 20;
+    println!("build: {n} meanings in {:?}, {size} MB", t.elapsed());
+    for model in std::env::split_paths(&models) {
+        let with = files::installed(&model).expect("a whole model");
+        println!("{}", model.display());
+        bench_model(&out, with);
+    }
+}
+
+fn bench_model(index: &Path, with: files::Installed) {
+    use std::time::{Duration, Instant};
+    let e = Engine::open(index).unwrap();
+    let t = Instant::now();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let brain = worker::Brain::start(index.to_path_buf(), with, move |s| {
+        let _ = tx.send(s);
+    });
+    let wait = Duration::from_secs(300);
+    assert!(matches!(rx.recv_timeout(wait), Ok(worker::Said::Ready)));
+    println!("model ready in {:?}", t.elapsed());
+    // Descriptions in words of their own, not the dictionary's, and a word that fits.
     let queries = [
-        "açık yerde duyulan korku",
-        "kemik içindeki yumuşak doku",
-        "su",
-        "denizde yaşayan büyük memeli hayvan",
-        "kitap okumayı çok seven kişi",
-        "yağmurdan sonra gökyüzünde çıkan renkli kuşak",
-        "başkasının acısına üzülmek",
-        "uyuyamama hastalığı",
-        "parasını harcamayı sevmeyen kimse",
-        "yıldızları inceleyen bilim insanı",
-        "eşi ölmüş kadın",
-        "aynı anlama gelen sözcük",
-        "gece uyurken gezen",
-        "bir işi sürekli ertelemek",
-        "kendini beğenmiş",
-        "iki ülke arasındaki çizgi",
+        ("açık yerde duyulan korku", "alan korkusu"),
+        ("kemik içindeki yumuşak doku", "ilik"),
+        ("denizde yaşayan büyük memeli hayvan", "balina"),
+        ("kitap okumayı çok seven kişi", "kitap kurdu"),
+        ("yağmurdan sonra gökyüzünde çıkan renkli kuşak", "gökkuşağı"),
+        ("uyuyamama hastalığı", "uykusuzluk"),
+        ("parasını harcamayı sevmeyen kimse", "cimri"),
+        ("yıldızları inceleyen bilim insanı", "gök bilimci"),
+        ("eşi ölmüş kadın", "dul"),
+        ("aynı anlama gelen sözcük", "eş anlamlı"),
+        ("gece uyurken gezen", "uyurgezer"),
+        ("iki ülke arasındaki çizgi", "sınır"),
     ];
-    for q in queries {
+    let mut hits = 0;
+    for (id, (q, want)) in (1..).zip(queries) {
         let t = Instant::now();
-        let got = e.search_words(q, None, 30);
-        println!("words {q:?}: {} in {:?}", got.len(), t.elapsed());
-        show(&got);
+        assert!(brain.ask(id, q, None, 30));
+        let Ok(worker::Said::Found(got, ids)) = rx.recv_timeout(wait) else {
+            panic!("no answer to {q:?}");
+        };
+        let took = t.elapsed();
+        assert_eq!(got, id);
+        let found = e.found(&ids);
+        let first = words_of(&found[..found.len().min(10)]);
+        hits += usize::from(first.contains(&want));
+        println!("{q:?} in {took:?}: {}", first.join(" | "));
     }
-    if let Ok(v) = std::env::var("SOZLUK_BENCH_VECTORS") {
-        let t = Instant::now();
-        let vectors = Vectors::read(Path::new(&v)).unwrap();
-        println!("vectors read in {:?}", t.elapsed());
-        let t = Instant::now();
-        let sem = Semantic::new(&e, vectors);
-        println!(
-            "meaning vectors in {:?}, {} MB held",
-            t.elapsed(),
-            sem.size() >> 20
-        );
-        for q in queries {
-            let t = Instant::now();
-            let got = search(&e, Some(&sem), q, None, 30);
-            println!("both {q:?}: {} in {:?}", got.len(), t.elapsed());
-            show(&got);
-        }
-    }
+    println!("{hits} of {} in the first ten", queries.len());
+    assert!(hits >= 7, "{hits}");
 }

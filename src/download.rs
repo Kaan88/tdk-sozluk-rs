@@ -127,7 +127,7 @@ fn open_download(name: &str) -> Result<(Body, Option<u64>), String> {
     ))
 }
 
-fn status_of(e: ureq::Error) -> String {
+pub(crate) fn status_of(e: ureq::Error) -> String {
     match e {
         ureq::Error::Status(code, _) => format!("HTTP {code}"),
         e => e.to_string(),
@@ -150,7 +150,7 @@ fn remote() -> Result<(Snapshot, String), String> {
 
 /// A download's body: counts the bytes read through it and tells `tell` (which says `false`
 /// when nobody wants the download any more: the window is gone), and stops at its deadline.
-struct Counting<R, F> {
+pub(crate) struct Counting<R, F> {
     inner: R,
     read: u64,
     tell: F,
@@ -159,11 +159,16 @@ struct Counting<R, F> {
 
 impl<R, F> Counting<R, F> {
     fn new(inner: R, tell: F) -> Self {
+        Self::within(FILE_DEADLINE, inner, tell)
+    }
+
+    /// As [`Counting::new`], stopped after `time`.
+    pub(crate) fn within(time: Duration, inner: R, tell: F) -> Self {
         Self {
             inner,
             read: 0,
             tell,
-            deadline: Instant::now() + FILE_DEADLINE,
+            deadline: Instant::now() + time,
         }
     }
 }
@@ -190,7 +195,7 @@ impl<R: Read, F: FnMut(u64) -> bool> Read for Counting<R, F> {
 
 /// Why a download did not become a file.
 #[derive(Debug, PartialEq, Eq)]
-enum Failure {
+pub(crate) enum Failure {
     /// The bytes are wrong: not gzip, too large, another checksum, not the database. Asking
     /// again for the same published file gives the same bytes.
     Bad(String),
@@ -199,7 +204,7 @@ enum Failure {
 }
 
 impl Failure {
-    fn why(self) -> String {
+    pub(crate) fn why(self) -> String {
         match self {
             Self::Bad(why) | Self::Retry(why) => why,
         }
@@ -625,7 +630,7 @@ const PARTIAL_IDLE: Duration = Duration::from_secs(10 * 60);
 
 /// Whether the partial at `path` is in use: another process holds the lock a download takes
 /// while it writes, or it was written to within [`PARTIAL_IDLE`].
-fn partial_in_use(path: &Path, now: std::time::SystemTime) -> bool {
+pub(crate) fn partial_in_use(path: &Path, now: std::time::SystemTime) -> bool {
     let Ok(file) = std::fs::File::open(path) else {
         return false;
     };
@@ -791,7 +796,7 @@ fn fetch_ozel<R: Read>(
 /// cancellation; a [`Failure::Bad`] only when the bytes themselves are wrong, a
 /// [`Failure::Retry`] for the connection or the disk. The file is locked while it is written,
 /// so that [`clean_startup`] in another Sözlük leaves it alone.
-fn stream_unpack(
+pub(crate) fn stream_unpack(
     gz: impl Read,
     path: &Path,
     hex: &str,

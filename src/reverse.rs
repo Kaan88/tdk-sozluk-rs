@@ -1,7 +1,5 @@
-//! Reverse search (the "Anlamdan" / "By meaning" tab): the words whose meaning a description fits, for a word one
-//! cannot bring to mind ("korkmak açık yer" → `agorafobi`).
-//!
-//! Two rankings are merged ([`merge`], reciprocal rank fusion):
+//! Reverse search (the "Anlamdan" / "By meaning" tab): the words whose meaning a description fits, for
+//! a word one cannot bring to mind ("açık yerde duyulan korku" → `alan korkusu`).
 //!
 //! - **Words** ([`Engine::search_words`]): SQLite FTS5 over every meaning and example of the offline
 //!   dictionary, built by this app from `gtsy.sqlite` into its own `reverse.sqlite` ([`build`]).
@@ -9,16 +7,16 @@
 //!   with Turkish letters folded to plain ones (`kemikleri` and `kemiğin` → `kemik`, `köpek` →
 //!   `kopek`): a crude stemmer, but the one that holds up best for Turkish retrieval (F5
 //!   stemming, Can et al. 2008). A shorter query word matches as a prefix.
-//! - **Meaning** ([`Semantic`]): static word vectors (a model2vec model distilled to the words of
-//!   the dictionary by `tools/build-reverse-vectors.py`, file [`VECTORS`]): a text is the mean of
-//!   its words' vectors, and the meanings nearest the description's come first. It finds
-//!   meanings that say it in other words. Without the file only the first ranking is used.
-//!
-//! The vectors of the meanings are made when the file is loaded (a mean of word vectors is
-//! cheap), not kept on disk: a new dictionary needs nothing more than its own `reverse.sqlite`.
+//! - **Meaning** ([`worker`]), when a model is downloaded ([`files`]): a sentence model ([`model`])
+//!   turns the description into a vector, and the meanings nearest it come first. It finds meanings
+//!   that say it in other words. Its ranking is used alone: merged with the words' it did worse
+//!   (docs/REVERSE-SEARCH-PLAN.md).
+
+pub mod files;
+pub mod model;
+pub mod worker;
 
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
 use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -28,21 +26,13 @@ use crate::turkish::{lower, search_key};
 
 /// The app's index, in its data folder.
 pub const FILE: &str = "reverse.sqlite";
-/// The word vectors, in the data folder, when there are any.
-pub const VECTORS: &str = "reverse-vectors.bin";
 /// Raised when the index's shape or what goes in it changes: an index of another version is
 /// built again.
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
 /// How many letters of a word are kept.
 const STEM: usize = 5;
 /// An example counts this much against the meaning itself.
 const EXAMPLE_WEIGHT: f64 = 0.25;
-/// The least cosine of a meaning the vectors put forward: below it a meaning shares too little
-/// with the description to show. Not tuned on a real model yet.
-const MIN_SIMILARITY: f32 = 0.3;
-/// Reciprocal rank fusion's constant: how little the first places weigh more than the next.
-const RRF_K: f64 = 60.0;
-
 /// Words that say nothing of a meaning on their own, in Turkish lower case (compared before
 /// folding: `şu` is one, `su` is water).
 const STOPWORDS: &[&str] = &[
@@ -194,6 +184,7 @@ pub fn build(gtsy: &Path, out: &Path) -> Result<usize, String> {
          CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
          CREATE TABLE docs(id INTEGER PRIMARY KEY, word TEXT NOT NULL, kind TEXT NOT NULL,
                            text TEXT NOT NULL);
+         CREATE TABLE names(word TEXT PRIMARY KEY, names TEXT NOT NULL) WITHOUT ROWID;
          CREATE VIRTUAL TABLE fts USING fts5(meaning, example, content='',
                                              tokenize='unicode61 remove_diacritics 0');",
     )
@@ -213,6 +204,9 @@ pub fn build(gtsy: &Path, out: &Path) -> Result<usize, String> {
         let mut rows = rows.query([]).map_err(|e| e.to_string())?;
         // One answer can hold the entries of other spellings, which have rows of their own.
         let mut seen: HashSet<(String, String)> = HashSet::new();
+        // The headwords that only point to another one (`agorafobi` to `alan korkusu`): they have
+        // no meaning to find, so they are shown beside the word they point to.
+        let mut names: HashMap<String, Vec<String>> = HashMap::new();
         while let Some(row) = rows.next().map_err(|e| e.to_string())? {
             let Ok(blob) = row.get::<_, Vec<u8>>(0) else {
                 continue;
@@ -223,6 +217,12 @@ pub fn build(gtsy: &Path, out: &Path) -> Result<usize, String> {
             for e in es {
                 for m in &e.meanings {
                     let text = m.text.trim();
+                    for t in m.targets.iter().filter(|t| **t != e.headword) {
+                        let of = names.entry(t.clone()).or_default();
+                        if !of.contains(&e.headword) {
+                            of.push(e.headword.clone());
+                        }
+                    }
                     if text.is_empty() || !m.targets.is_empty() || text.starts_with('►') {
                         continue;
                     }
@@ -237,6 +237,13 @@ pub fn build(gtsy: &Path, out: &Path) -> Result<usize, String> {
                         .map_err(|e| e.to_string())?;
                 }
             }
+        }
+        let mut st = tx
+            .prepare("INSERT INTO names VALUES (?1, ?2)")
+            .map_err(|e| e.to_string())?;
+        for (word, of) in &names {
+            st.execute(params![word, of.join(", ")])
+                .map_err(|e| e.to_string())?;
         }
     }
     tx.execute_batch(&format!(
@@ -257,9 +264,19 @@ pub struct Found {
     pub word: String,
     pub kind: String,
     pub text: String,
+    /// The headwords that only point to this one, joined with commas (`agorafobi`).
+    pub names: String,
 }
 
-/// The opened index, and the meaning vectors when they are loaded.
+/// One meaning of the index, for the model's worker.
+pub struct Doc {
+    pub id: i64,
+    pub word: String,
+    pub kind: String,
+    pub text: String,
+}
+
+/// The opened index.
 pub struct Engine {
     db: Connection,
     /// What [`source_key`] said of the dictionary it was built from.
@@ -316,35 +333,57 @@ impl Engine {
             return Vec::new();
         };
         let sql = format!(
-            "SELECT docs.word, docs.kind, docs.text FROM fts JOIN docs ON docs.id = fts.rowid
+            "SELECT docs.word, docs.kind, docs.text, coalesce(names.names, '')
+             FROM fts JOIN docs ON docs.id = fts.rowid LEFT JOIN names ON names.word = docs.word
              WHERE fts MATCH ?1 AND (?2 IS NULL OR docs.kind = ?2)
              ORDER BY bm25(fts, 1.0, {EXAMPLE_WEIGHT}) LIMIT ?3"
         );
         let Ok(mut st) = self.db.prepare_cached(&sql) else {
             return Vec::new();
         };
-        let rows = st.query_map(params![q, kind, (limit * 8) as i64], |r| {
-            Ok(Found {
-                word: r.get(0)?,
-                kind: r.get(1)?,
-                text: r.get(2)?,
-            })
-        });
+        let rows = st.query_map(params![q, kind, (limit * 8) as i64], found);
         best_per_word(rows.into_iter().flatten().flatten(), limit)
     }
 
-    /// Every meaning: (word, kind, text), in the index's order, for [`Semantic::new`].
-    fn meanings(&self) -> Vec<(String, String, String)> {
-        let Ok(mut st) = self
-            .db
-            .prepare("SELECT word, kind, text FROM docs ORDER BY id")
-        else {
+    /// The meanings with these numbers, in this order (the worker's answer).
+    pub fn found(&self, ids: &[i64]) -> Vec<Found> {
+        let Ok(mut st) = self.db.prepare_cached(
+            "SELECT docs.word, docs.kind, docs.text, coalesce(names.names, '')
+             FROM docs LEFT JOIN names ON names.word = docs.word WHERE docs.id = ?1",
+        ) else {
             return Vec::new();
         };
-        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-            .map(|rows| rows.flatten().collect())
-            .unwrap_or_default()
+        ids.iter()
+            .filter_map(|id| st.query_row([id], found).ok())
+            .collect()
     }
+
+    /// Every meaning, in the index's order.
+    pub fn docs(&self) -> Result<Vec<Doc>, String> {
+        let mut st = self
+            .db
+            .prepare("SELECT id, word, kind, text FROM docs ORDER BY id")
+            .map_err(|e| e.to_string())?;
+        st.query_map([], |r| {
+            Ok(Doc {
+                id: r.get(0)?,
+                word: r.get(1)?,
+                kind: r.get(2)?,
+                text: r.get(3)?,
+            })
+        })
+        .and_then(Iterator::collect)
+        .map_err(|e| e.to_string())
+    }
+}
+
+fn found(r: &rusqlite::Row<'_>) -> rusqlite::Result<Found> {
+    Ok(Found {
+        word: r.get(0)?,
+        kind: r.get(1)?,
+        text: r.get(2)?,
+        names: r.get(3)?,
+    })
 }
 
 /// The first of each word, `limit` words at most.
@@ -354,232 +393,6 @@ fn best_per_word(found: impl Iterator<Item = Found>, limit: usize) -> Vec<Found>
         .filter(|f| seen.insert(f.word.clone()))
         .take(limit)
         .collect()
-}
-
-/// Merges rankings by reciprocal rank fusion: a word scores `1 / (60 + place)` in each list it is
-/// in, and the scores add. A word in both lists rises above one high in only one. Ties keep the
-/// order of the first list.
-pub fn merge(lists: &[Vec<Found>], limit: usize) -> Vec<Found> {
-    let mut score: HashMap<String, f64> = HashMap::new();
-    let mut first: Vec<Found> = Vec::new();
-    for list in lists {
-        for (rank, f) in list.iter().enumerate() {
-            let s = score.entry(f.word.clone()).or_insert_with(|| {
-                first.push(f.clone());
-                0.0
-            });
-            *s += 1.0 / (RRF_K + rank as f64 + 1.0);
-        }
-    }
-    let mut out: Vec<(usize, Found)> = first.into_iter().enumerate().collect();
-    out.sort_by(|(i, a), (j, b)| {
-        score[&b.word]
-            .partial_cmp(&score[&a.word])
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(i.cmp(j))
-    });
-    out.into_iter().map(|(_, f)| f).take(limit).collect()
-}
-
-// ---- meaning vectors ----------------------------------------------------------------------
-
-/// The start of a vectors file.
-const MAGIC: &[u8; 8] = b"SZVEC1\n\0";
-/// The most a vectors file may be: a broken one stops here.
-const MAX_VECTORS: u64 = 1 << 30;
-
-/// Static word vectors: for each word form (Turkish lower case) and each stem (`~` and
-/// [`stem`]'s form), a vector of `dim` numbers kept as bytes with a scale per row.
-///
-/// The file: [`MAGIC`], `dim` and `count` (u32, little-endian), then `count` names (a u16 length
-/// and UTF-8), then `count * dim` signed bytes, then `count` scales (f32).
-pub struct Vectors {
-    pub dim: usize,
-    index: HashMap<String, u32>,
-    data: Vec<i8>,
-    scales: Vec<f32>,
-}
-
-impl Vectors {
-    pub fn read(path: &Path) -> Result<Vectors, String> {
-        let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
-        let mut bytes = Vec::new();
-        f.take(MAX_VECTORS + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
-        if bytes.len() as u64 > MAX_VECTORS {
-            return Err("the vectors file is larger than expected".into());
-        }
-        Vectors::parse(&bytes)
-    }
-
-    pub fn parse(b: &[u8]) -> Result<Vectors, String> {
-        let bad = || "not a vectors file".to_string();
-        if b.len() < 16 || &b[..8] != MAGIC {
-            return Err(bad());
-        }
-        let u32_at = |i: usize| -> Option<u32> {
-            Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?))
-        };
-        let dim = u32_at(8).ok_or_else(bad)? as usize;
-        let count = u32_at(12).ok_or_else(bad)? as usize;
-        if dim == 0 || dim > 4096 {
-            return Err(bad());
-        }
-        let mut at = 16;
-        let mut index = HashMap::with_capacity(count);
-        for i in 0..count {
-            let len =
-                u16::from_le_bytes(b.get(at..at + 2).ok_or_else(bad)?.try_into().unwrap()) as usize;
-            at += 2;
-            let name =
-                std::str::from_utf8(b.get(at..at + len).ok_or_else(bad)?).map_err(|_| bad())?;
-            at += len;
-            index.insert(name.to_string(), i as u32);
-        }
-        let n = count.checked_mul(dim).ok_or_else(bad)?;
-        let data: Vec<i8> = b
-            .get(at..at + n)
-            .ok_or_else(bad)?
-            .iter()
-            .map(|&x| x as i8)
-            .collect();
-        at += n;
-        let scales: Vec<f32> = b
-            .get(at..at + 4 * count)
-            .ok_or_else(bad)?
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|c| f32::from_le_bytes(*c))
-            .collect();
-        if at + 4 * count != b.len() {
-            return Err(bad());
-        }
-        Ok(Vectors {
-            dim,
-            index,
-            data,
-            scales,
-        })
-    }
-
-    /// The row of a word: its own form, else its stem's.
-    fn row(&self, word: &str) -> Option<usize> {
-        self.index
-            .get(word)
-            .or_else(|| self.index.get(&format!("~{}", stem(word))))
-            .map(|&i| i as usize)
-    }
-
-    /// A text's vector: the mean of its words' vectors, of length one. `None` when no word of it
-    /// is known.
-    pub fn embed(&self, text: &str) -> Option<Vec<f32>> {
-        let mut v = vec![0.0_f32; self.dim];
-        let mut n = 0;
-        for w in words(text) {
-            if let Some(r) = self.row(&w) {
-                let s = self.scales[r];
-                for (a, &x) in v
-                    .iter_mut()
-                    .zip(&self.data[r * self.dim..(r + 1) * self.dim])
-                {
-                    *a += f32::from(x) * s;
-                }
-                n += 1;
-            }
-        }
-        let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
-        (n > 0 && norm > 0.0).then(|| v.into_iter().map(|x| x / norm).collect())
-    }
-}
-
-/// The meanings' vectors, made from [`Vectors`] when loaded: one row of bytes per meaning
-/// (the unit vector times 127).
-pub struct Semantic {
-    vectors: Vectors,
-    rows: Vec<i8>,
-    /// Each row's meaning: (word, kind, text).
-    meanings: Vec<(String, String, String)>,
-}
-
-impl Semantic {
-    /// The vectors of every meaning of `engine`'s index. A meaning none of whose words is known
-    /// gets a row of zeros and is never near.
-    pub fn new(engine: &Engine, vectors: Vectors) -> Semantic {
-        let meanings = engine.meanings();
-        let dim = vectors.dim;
-        let mut rows = vec![0_i8; meanings.len() * dim];
-        for (i, (_, _, text)) in meanings.iter().enumerate() {
-            if let Some(v) = vectors.embed(text) {
-                for (d, x) in rows[i * dim..(i + 1) * dim].iter_mut().zip(v) {
-                    *d = (x * 127.0).round().clamp(-127.0, 127.0) as i8;
-                }
-            }
-        }
-        Semantic {
-            vectors,
-            rows,
-            meanings,
-        }
-    }
-
-    /// Bytes held, for the Settings page.
-    pub fn size(&self) -> usize {
-        self.rows.len() + self.vectors.data.len() + 4 * self.vectors.scales.len()
-    }
-
-    /// The words whose meanings are nearest the description's, best first.
-    pub fn search(&self, query: &str, kind: Option<&str>, limit: usize) -> Vec<Found> {
-        let Some(q) = self.vectors.embed(query) else {
-            return Vec::new();
-        };
-        let dim = self.vectors.dim;
-        let mut scored: Vec<(f32, usize)> = self
-            .rows
-            .chunks_exact(dim)
-            .enumerate()
-            .filter(|(i, _)| kind.is_none_or(|k| self.meanings[*i].1 == k))
-            .map(|(i, row)| {
-                let dot: f32 = row.iter().zip(&q).map(|(&a, b)| f32::from(a) * b).sum();
-                (dot, i)
-            })
-            .filter(|(s, _)| *s >= MIN_SIMILARITY * 127.0)
-            .collect();
-        let keep = (limit * 8).min(scored.len());
-        if keep == 0 {
-            return Vec::new();
-        }
-        scored.select_nth_unstable_by(keep - 1, |a, b| b.0.total_cmp(&a.0));
-        scored.truncate(keep);
-        scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        best_per_word(
-            scored.into_iter().map(|(_, i)| {
-                let (word, kind, text) = &self.meanings[i];
-                Found {
-                    word: word.clone(),
-                    kind: kind.clone(),
-                    text: text.clone(),
-                }
-            }),
-            limit,
-        )
-    }
-}
-
-/// Both rankings merged, or the words' alone without vectors.
-pub fn search(
-    engine: &Engine,
-    semantic: Option<&Semantic>,
-    query: &str,
-    kind: Option<&str>,
-    limit: usize,
-) -> Vec<Found> {
-    let by_words = engine.search_words(query, kind, limit * 2);
-    match semantic {
-        Some(sem) => merge(&[by_words, sem.search(query, kind, limit * 2)], limit),
-        None => by_words.into_iter().take(limit).collect(),
-    }
 }
 
 #[cfg(test)]

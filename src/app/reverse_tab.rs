@@ -1,13 +1,18 @@
-//! The reverse search tab's state and workers: the index is built from the offline dictionary on
-//! a worker the first time the tab is used (and again when the dictionary changes), and the
-//! meaning vectors are made on a worker when their file is there.
+//! The "Anlamdan" tab's state and workers: the index is built from the offline dictionary on a
+//! worker the first time the tab is used (and again when the dictionary changes); a downloaded
+//! model ([`reverse::files`]) runs on a thread of its own ([`Brain`]) and answers in place of the
+//! index's words once it is ready.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use super::*;
-use crate::reverse::{self, Engine, Semantic, Vectors};
+use crate::reverse::files::{self, Installed};
+use crate::reverse::worker::{Brain, Said};
+use crate::reverse::{self, Engine};
 
-/// What the reverse search is doing besides answering.
+/// What the index is doing besides answering.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReverseState {
     Idle,
@@ -15,9 +20,53 @@ pub enum ReverseState {
     NoDictionary,
     /// The index is being built (a stale one still answers meanwhile).
     Building,
-    /// The meaning vectors are being made.
-    Loading,
     Failed(String),
+}
+
+/// The model behind the search by meaning, and its download.
+#[derive(Default)]
+pub struct Meaning {
+    pub installed: Option<Installed>,
+    /// The running model, from the first look at the tab until it has been idle for a while.
+    brain: Option<Brain>,
+    /// The number of the last model started: what an older one still says is dropped.
+    started: u64,
+    /// The running model answers searches.
+    pub ready: bool,
+    /// The last question asked, and the last one answered.
+    asked: u64,
+    answered: u64,
+    /// Why the model does not run. It is not started again before it is downloaded again (or the
+    /// next start of Sözlük): words are searched meanwhile.
+    pub failed: Option<String>,
+    /// The download: which size, what it last said, and the flag that stops it while it runs.
+    pub download: Option<(usize, files::Event)>,
+    wanted: Option<Arc<AtomicBool>>,
+}
+
+impl Meaning {
+    /// A download is running.
+    pub fn busy(&self) -> bool {
+        self.wanted.is_some()
+    }
+
+    /// The running download was told to stop.
+    pub fn stopping(&self) -> bool {
+        self.wanted
+            .as_ref()
+            .is_some_and(|w| !w.load(Ordering::Relaxed))
+    }
+
+    /// A question is with the model.
+    pub fn waiting(&self) -> bool {
+        self.brain.is_some() && self.asked != self.answered
+    }
+
+    /// Ends the running model, if there is one.
+    fn stop(&mut self) {
+        self.brain = None;
+        self.ready = false;
+    }
 }
 
 /// How many words a search shows.
@@ -32,16 +81,13 @@ impl Sozluk {
         )
     }
 
-    /// Opens the index, builds it when it is missing or older than the dictionary, and loads
-    /// the meaning vectors when their file is there. Does nothing while a worker runs.
+    /// Opens the index, builds it when it is missing or older than the dictionary, and starts
+    /// the model when one is downloaded. Does nothing while the index is being built.
     pub fn ensure_reverse(&mut self) {
-        if matches!(
-            self.reverse_state,
-            ReverseState::Building | ReverseState::Loading
-        ) {
+        if self.reverse_state == ReverseState::Building {
             return;
         }
-        let (Some(dir), Some(path)) = (self.data_dir.clone(), self.reverse_path("")) else {
+        let (Some(path), Some(new)) = (self.reverse_path(""), self.reverse_path(".new")) else {
             return;
         };
         let Some(gtsy) = self.store.crawl_file().cloned() else {
@@ -59,22 +105,23 @@ impl Sozluk {
             || current.is_some_and(|k| self.reverse.as_ref().is_some_and(|e| e.source != k))
         {
             self.reverse_state = ReverseState::Building;
-            let new = dir.join(format!("{}.new", reverse::FILE));
             std::thread::spawn(move || {
                 proxy.send(Msg::ReverseBuilt(reverse::build(&gtsy, &new)));
             });
             return;
         }
-        let vectors = dir.join(reverse::VECTORS);
-        if self.reverse_sem.is_none() && vectors.is_file() {
-            self.reverse_state = ReverseState::Loading;
-            std::thread::spawn(move || {
-                let sem = Engine::open(&path)
-                    .and_then(|e| Some(Semantic::new(&e, Vectors::read(&vectors).ok()?)));
-                proxy.send(Msg::ReverseLoaded(sem.map(Box::new)));
-            });
-        } else if self.reverse_state != ReverseState::NoDictionary {
-            self.reverse_state = ReverseState::Idle;
+        self.reverse_state = ReverseState::Idle;
+        let m = &mut self.meaning;
+        if let Some(with) = &m.installed
+            && m.brain.is_none()
+            && m.failed.is_none()
+        {
+            m.started += 1;
+            m.ready = false;
+            let id = m.started;
+            m.brain = Some(Brain::start(path, with.clone(), move |said| {
+                proxy.send(Msg::Meaning(id, said));
+            }));
         }
     }
 
@@ -84,17 +131,16 @@ impl Sozluk {
         let (Some(path), Some(new)) = (self.reverse_path(""), self.reverse_path(".new")) else {
             return;
         };
-        match built {
-            Ok(_) => {
-                self.reverse = None;
-                self.reverse_sem = None;
-                self.reverse_state = match std::fs::rename(&new, &path) {
-                    Ok(()) => ReverseState::Idle,
-                    Err(e) => ReverseState::Failed(e.to_string()),
-                };
-                if self.reverse_state == ReverseState::Idle {
-                    self.ensure_reverse();
-                }
+        let placed = built.and_then(|_| {
+            self.reverse = None;
+            // Its numbers are the old index's.
+            self.meaning.stop();
+            std::fs::rename(&new, &path).map_err(|e| e.to_string())
+        });
+        match placed {
+            Ok(()) => {
+                self.reverse_state = ReverseState::Idle;
+                self.ensure_reverse();
             }
             Err(e) => {
                 let _ = std::fs::remove_file(&new);
@@ -105,34 +151,157 @@ impl Sozluk {
         cx.request_redraw_all();
     }
 
-    pub fn reverse_loaded(&mut self, cx: &mut Cx<'_, Msg>, sem: Option<Box<Semantic>>) {
-        self.reverse_sem = sem;
-        if self.reverse_state == ReverseState::Loading {
-            self.reverse_state = ReverseState::Idle;
+    /// What the running model said.
+    pub fn meaning_said(&mut self, cx: &mut Cx<'_, Msg>, id: u64, said: Said) {
+        let m = &mut self.meaning;
+        if id != m.started || m.brain.is_none() {
+            return;
         }
-        self.reverse_query();
+        match said {
+            // The question asked while it loaded is answered next; the second time, every meaning
+            // has its vector and the same question can have better answers.
+            Said::Ready => {
+                let again = std::mem::replace(&mut m.ready, true);
+                if again && self.tab == Tab::Reverse {
+                    self.reverse_query();
+                }
+            }
+            Said::Found(asked, ids) => {
+                if asked != m.asked {
+                    return;
+                }
+                m.answered = asked;
+                if let Some(e) = &self.reverse {
+                    self.reverse_results = e.found(&ids);
+                }
+            }
+            Said::Idle => m.stop(),
+            Said::Failed(why) => {
+                m.stop();
+                m.failed = Some(why);
+                self.reverse_query();
+            }
+        }
         cx.request_redraw_all();
     }
 
-    /// Searches for the description in the field.
+    /// Searches for the description in the field: by meaning when a model is there (the words'
+    /// results stand until it has loaded), else by words.
     pub fn reverse_query(&mut self) {
         let q = self.reverse_field.text().trim().to_string();
+        // An answer still on its way is to an older question.
+        self.meaning.asked += 1;
         if q.is_empty() {
+            self.meaning.answered = self.meaning.asked;
             self.reverse_results.clear();
             return;
         }
-        if self.reverse_sem.is_none() {
-            // The vectors went with a hidden window; they come back now.
+        if self.reverse.is_none() || self.meaning.brain.is_none() {
+            // The model went with a hidden window, or after a while without a search.
             self.ensure_reverse();
         }
-        let Some(engine) = &self.reverse else {
-            self.ensure_reverse();
+        let m = &mut self.meaning;
+        let asked = m
+            .brain
+            .as_ref()
+            .is_some_and(|b| b.ask(m.asked, &q, self.reverse_kind, REVERSE_LIMIT));
+        if asked && m.ready {
+            return;
+        }
+        if !asked {
+            m.answered = m.asked;
+        }
+        if let Some(engine) = &self.reverse {
+            let kind = self
+                .reverse_kind
+                .and_then(|i| reverse::KINDS.get(i).copied());
+            self.reverse_results = engine.search_words(&q, kind, REVERSE_LIMIT);
+        }
+    }
+
+    /// The window went out of sight: the model is the largest thing held. It comes back at the
+    /// next search.
+    pub fn release_reverse(&mut self) {
+        self.meaning.stop();
+        if let Some(r) = &self.reverse {
+            r.release_memory();
+        }
+    }
+
+    /// Looks for a downloaded model, at start.
+    pub fn find_model(&mut self) {
+        self.meaning.installed = self.data_dir.as_deref().and_then(files::installed);
+    }
+
+    /// Downloads a size and makes it the one in use. Nothing in a `--demo` run.
+    pub fn get_model(&mut self, size: usize) {
+        if self.meaning.busy() || crate::prefs::DEMO.load(Ordering::Relaxed) {
+            return;
+        }
+        let (Some(dir), Some(proxy)) = (self.data_dir.clone(), self.proxy.clone()) else {
             return;
         };
-        let kind = self
-            .reverse_kind
-            .and_then(|i| reverse::KINDS.get(i).copied());
-        self.reverse_results =
-            reverse::search(engine, self.reverse_sem.as_deref(), &q, kind, REVERSE_LIMIT);
+        let wanted = Arc::new(AtomicBool::new(true));
+        self.meaning.wanted = Some(wanted.clone());
+        self.meaning.download = Some((size, files::Event::Progress(0, 0)));
+        std::thread::spawn(move || {
+            files::run(&dir, size, &wanted, &|e| proxy.send(Msg::Model(e)));
+        });
+    }
+
+    pub fn cancel_model(&mut self) {
+        if let Some(w) = &self.meaning.wanted {
+            w.store(false, Ordering::Relaxed);
+        }
+    }
+
+    /// What the model's download said.
+    pub fn model_event(&mut self, cx: &mut Cx<'_, Msg>, e: files::Event) {
+        match e {
+            files::Event::Progress(..) | files::Event::Failed(_) => {
+                if matches!(e, files::Event::Failed(_)) {
+                    self.meaning.wanted = None;
+                }
+                if let Some((_, last)) = &mut self.meaning.download {
+                    *last = e;
+                }
+            }
+            files::Event::Cancelled => {
+                self.meaning.wanted = None;
+                self.meaning.download = None;
+            }
+            files::Event::Done => {
+                self.meaning.wanted = None;
+                self.meaning.download = None;
+                self.meaning.stop();
+                self.meaning.failed = None;
+                self.find_model();
+                if let Some(dir) = &self.data_dir {
+                    // The size used until now.
+                    files::clean(dir);
+                }
+                self.toast(
+                    cx,
+                    tl("Anlam modeli kuruldu", "The meaning model is installed"),
+                );
+                self.reverse_query();
+            }
+        }
+        cx.request_redraw_all();
+    }
+
+    /// Deletes the model in use; words are searched from now on.
+    pub fn remove_model(&mut self, cx: &mut Cx<'_, Msg>) {
+        if self.meaning.busy() || crate::prefs::DEMO.load(Ordering::Relaxed) {
+            return;
+        }
+        self.meaning.stop();
+        self.meaning.failed = None;
+        self.meaning.download = None;
+        if let Some(Err(e)) = self.data_dir.as_deref().map(files::remove) {
+            self.toast(cx, &tf!("Silinemedi: {e}", "Could not delete: {e}"));
+        }
+        self.find_model();
+        self.reverse_query();
     }
 }

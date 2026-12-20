@@ -133,6 +133,9 @@ impl Prefs {
     fn parse(text: &str) -> Prefs {
         let mut p = Prefs::default();
         let (mut x, mut y, mut fw, mut fh) = (None, None, None, None);
+        // 0.11.0 and older saved no count: they knew ten dictionaries.
+        let mut known = 10;
+        let mut mask = None;
         for (k, v) in settings::pairs(text) {
             match k {
                 "theme" => p.mode = Mode::from_key(v),
@@ -144,7 +147,14 @@ impl Prefs {
                 "watch_clipboard" => p.watch_clipboard = v == "1",
                 "auto_dict" => p.auto_dict = v != "0",
                 "ozel" => p.ozel = v == "1",
-                "ozel_mask" => p.ozel_mask = v.parse().unwrap_or(crate::ozel::Dict::DEFAULT),
+                "ozel_mask" => mask = v.parse().ok(),
+                // Only Sözlük writes the count, so one it cannot read is taken as the current one,
+                // and never as fewer than the ten every saved mask knew.
+                "ozel_dicts" => {
+                    known = v
+                        .parse::<usize>()
+                        .map_or(crate::ozel::Dict::ALL.len(), |n| n.max(10))
+                }
                 "history_notes" => p.history_notes = v != "0",
                 "update_check" => p.update_check = v != "0",
                 "dict_checked" => p.dict_checked = v.parse().unwrap_or(0),
@@ -175,6 +185,10 @@ impl Prefs {
         }
         p.pos = x.zip(y);
         p.full_size = fw.zip(fh);
+        // A mask not saved, or unreadable, is the default; a saved one is widened if older.
+        p.ozel_mask = mask.map_or(crate::ozel::Dict::DEFAULT, |m| {
+            crate::ozel::Dict::upgrade(m, known)
+        });
         p
     }
 
@@ -199,6 +213,7 @@ impl Prefs {
         w.line("auto_dict", b(self.auto_dict));
         w.line("ozel", b(self.ozel));
         w.line("ozel_mask", &self.ozel_mask.to_string());
+        w.line("ozel_dicts", &crate::ozel::Dict::ALL.len().to_string());
         w.line("history_notes", b(self.history_notes));
         w.line("update_check", b(self.update_check));
         w.line("dict_checked", &self.dict_checked.to_string());
@@ -401,6 +416,52 @@ mod tests {
         assert_eq!(recent(&loaded.history[1]), ("kalem", Scope::All));
         assert_eq!(loaded.last.as_deref(), Some("kalem"));
         assert_eq!(Scope::default(), Scope::All);
+    }
+
+    #[test]
+    fn settings_from_ten_dictionaries_get_the_new_three_only_when_all_ten_were_on() {
+        use crate::ozel::Dict;
+        let new = Dict::Bati.bit() | Dict::Ls.bit() | Dict::Hts.bit();
+        assert_eq!(Prefs::parse("ozel_mask=1023\n").ozel_mask, 8191);
+        assert_eq!(
+            Prefs::parse("ozel_mask=959\n").ozel_mask,
+            959,
+            "the old default"
+        );
+        assert_eq!(Prefs::parse("theme=dark\n").ozel_mask, Dict::DEFAULT);
+        assert_eq!(Prefs::parse("ozel_mask=x\n").ozel_mask, Dict::DEFAULT);
+        let chosen = 959 & !Dict::Ads.bit();
+        assert_eq!(
+            Prefs::parse(&format!("ozel_mask={chosen}\n")).ozel_mask,
+            chosen
+        );
+        // Once saved with the count, turning the three off sticks.
+        let p = Prefs {
+            ozel_mask: 1023,
+            ..Prefs::default()
+        };
+        assert!(p.render().contains("ozel_dicts=13"));
+        assert_eq!(Prefs::parse(&p.render()).ozel_mask, 1023);
+        assert_eq!(Prefs::parse(&p.render()).ozel_mask & new, 0);
+        // Saved with the count, a mask is kept as it is, whatever its value.
+        assert_eq!(
+            Prefs::parse("ozel_mask=959\nozel_dicts=13\n").ozel_mask,
+            959
+        );
+        assert_eq!(
+            Prefs::parse("ozel_dicts=13\nozel_mask=8127\n").ozel_mask,
+            8127
+        );
+        // A count it cannot read is the current one; one below ten is ten.
+        assert_eq!(
+            Prefs::parse("ozel_mask=8127\nozel_dicts=x\n").ozel_mask,
+            8127
+        );
+        assert_eq!(
+            Prefs::parse("ozel_mask=1023\nozel_dicts=0\n").ozel_mask,
+            8191
+        );
+        assert_eq!(Prefs::parse("ozel_mask=959\nozel_dicts=3\n").ozel_mask, 959);
     }
 
     #[test]

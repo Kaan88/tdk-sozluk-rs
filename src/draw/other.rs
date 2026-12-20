@@ -576,6 +576,12 @@ fn entry_block(
         x += 34.0;
         width -= 34.0;
     }
+    if !e.source.is_empty() {
+        if let Some(pal) = pal {
+            p.paragraph(Face::Ui, 11.5, x, y, width, &e.source, pal.accent);
+        }
+        y += p.paragraph_height(Face::Ui, 11.5, width, &e.source) + 1.0;
+    }
     let mut inline_kind = 0.0;
     if kind && !e.group.name().is_empty() {
         let tag = e.group.name();

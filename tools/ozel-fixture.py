@@ -12,7 +12,7 @@ from pathlib import Path
 
 DICT = [
     "ads", "koken-bilgisi", "etms", "ds", "yeni-derleme", "ts",
-    "osmanlica", "lehceler", "bilim-sanat", "kisi-ad",
+    "osmanlica", "lehceler", "bilim-sanat", "kisi-ad", "bati", "ls", "hts",
 ]
 DATE = "2026-11-30 09:00:00"
 
@@ -54,10 +54,12 @@ def build(profile, sample=None):
         ("Yontma işlerinde kullanılan ucu sivri veya keskin araç", "Taşçı kalemi."),
         ("Bir listede, bir hesapta sıra ile yazılmış maddelerden her biri", "Beş kalem ilaç."),
     ]
-    gts = sqlite3.connect(dest / "gts.sqlite")
+    # The dictionary as the app reads it (`gtsy.sqlite`); the answers are in the old `/gts` shape,
+    # which the app's parser reads too.
+    gts = sqlite3.connect(dest / "gtsy.sqlite")
     with gts:
-        gts.execute("CREATE TABLE gts(word TEXT PRIMARY KEY, status TEXT, data BLOB, fetched TEXT)")
-        gts.execute("INSERT INTO gts VALUES (?,?,?,?)", (
+        gts.execute("CREATE TABLE gtsy(word TEXT PRIMARY KEY, status TEXT, data BLOB, fetched TEXT)")
+        gts.execute("INSERT INTO gtsy VALUES (?,?,?,?)", (
             "kalem", "ok", packed([{
                 "madde": "kalem", "lisan": "Arapça ḳalem", "telaffuz": "Arapça ḳalem",
                 "anlamlarListe": [{"anlam": a, "orneklerListe": [{"ornek": example}],
@@ -71,19 +73,20 @@ def build(profile, sample=None):
                 {"anlam": {"akım": "Akma işi.", "havaalanı": "Uçakların kalkıp indiği yer.",
                            "hala": "Babanın kız kardeşi.", "kâğıt": "Yazı yazmaya yarayan yaprak."}[word]},
             ]}]
-            gts.execute("INSERT INTO gts VALUES (?,?,?,?)",
+            gts.execute("INSERT INTO gtsy VALUES (?,?,?,?)",
                         (word, "ok" if answer else "notfound", packed(answer), DATE))
-        gts.execute("INSERT INTO gts VALUES (?,?,?,?)", ("defter", "ok", packed([{
+        gts.execute("INSERT INTO gtsy VALUES (?,?,?,?)", ("defter", "ok", packed([{
             "madde": "defter", "anlamlarListe": [{"anlam": "Yazı yazmak için bir araya getirilmiş kâğıt yaprakları."}],
         }]), DATE))
-        gts.execute("INSERT INTO gts VALUES (?,?,?,?)", ("cetvel", "ok", packed([{
+        gts.execute("INSERT INTO gtsy VALUES (?,?,?,?)", ("cetvel", "ok", packed([{
             "madde": "cetvel", "anlamlarListe": [{"anlam": "Düz çizgi çizmeye yarayan araç."}],
         }]), DATE))
-        gts.execute("INSERT INTO gts VALUES (?,?,?,?)", ("Işıl", "notfound", packed([]), DATE))
+        gts.execute("INSERT INTO gtsy VALUES (?,?,?,?)", ("Işıl", "notfound", packed([]), DATE))
     gts.close()
-    (dest / "gts-snapshot.json").write_text(raw({
-        "sha256": sha(dest / "gts.sqlite"),
-        "written": DATE,
+    (dest / "gtsy-snapshot.json").write_text(raw({
+        "sha256": sha(dest / "gtsy.sqlite"),
+        "newest_fetch": DATE,
+        "complete": True,
     }), encoding="utf-8")
 
     if sample is not None:
@@ -136,6 +139,12 @@ def build(profile, sample=None):
             ("havaalanı", "lehceler"): [{"asil": "havaalanı", "turkce": "havaalanı", "azerice1": "hava limanı", "tatarca1": "һава аланы"}],
             ("hala", "yeni-derleme"): [{"madde_basi": "hala", "anlam": "Babanın kız kardeşi.", "derleme_yeri": "Örnek yer"}],
             ("kâğıt", "ts"): [{"kelime": "kâğıt", "tarama": [{"kelime": "kâğıt", "anlam": "Yazılı yaprak.", "cilt": 4, "resim": None}]}],
+            ("akım", "bati"): [{"kelime_id": 1, "sozcuk": "akım", "kistdil": "Fr.", "dilacik": "courant", "anlam": "<i>Örnek kayıt.</i>"}],
+            ("kalem", "ls"): [{"sozluk_id": "tatarca", "sozluk_ad": "Türkçe-Tatarca Sözlük", "writer": "", "year": None,
+                               "column_order": [], "madde": "kalem", "anlam": "каләм"}],
+            ("kalem", "hts"): [{"sozluk_id": "lugati-naci", "sozluk_ad": "Lügat-i Naci", "writer": "Muallim Naci", "year": 1891,
+                                "column_order": ["osmanlica"], "madde": "kalem", "anlam": "Yazı aracı (örnek kayıt).",
+                                "osmanlica": "قلم"}],
         }
         for word in words:
             for dictionary in DICT:

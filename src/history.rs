@@ -1,6 +1,6 @@
 //! How an entry used to read: the notes shown under it and the
 //! bar for a spelling TDK no longer has. They come from `history.sqlite`, built by
-//! `tools/build-history.py` and kept apart from `gts.sqlite`, which holds only the current entries.
+//! `tools/build-history.py` and kept apart from `gtsy.sqlite`, which holds only the current entries.
 //! The file is optional; without it the app shows entries as it always did.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -2598,7 +2598,7 @@ mod tests {
 
     #[test]
     fn what_the_lookup_shows_is_what_dates_the_notes() {
-        // 8. Both databases hold the word: the crawl's row is the one the page shows.
+        // 8. Both databases hold the word: the crawl's file's row is the one the page shows.
         let entry = r#"[{"madde":"w","anlamlarListe":[{"anlam":"Bir şey"}]}]"#;
         let mk = |sql: &str| {
             let c = Connection::open_in_memory().unwrap();
@@ -2613,17 +2613,19 @@ mod tests {
             format!("INSERT INTO {table} VALUES ('{w}', 'ok', '{entry}', '{entry}', '{at}');")
         };
         let crawl =
-            mk(&(row("gts", "w", "2026-11-29 10:00:00") + &row("gts", "v", "2026-11-29 10:00:00")));
+            mk(&(row("gtsy", "w", "2026-11-29 10:00:00")
+                + &row("gtsy", "v", "2026-11-29 10:00:00")));
         let cache =
-            mk(&(row("gts", "w", "2026-12-01 08:00:00") + &row("gts", "u", "2026-12-01 08:00:00")));
-        let store = crate::dict::Store::from_connections(None, Some(crawl), Some(cache));
+            mk(&(row("gtsy", "w", "2026-12-01 08:00:00")
+                + &row("gtsy", "u", "2026-12-01 08:00:00")));
+        let store = crate::dict::Store::from_connections(Some(crawl), Some(cache));
         assert_eq!(store.observed_at("w"), "2026-11-29 10:00:00");
         assert_eq!(store.observed_at("v"), "2026-11-29 10:00:00");
         assert_eq!(store.observed_at("u"), "2026-12-01 08:00:00");
-        // The new file is read first, as `lookup` does.
-        let gtsy = mk(&row("gtsy", "w", "2026-12-05 00:00:00"));
-        let store = crate::dict::Store::from_connections(Some(gtsy), None, None);
-        assert_eq!(store.observed_at("w"), "2026-12-05 00:00:00");
+        // An old file's row is not read: only the new file is the dictionary.
+        let gts = mk(&row("gts", "w", "2026-12-05 00:00:00"));
+        let store = crate::dict::Store::from_connections(Some(gts), None);
+        assert_eq!(store.observed_at("w"), "");
         assert_eq!(store.observed_at("none"), "");
     }
 

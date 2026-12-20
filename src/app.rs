@@ -23,7 +23,7 @@ use winit::dpi::PhysicalSize;
 use winit::window::WindowLevel;
 
 use crate::check::{self, Kind, Token};
-use crate::dict::{Click, Index, Lookup, Store, fetch_live};
+use crate::dict::{Index, Lookup, Store, fetch_live};
 use crate::download;
 use crate::history::{self, History, Note, OldSpelling, Removed, Replaced};
 use crate::instance::Instance as SingleInstance;
@@ -169,9 +169,6 @@ pub enum Msg {
         Result<Vec<serde_json::Value>, ozel::LiveError>,
     ),
     OzelAudioFailed,
-    /// The answer to the one request a speaker click makes for an entry of the old file: the
-    /// word, the entry's number, and the live answer.
-    GtsAudio(String, String, Result<Option<String>, String>),
     /// From the updater's threads.
     Update(updater::Event),
     /// The tray icon has something to say: take it with `Tray::events`.
@@ -235,10 +232,6 @@ pub struct Sozluk {
     /// Whether the technical detail of `live_error` is shown.
     pub live_detail: bool,
     pub live_blocked_until: Option<Instant>,
-    /// The speakers: the codes known and the request awaited.
-    pub audio: crate::dict::AudioDesk,
-    /// The new dictionary could not be fetched: why, for the Settings card.
-    pub gtsy_error: Option<String>,
 
     pub check_field: TextField,
     pub check_text: String,
@@ -447,12 +440,12 @@ impl Sozluk {
             .filter(|_| !crate::prefs::DEMO.load(std::sync::atomic::Ordering::Relaxed))
         {
             ozel::sweep_audio_files();
-            download::install_pending(d);
+            download::install_extra_pending(d, &download::GTSY);
             download::install_extra_pending(d, &download::REPLACED);
             download::install_extra_pending(d, &download::HISTORY);
-            // The new dictionary, and the end of the old one once it is complete.
-            download::install_extra_pending(d, &download::GTSY);
-            download::retire_old(d);
+            // What an older version left of the old dictionary, which nothing reads any more.
+            download::remove_old(d);
+            download::remove_old_beside_program();
             download::clean_startup(d);
             if prefs.ozel {
                 download::install_extra_pending(d, &download::OZEL);
@@ -491,8 +484,6 @@ impl Sozluk {
             live_error: None,
             live_detail: false,
             live_blocked_until: None,
-            audio: crate::dict::AudioDesk::default(),
-            gtsy_error: None,
             check_field: undoable_field(),
             check_text: String::new(),
             check_tokens: Vec::new(),
@@ -668,7 +659,7 @@ impl Sozluk {
         self.store = Store::open(self.data_dir.as_deref());
         self.counts = self.store.crawl_counts();
         self.cache_n = self.store.cache_count();
-        self.dict_installed = self.data_dir.as_deref().and_then(download::installed_any);
+        self.dict_installed = self.data_dir.as_deref().and_then(download::installed);
     }
 
     fn dict_is_due(&self, missing: bool) -> bool {
@@ -719,15 +710,13 @@ impl Sozluk {
     /// the database is closed, swapped and opened again.
     fn dict_event(&mut self, cx: &mut Cx<'_, Msg>, e: download::Event) {
         match &e {
-            download::Event::GtsyFailed(why) => {
-                self.gtsy_error = Some(why.clone());
-                cx.request_redraw_all();
-                return;
-            }
-            download::Event::Checking => self.gtsy_error = None,
             download::Event::Ready(_) => {
+                // Windows does not rename a file SQLite has open.
                 self.store = Store::closed();
-                let done = self.data_dir.as_deref().map(download::install);
+                let done = self
+                    .data_dir
+                    .as_deref()
+                    .map(|d| download::install_extra(d, &download::GTSY));
                 self.reload_extras();
                 self.refresh_counts();
                 if let Some(w) = self.current.clone() {
@@ -973,8 +962,6 @@ impl Sozluk {
             // Windows does not rename a file SQLite has open.
             self.store = Store::closed();
             let _ = download::install_extra(&dir, &download::GTSY);
-            // Never before the new file is in place; then the old one goes.
-            download::retire_old(&dir);
             self.refresh_counts();
             if let Some(w) = self.current.clone() {
                 self.lookup = self.store.lookup(&w);
@@ -1039,49 +1026,21 @@ impl Sozluk {
         }
     }
 
-    /// Whether the speaker of an entry is shown: when TDK gave a code, or, for an entry of the old
-    /// file (which has none), until a click asked and TDK had none.
+    /// Whether the speaker of an entry is shown: when TDK gave it a code. Only `/gts-yeni` gives
+    /// one; an entry of the old shape (`replaced.sqlite`'s, shown under a removed notice) has none.
     pub fn has_audio(&self, e: &crate::dict::Entry) -> bool {
-        // A removed entry (shown under a notice) is not TDK's today.
-        (self.removed.is_none() || !e.audio.is_empty()) && self.audio.shown(e)
+        !e.audio.is_empty()
     }
 
-    /// A click on an entry's speaker. An entry with a code plays it; one of the old file makes
-    /// one request to `/gts-yeni` for its word (only a click does), then plays.
+    /// A click on an entry's speaker: plays its code.
     fn gts_audio(&mut self, cx: &mut Cx<'_, Msg>, i: usize) {
-        if crate::prefs::DEMO.load(Ordering::Relaxed) {
-            return;
-        }
-        let Some(w) = self.current.clone() else {
-            return;
-        };
         let Lookup::Found(es) = self.shown() else {
             return;
         };
-        let Some(e) = es.get(i).cloned() else {
+        let Some(code) = es.get(i).map(|e| e.audio.clone()) else {
             return;
         };
-        let id = e.id.clone();
-        let blocked = self.live_blocked_until.is_some_and(|t| t > Instant::now());
-        let click = self.audio.click(&w, &e, blocked);
-        match click {
-            Click::Play(code) => self.play_gts(cx, code),
-            Click::Ask => {
-                let proxy = cx.proxy();
-                std::thread::spawn(move || {
-                    let r = fetch_live(&w);
-                    proxy.send(Msg::GtsAudio(w, id, r));
-                });
-            }
-            Click::Wait => self.toast(
-                cx,
-                tl(
-                    "sozluk.gov.tr bir süre beklemeyi istedi; birazdan yeniden deneyin",
-                    "sozluk.gov.tr asked us to wait; try again shortly",
-                ),
-            ),
-            Click::Nothing => {}
-        }
+        self.play_gts(cx, code);
     }
 
     fn play_gts(&mut self, cx: &mut Cx<'_, Msg>, code: String) {
@@ -2772,31 +2731,6 @@ impl App for Sozluk {
                     self.block_live(Instant::now());
                 }
                 self.other.answer(id, &w, d, answer);
-                cx.request_redraw_all();
-                return;
-            }
-            Msg::GtsAudio(w, id, r) => {
-                match r {
-                    Ok(json) => {
-                        self.store.remember(&w, json.as_deref());
-                        let es = json
-                            .as_deref()
-                            .and_then(crate::dict::parse)
-                            .unwrap_or_default();
-                        match self.audio.answer(&w, &id, &es) {
-                            Some(code) => self.play_gts(cx, code),
-                            None => self.toast(cx, tl("Ses kaydı yok", "No recording")),
-                        }
-                    }
-                    Err(e) => {
-                        self.audio.failed(&w);
-                        // The same limit the lookups keep.
-                        if rate_limit_block(&e, Instant::now()).is_some() {
-                            self.block_live(Instant::now());
-                        }
-                        self.toast(cx, tl("Ses çalınamadı", "Could not play audio"));
-                    }
-                }
                 cx.request_redraw_all();
                 return;
             }

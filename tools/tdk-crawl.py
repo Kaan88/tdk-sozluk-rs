@@ -1,10 +1,12 @@
-r"""Build or refresh the full offline TDK Güncel Türkçe Sözlük that Sözlük reads: data/gts.sqlite.
+r"""Build or refresh a crawl of TDK's old /gts endpoint: data/gts.sqlite. Sözlük no longer reads it (it reads
+gtsy.sqlite, the server's /gts-yeni crawl); the server's /gts crawl feeds the headword list, replaced.sqlite and
+history.sqlite.
 
 usage: python -I -X utf8 tools/tdk-crawl.py [--db PATH] [--rate 1.5] [--workers 3] [--retry-missing] [--limit N]
                                             [--shard i/n]
        python -I -X utf8 tools/tdk-crawl.py [--db PATH] --merge OTHER.sqlite [...]
-The database is data/gts.sqlite in this repository unless --db names another (it is not committed); copy it to
-%LOCALAPPDATA%\sozluk\gts.sqlite or next to sozluk.exe for the app. --merge adds the found and not-found answers of
+The database is data/gts.sqlite in this repository unless --db names another (it is not committed); do not copy it
+into the app's data folder: Sözlük deletes a gts.sqlite there at start. --merge adds the found and not-found answers of
 other runs (shards) that this database lacks, then stops.
 For every headword in data/gts-headwords.txt, fetches sozluk.gov.tr/gts?ara=<word> and stores the raw JSON
 answer (zlib) in table gts(word PRIMARY KEY, status, data, fetched). status: ok | notfound | error.

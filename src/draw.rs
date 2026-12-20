@@ -759,18 +759,18 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
 fn no_db_text() -> &'static str {
     if cfg!(windows) {
         tl(
-            "gts.sqlite bulunamadı. Tarama dosyasını sozluk.exe'nin yanına ya da %LOCALAPPDATA%\\sozluk klasörüne koyun ya da SOZLUK_DB'yi ayarlayın. Alt yazı becerisinin kopyası kendiliğinden bulunur.",
-            "No gts.sqlite found. Put the crawl's file next to sozluk.exe or in %LOCALAPPDATA%\\sozluk, or set SOZLUK_DB. The subtitle skill's copy is found by itself.",
+            "gtsy.sqlite bulunamadı. Tarama dosyasını sozluk.exe'nin yanına ya da %LOCALAPPDATA%\\sozluk klasörüne koyun ya da SOZLUK_GTSY_DB'yi ayarlayın.",
+            "No gtsy.sqlite found. Put the crawl's file next to sozluk.exe or in %LOCALAPPDATA%\\sozluk, or set SOZLUK_GTSY_DB.",
         )
     } else if cfg!(target_os = "macos") {
         tl(
-            "gts.sqlite bulunamadı. Tarama dosyasını sozluk'un yanına ya da ~/Library/Application Support/sozluk klasörüne koyun ya da SOZLUK_DB'yi ayarlayın. Alt yazı becerisinin kopyası kendiliğinden bulunur.",
-            "No gts.sqlite found. Put the crawl's file next to sozluk or in ~/Library/Application Support/sozluk, or set SOZLUK_DB. The subtitle skill's copy is found by itself.",
+            "gtsy.sqlite bulunamadı. Tarama dosyasını sozluk'un yanına ya da ~/Library/Application Support/sozluk klasörüne koyun ya da SOZLUK_GTSY_DB'yi ayarlayın.",
+            "No gtsy.sqlite found. Put the crawl's file next to sozluk or in ~/Library/Application Support/sozluk, or set SOZLUK_GTSY_DB.",
         )
     } else {
         tl(
-            "gts.sqlite bulunamadı. Tarama dosyasını sozluk'un yanına ya da ~/.local/share/sozluk ($XDG_DATA_HOME/sozluk) klasörüne koyun ya da SOZLUK_DB'yi ayarlayın. Alt yazı becerisinin kopyası kendiliğinden bulunur.",
-            "No gts.sqlite found. Put the crawl's file next to sozluk or in ~/.local/share/sozluk ($XDG_DATA_HOME/sozluk), or set SOZLUK_DB. The subtitle skill's copy is found by itself.",
+            "gtsy.sqlite bulunamadı. Tarama dosyasını sozluk'un yanına ya da ~/.local/share/sozluk ($XDG_DATA_HOME/sozluk) klasörüne koyun ya da SOZLUK_GTSY_DB'yi ayarlayın.",
+            "No gtsy.sqlite found. Put the crawl's file next to sozluk or in ~/.local/share/sozluk ($XDG_DATA_HOME/sozluk), or set SOZLUK_GTSY_DB.",
         )
     }
 }
@@ -2631,17 +2631,14 @@ fn draw_database(
     y += draw_files_update(s, g, p, x, y, wid) + 12.0;
 
     // Güncel Türkçe Sözlük.
-    // While the old file still answers the words the new one lacks, the new one has a row too.
-    let gtsy = s
-        .store
-        .gtsy_counts()
-        .filter(|_| s.store.crawl_path.is_some());
     let (ok, nf, err) = s.counts.unwrap_or((0, 0, 0));
     let done = (ok + nf) as f32 / n.max(1) as f32;
     let installed = s
         .dict_installed
         .as_ref()
-        .map_or_else(|| "—".to_string(), |snap| snap.written.clone());
+        .map(|snap| snap.written.clone())
+        .filter(|w| !w.is_empty())
+        .unwrap_or_else(|| "—".to_string());
     let mut rows: Vec<(String, String)> = Vec::new();
     if s.store.has_crawl() {
         rows.push((
@@ -2666,12 +2663,6 @@ fn draw_database(
             fmt_n(nf),
         ));
         rows.push((tl("Yeniden denenecek", "To retry").into(), fmt_n(err)));
-        if let Some((found, _, _)) = gtsy {
-            rows.push((
-                tl("gts-yeni'de bulunan", "Found in gts-yeni").into(),
-                fmt_n(found),
-            ));
-        }
     }
     rows.push((
         tl("Saklanan canlı yanıtlar", "Live answers kept").into(),
@@ -3209,6 +3200,9 @@ fn draw_files_update(
             false,
             None,
         ),
+        Some(Event::Ready(snap)) if snap.written.is_empty() => {
+            (tl("Güncellendi", "Updated").to_string(), false, None)
+        }
         Some(Event::Ready(snap)) => (
             tf!("Güncellendi ({})", "Updated ({})", snap.written),
             false,
@@ -3219,8 +3213,6 @@ fn draw_files_update(
             true,
             None,
         ),
-        // Told apart (`gtsy_error`), not as the state.
-        Some(Event::GtsyFailed(_)) => (String::new(), false, None),
         None if s.dict_installed.is_some() => (
             tl("Sözlük dosyaları kurulu", "Dictionary files installed").into(),
             false,
@@ -3231,18 +3223,6 @@ fn draw_files_update(
             false,
             None,
         ),
-    };
-    // The new dictionary that could not be fetched is told before anything else.
-    let (state, warn) = match &s.gtsy_error {
-        Some(why) => (
-            tf!(
-                "gts-yeni indirilemedi: {}",
-                "Could not fetch gts-yeni: {}",
-                crate::lang::plain_error(why)
-            ),
-            true,
-        ),
-        None => (state, warn),
     };
     let checked = (s.prefs.dict_checked > 0).then(|| {
         let ago = crate::app::unix_now().saturating_sub(s.prefs.dict_checked);

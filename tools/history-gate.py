@@ -56,18 +56,10 @@ def build_dump():
     raise RuntimeError('Cargo did not report the Sözlük test executable')
 
 
-def dump(executable, dictionary, history, out, replaced=None):
-    """Run the app's note code over every answer. `dictionary` is (gtsy, gts): the files as the app
-    reads them, the new one first; either may be None (a client deletes gts.sqlite once gtsy is
-    complete)."""
-    gtsy, gts = dictionary
-    env = dict(os.environ, SOZLUK_AUDIT_HISTORY=str(history.resolve()), SOZLUK_AUDIT_OUT=str(out.resolve()))
-    env.pop('SOZLUK_AUDIT_GTSY', None)
-    env.pop('SOZLUK_AUDIT_GTS', None)
-    if gtsy:
-        env['SOZLUK_AUDIT_GTSY'] = str(gtsy.resolve())
-    if gts:
-        env['SOZLUK_AUDIT_GTS'] = str(gts.resolve())
+def dump(executable, gtsy, history, out, replaced=None):
+    """Run the app's note code over every answer of `gtsy` (the dictionary the app reads)."""
+    env = dict(os.environ, SOZLUK_AUDIT_HISTORY=str(history.resolve()), SOZLUK_AUDIT_OUT=str(out.resolve()),
+               SOZLUK_AUDIT_GTSY=str(gtsy.resolve()))
     if replaced:
         env['SOZLUK_AUDIT_DATA'] = str(replaced.resolve().parent)
     subprocess.run([executable, 'history::audit::dump_history', '--ignored', '--exact'],
@@ -80,23 +72,18 @@ def jsonl(path):
             yield json.loads(line)
 
 
-def answers(gtsy, gts):
-    """{word: (file, fetched)}: which file answers each word and its date, read here, apart from the
-    app: gtsy.sqlite first, then gts.sqlite, the first whose row is 'ok' with entries."""
+def answers(gtsy):
+    """{word: (file, fetched)}: the words gtsy.sqlite answers and their dates, read here, apart from
+    the app: rows that are 'ok' with entries."""
     out = {}
-    for table, path in (('gtsy', gtsy), ('gts', gts)):
-        if not path:
-            continue
-        with closing(db(path)) as c:
-            for word, data, fetched in c.execute(f"SELECT word, data, fetched FROM {table} WHERE status = 'ok'"):
-                if word in out:
-                    continue
-                try:
-                    entries = json.loads(zlib.decompress(data))
-                except (zlib.error, TypeError, ValueError):
-                    continue
-                if isinstance(entries, list) and entries:
-                    out[word] = (table, fetched or '')
+    with closing(db(gtsy)) as c:
+        for word, data, fetched in c.execute("SELECT word, data, fetched FROM gtsy WHERE status = 'ok'"):
+            try:
+                entries = json.loads(zlib.decompress(data))
+            except (zlib.error, TypeError, ValueError):
+                continue
+            if isinstance(entries, list) and entries:
+                out[word] = ('gtsy', fetched or '')
     return out
 
 
@@ -578,19 +565,15 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ('history', 'published', 'quick', 'cache', 'out'):
         p.add_argument('--' + name, required=True, type=Path)
-    p.add_argument('--gtsy', type=Path, help="the app's gtsy.sqlite (a copy): the dictionary the app reads first")
-    p.add_argument('--gts', type=Path, help="the old gts.sqlite (a copy), while clients still have it")
+    p.add_argument('--gtsy', type=Path, required=True, help="the app's gtsy.sqlite (a copy): the dictionary the app reads")
     p.add_argument('--replaced', type=Path, help="the app's replaced.sqlite (a copy), so the notes are rendered "
                                                   'as the app renders them when it is there')
     p.add_argument('--review', type=Path, help='human review JSON: {"sample_sha256": "...", "reviewer": "...", '
                                                 '"accepted": ["added-01", ...]}')
     args = p.parse_args()
-    if not args.gtsy and not args.gts:
-        p.error('give --gtsy, --gts or both, as the app has them')
-    dictionary = (args.gtsy, args.gts)
     args.out.mkdir(parents=True, exist_ok=True)
     outputs = args.out
-    if any((outputs / name).resolve() in {*(d.resolve() for d in dictionary if d), args.history.resolve(),
+    if any((outputs / name).resolve() in {args.gtsy.resolve(), args.history.resolve(),
                                          args.published.resolve(), args.quick.resolve()} for name in ('gate-copies.sqlite', 'gate-fixture.sqlite')):
         p.error('out must not overwrite an input database')
     copies, incomplete = B.load_copies(args.cache, offline=True)
@@ -603,7 +586,7 @@ def main():
     files = {name: outputs / f'{name}.jsonl' for name in ('notes', 'no-evidence', 'fixture-notes')}
     executable = build_dump()
     with ThreadPoolExecutor(max_workers=3) as pool:
-        jobs = [pool.submit(dump, executable, dictionary, source, files[name], args.replaced)
+        jobs = [pool.submit(dump, executable, args.gtsy, source, files[name], args.replaced)
                 for name, source in [('notes', args.history), ('no-evidence', baseline), ('fixture-notes', fixture)]]
         for job in jobs:
             job.result()
@@ -614,18 +597,18 @@ def main():
         old, quick, new = legacy.Archive(old), legacy.Archive(q), legacy.Archive(c)
     checks = []
     lines = ['# Sözlük history release gate', '',
-             *(f'`{d.name}` SHA-256: `{B.sha256_of(d)}`' for d in dictionary if d),
+             f'`{args.gtsy.name}` SHA-256: `{B.sha256_of(args.gtsy)}`',
              f'`history.sqlite` SHA-256: `{B.sha256_of(args.history)}`', '']
 
     def check(name, ok, detail=''):
         checks.append(ok)
         lines.append(f'- {"PASS" if ok else "FAIL"} — {name}' + (f': {detail}' if detail else ''))
 
-    expected = answers(*dictionary)
+    expected = answers(args.gtsy)
     missing, extra, other = coverage(expected, dumped_answers(files['notes']))
     check('1. Real Rust note code over every answer the app shows, from the file it reads',
           expected and not (missing or extra or other),
-          f'{len(expected):,} answers ({sum(s == "gtsy" for s, _ in expected.values()):,} from gtsy.sqlite); '
+          f'{len(expected):,} answers from gtsy.sqlite; '
           f'{len(missing)} left out, {len(extra)} extra, {len(other)} from another file or date'
           + (f' (e.g. {sorted(missing | extra | other)[:5]})' if missing or extra or other else ''))
     try:

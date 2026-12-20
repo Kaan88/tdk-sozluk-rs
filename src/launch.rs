@@ -76,6 +76,7 @@ impl Launch {
             tab: arg("--tab").map(|t| match t.as_str() {
                 "check" => Tab::Check,
                 "pinned" => Tab::Pinned,
+                "reverse" => Tab::Reverse,
                 "database" | "settings" => Tab::Database,
                 _ => Tab::Lookup,
             }),

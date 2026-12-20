@@ -30,6 +30,7 @@ use crate::instance::Instance as SingleInstance;
 use crate::launch::Launch;
 use crate::ozel::{self, Dict, Scope};
 use crate::prefs::{NameError, Prefs};
+use crate::reverse;
 use crate::theme::{Colors, Mode};
 use crate::update::{self, Updater};
 use mdshared_app::backdrop::Backdrop;
@@ -37,7 +38,9 @@ use mdshared_app::updater;
 use std::sync::atomic::Ordering;
 
 pub mod other;
+pub mod reverse_tab;
 pub mod settings_keys;
+pub use reverse_tab::ReverseState;
 
 pub const COMPACT: (f32, f32) = (420.0, 660.0);
 pub const FULL: (f32, f32) = (1120.0, 740.0);
@@ -47,16 +50,24 @@ pub enum Tab {
     Lookup,
     Check,
     Pinned,
+    Reverse,
     Database,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 4] = [Tab::Lookup, Tab::Check, Tab::Pinned, Tab::Database];
+    pub const ALL: [Tab; 5] = [
+        Tab::Lookup,
+        Tab::Check,
+        Tab::Pinned,
+        Tab::Reverse,
+        Tab::Database,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             Tab::Lookup => tl("Ara", "Look up"),
             Tab::Check => tl("Denetle", "Check"),
             Tab::Pinned => tl("Sabitlenen", "Pinned"),
+            Tab::Reverse => tl("Tersine", "Reverse"),
             Tab::Database => tl("Ayarlar", "Settings"),
         }
     }
@@ -93,6 +104,9 @@ pub enum Hit {
     PinHead,
     Unpin(String),
     CheckField,
+    ReverseField,
+    /// Keep the reverse search to one word type (an index of `reverse::KINDS`), or to none.
+    ReverseKind(Option<usize>),
     CheckPaste,
     CheckClear,
     CheckWatch,
@@ -183,6 +197,10 @@ pub enum Msg {
     Focus,
     /// The start-at-sign-in worker's answer, for the request with this number.
     Autostart(u64, crate::autostart::Done),
+    /// The reverse search's index was built (as `reverse.sqlite.new`): the number of meanings.
+    ReverseBuilt(Result<usize, String>),
+    /// The reverse search's meaning vectors, or none when their file did not read.
+    ReverseLoaded(Option<Box<reverse::Semantic>>),
 }
 
 pub struct Toast {
@@ -241,13 +259,22 @@ pub struct Sozluk {
     pub name_field: TextField,
     pub name_editing: Option<String>,
 
+    /// Reverse search: the description, the word type kept to (an index of
+    /// [`reverse::KINDS`]), what it found, and the index and meaning vectors behind it.
+    pub reverse_field: TextField,
+    pub reverse_kind: Option<usize>,
+    pub reverse_results: Vec<reverse::Found>,
+    pub reverse: Option<reverse::Engine>,
+    pub reverse_sem: Option<Box<reverse::Semantic>>,
+    pub reverse_state: ReverseState,
+
     pub hits: Vec<(Rect, Hit)>,
     pub rows_y: Vec<(Dict, f32)>,
     pub hover: Option<Hit>,
     pub pressed: Option<Hit>,
     pub pointer: (f32, f32),
 
-    pub scroll: [f32; 4],
+    pub scroll: [f32; Tab::ALL.len()],
     pub content_h: f32,
     pub view_h: f32,
     /// The scrollbar's track and thumb height as last drawn, while there is more than a page.
@@ -264,10 +291,12 @@ pub struct Sozluk {
     pub search_area: Rect,
     pub check_area: Rect,
     pub name_area: Rect,
+    pub reverse_area: Rect,
     /// The boxes the fields are drawn in (screen px): a press anywhere in one is the field's.
     pub search_frame: Rect,
     pub check_frame: Rect,
     pub name_frame: Rect,
+    pub reverse_frame: Rect,
     /// Mouse selection (drag, double and triple click, edge scroll) for each field.
     /// Each field's mouse, edit menu and edge scroll ([`FieldInput`]), by [`Field`].
     pub field_inputs: [FieldInput; Field::ALL.len()],
@@ -309,6 +338,8 @@ pub struct Sozluk {
     autostart_sys: Option<crate::autostart::Real>,
     /// Where the autostart worker sends its answers (with `autostart_sys`).
     autostart_proxy: Option<mdshared_ui::host::Proxy<Msg>>,
+    /// For the workers started where no `Cx` is at hand (the reverse search's).
+    proxy: Option<mdshared_ui::host::Proxy<Msg>>,
     /// The number of the last autostart request: an older answer is dropped.
     autostart_asked: u64,
     /// A turn of the switch is being written: another press, and a read, wait for it.
@@ -338,16 +369,18 @@ pub enum Field {
     Search,
     Check,
     Name,
+    Reverse,
 }
 
 impl Field {
-    const ALL: [Self; 3] = [Self::Search, Self::Check, Self::Name];
+    const ALL: [Self; 4] = [Self::Search, Self::Check, Self::Name, Self::Reverse];
 
     fn from_hit(hit: &Hit) -> Option<Self> {
         match hit {
             Hit::Search => Some(Self::Search),
             Hit::CheckField => Some(Self::Check),
             Hit::NameField => Some(Self::Name),
+            Hit::ReverseField => Some(Self::Reverse),
             _ => None,
         }
     }
@@ -495,12 +528,18 @@ impl Sozluk {
             last_clip: None,
             name_field: undoable_field(),
             name_editing: None,
+            reverse_field: undoable_field(),
+            reverse_kind: None,
+            reverse_results: Vec::new(),
+            reverse: None,
+            reverse_sem: None,
+            reverse_state: ReverseState::Idle,
             hits: Vec::new(),
             rows_y: Vec::new(),
             hover: None,
             pressed: None,
             pointer: (0.0, 0.0),
-            scroll: [0.0; 4],
+            scroll: [0.0; Tab::ALL.len()],
             content_h: 0.0,
             view_h: 0.0,
             scroll_track: None,
@@ -511,9 +550,11 @@ impl Sozluk {
             search_area: Rect::new(0.0, 0.0, 0.0, 0.0),
             check_area: Rect::new(0.0, 0.0, 0.0, 0.0),
             name_area: Rect::new(0.0, 0.0, 0.0, 0.0),
+            reverse_area: Rect::new(0.0, 0.0, 0.0, 0.0),
             search_frame: Rect::new(0.0, 0.0, 0.0, 0.0),
             check_frame: Rect::new(0.0, 0.0, 0.0, 0.0),
             name_frame: Rect::new(0.0, 0.0, 0.0, 0.0),
+            reverse_frame: Rect::new(0.0, 0.0, 0.0, 0.0),
             field_inputs: std::array::from_fn(|_| FieldInput::new()),
             gfx: Gfx::new(),
             kept: HashSet::new(),
@@ -536,6 +577,7 @@ impl Sozluk {
             autostart: Default::default(),
             autostart_sys: None,
             autostart_proxy: None,
+            proxy: None,
             autostart_asked: 0,
             autostart_writing: false,
             start_in_tray: false,
@@ -584,6 +626,9 @@ impl Sozluk {
             // Only the search field is visible on every tab.
             if self.focus != Some(Field::Search) {
                 self.set_focus(None);
+            }
+            if t == Tab::Reverse {
+                self.ensure_reverse();
             }
             if t == Tab::Database {
                 self.refresh_counts();
@@ -1484,6 +1529,7 @@ impl Sozluk {
             Field::Search => (self.search_area, self.search_frame),
             Field::Check => (self.check_area, self.check_frame),
             Field::Name => (self.name_area, self.name_frame),
+            Field::Reverse => (self.reverse_area, self.reverse_frame),
         };
         let hit = FieldHit {
             area: text,
@@ -1499,6 +1545,7 @@ impl Sozluk {
             Field::Search => &mut self.search,
             Field::Check => &mut self.check_field,
             Field::Name => &mut self.name_field,
+            Field::Reverse => &mut self.reverse_field,
         }
     }
 
@@ -1507,6 +1554,7 @@ impl Sozluk {
             Field::Search => &mut self.search,
             Field::Check => &mut self.check_field,
             Field::Name => &mut self.name_field,
+            Field::Reverse => &mut self.reverse_field,
         };
         (field, &mut self.field_inputs[f as usize], &mut self.gfx)
     }
@@ -1595,6 +1643,7 @@ impl Sozluk {
                 self.set_check_text(&t);
             }
             Field::Name => {}
+            Field::Reverse => self.reverse_query(),
         }
     }
 
@@ -1849,6 +1898,11 @@ impl Sozluk {
             Hit::Search => self.focus_search(),
             Hit::CheckField => self.set_focus(Some(Field::Check)),
             Hit::NameField => self.set_focus(Some(Field::Name)),
+            Hit::ReverseField => self.set_focus(Some(Field::Reverse)),
+            Hit::ReverseKind(k) => {
+                self.reverse_kind = if self.reverse_kind == k { None } else { k };
+                self.reverse_query();
+            }
             Hit::Title | Hit::Content | Hit::Suggestions | Hit::Scrollbar | Hit::Alt(_) => {}
         }
         cx.request_redraw_all();
@@ -1899,7 +1953,12 @@ impl Sozluk {
     /// The window went out of sight (minimised, or into the tray): the databases give their
     /// page caches back. The host does the same with what it draws with
     /// (`Config::release_when_hidden`).
-    fn release_memory(&self) {
+    fn release_memory(&mut self) {
+        // The meaning vectors are the largest thing held; they come back at the next search.
+        self.reverse_sem = None;
+        if let Some(r) = &self.reverse {
+            r.release_memory();
+        }
         self.other.release_memory();
         self.store.release_memory();
         if let Some(h) = &self.history {
@@ -2233,11 +2292,14 @@ impl Sozluk {
                 self.focus_search();
                 return;
             }
-            (KeyName::Char(c @ '1'..='4'), true, false, false) => {
+            (KeyName::Char(c @ '1'..='5'), true, false, false) => {
                 let i = (*c as usize) - ('1' as usize);
                 self.set_tab(Tab::ALL[i]);
                 if self.tab == Tab::Check {
                     self.set_focus(Some(Field::Check));
+                }
+                if self.tab == Tab::Reverse {
+                    self.set_focus(Some(Field::Reverse));
                 }
                 return;
             }
@@ -2296,7 +2358,14 @@ impl Sozluk {
                 match (f, name) {
                     (Field::Name, KeyName::Enter) if !m.ctrl && !m.alt => self.save_name(cx),
                     (Field::Name, KeyName::Escape) => self.clear_name_editor(),
-                    (Field::Check, KeyName::Escape) => self.set_focus(None),
+                    (Field::Check | Field::Reverse, KeyName::Escape) => self.set_focus(None),
+                    (Field::Reverse, KeyName::Enter) if !m.ctrl && !m.alt => {
+                        if let Some(f) = self.reverse_results.first() {
+                            let w = f.word.clone();
+                            self.set_tab(Tab::Lookup);
+                            self.open_word(&w, true);
+                        }
+                    }
                     _ => {}
                 }
                 return;
@@ -2575,6 +2644,7 @@ impl App for Sozluk {
         self.updates_at_launch(cx);
         self.sync_tray(cx);
         self.sync_hotkey(cx, false);
+        self.proxy = Some(cx.proxy());
         if !crate::prefs::DEMO.load(std::sync::atomic::Ordering::Relaxed) {
             self.autostart_sys = crate::autostart::Real::new();
             self.autostart_proxy = Some(cx.proxy());
@@ -2787,6 +2857,8 @@ impl App for Sozluk {
             Msg::Reopen => return self.reopen(cx),
             Msg::Focus => return self.focus_shown(cx),
             Msg::Autostart(asked, done) => return self.autostart_done(cx, asked, done),
+            Msg::ReverseBuilt(built) => return self.reverse_built(cx, built),
+            Msg::ReverseLoaded(sem) => return self.reverse_loaded(cx, sem),
         };
         self.live_pending.remove(&w);
         match r {

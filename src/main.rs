@@ -16,6 +16,7 @@ mod lang;
 mod launch;
 mod ozel;
 mod prefs;
+mod reverse;
 mod theme;
 mod turkish;
 mod update;

@@ -527,7 +527,11 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
     let tabs = Rect::new(0.0, bar.bottom(), ww, TABS_H);
     p.fill(tabs, pal.bar);
     p.fill(Rect::new(0.0, tabs.bottom() - 1.0, ww, 1.0), pal.line);
-    let tab_w = if full { 120.0 } else { (ww - 16.0) / 4.0 };
+    let tab_w = if full {
+        120.0
+    } else {
+        (ww - 16.0) / Tab::ALL.len() as f32
+    };
     let mut ul = Rect::new(0.0, 0.0, 0.0, 0.0);
     for (i, t) in Tab::ALL.iter().enumerate() {
         let r = Rect::new(8.0 + i as f32 * tab_w, tabs.y, tab_w, TABS_H - 1.0);
@@ -588,6 +592,7 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
         Tab::Lookup => draw_lookup(s, &mut g, p, page, full_reading),
         Tab::Check => draw_check(s, &mut g, p, page),
         Tab::Pinned => draw_pinned(s, &mut g, p, page),
+        Tab::Reverse => draw_reverse(s, &mut g, p, page),
         Tab::Database => {
             g.stops = Some(Vec::new());
             let h = draw_database(s, &mut g, p, page, focused);
@@ -689,7 +694,12 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
             "{} fix all · drop an .srt",
             label("Ctrl+Enter")
         ),
-        Tab::Pinned => tf!("{}–4 sekme değiştir", "{}–4 switch tabs", label("Ctrl+1")),
+        Tab::Pinned => tf!("{}–5 sekme değiştir", "{}–5 switch tabs", label("Ctrl+1")),
+        Tab::Reverse => tf!(
+            "Enter ilkini aç · {}–5 sekme değiştir",
+            "Enter opens the first · {}–5 switch tabs",
+            label("Ctrl+1")
+        ),
         Tab::Database if HAS_BACKDROP => tf!(
             "{} tema · {} arka plan",
             "{} theme · {} backdrop",
@@ -2502,6 +2512,193 @@ fn draw_pinned(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) -> f
         y += height + 12.0;
     }
     y - page.y
+}
+
+// ---- Reverse search ---------------------------------------------------------------------------
+
+fn draw_reverse(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) -> f32 {
+    use crate::app::ReverseState;
+    let pal = g.c.pal;
+    let x = page.x + 12.0;
+    let wid = page.w - 24.0;
+    let mut y = page.y + 12.0;
+
+    // The description.
+    let field = Rect::new(x, y, wid, 34.0);
+    p.frame(field, RADIUS, pal.field, pal.line);
+    let focus = s.focus == Some(Field::Reverse);
+    let ft = w::hover_t(g.anim, "reverse-focus", focus);
+    let grow = (field.w - 2.0) * ft;
+    p.fill(
+        Rect::new(
+            field.x + 1.0 + (field.w - 2.0 - grow) / 2.0,
+            field.bottom() - 2.0,
+            grow,
+            2.0,
+        ),
+        pal.accent,
+    );
+    let inner = Rect::new(field.x + 10.0, field.y + 4.0, field.w - 40.0, field.h - 8.0);
+    s.reverse_area = g.screen_rect(inner);
+    let colors = FieldColors {
+        text: pal.text,
+        placeholder: pal.muted,
+        selection: pal.selection,
+        caret: pal.text,
+    };
+    s.reverse_field.draw_blinking(
+        p,
+        g.anim,
+        "reverse",
+        s.blink,
+        inner,
+        Face::Ui,
+        14.0,
+        &colors,
+        tl(
+            "Aklınıza gelmeyen sözcüğü anlatın: açık yerde duyulan korku",
+            "Describe the word you can't recall: fear of open places",
+        ),
+        focus,
+    );
+    let frame = Rect::new(field.x, field.y, field.w - 30.0, field.h);
+    s.reverse_frame = g.screen_rect(frame);
+    g.hit(frame, Hit::ReverseField);
+    y += 46.0;
+
+    // The word type.
+    let mut labels = vec![tl("Tümü", "All")];
+    labels.extend(crate::reverse::KINDS);
+    let hov = match &g.hover {
+        Some(Hit::ReverseKind(k)) => Some(k.map_or(0, |k| k + 1)),
+        _ => None,
+    };
+    let seg = Rect::new(x, y, wid.min(460.0), 30.0);
+    let segs = w::segmented_text(
+        p,
+        g.anim,
+        &g.c,
+        seg,
+        &labels,
+        s.reverse_kind.map_or(0, |k| k + 1),
+        hov,
+        "reverse-kind",
+    );
+    for (i, r) in segs.into_iter().enumerate() {
+        g.hit(r, Hit::ReverseKind(i.checked_sub(1)));
+    }
+    y += 42.0;
+
+    let note = match &s.reverse_state {
+        ReverseState::NoDictionary => Some(
+            tl(
+                "Ters arama çevrim dışı sözlükten yapılır. Ayarlar'dan indirin.",
+                "Reverse search works from the offline dictionary. Download it in Settings.",
+            )
+            .to_string(),
+        ),
+        ReverseState::Building => Some(
+            tl(
+                "Anlamların dizini hazırlanıyor (bir kez, sözlük her değiştiğinde yeniden)…",
+                "Building the index of meanings (once, and again whenever the dictionary changes)…",
+            )
+            .to_string(),
+        ),
+        ReverseState::Loading => Some(
+            tl(
+                "Anlam vektörleri yükleniyor…",
+                "Loading the meaning vectors…",
+            )
+            .to_string(),
+        ),
+        ReverseState::Failed(why) => Some(tf!(
+            "Dizin hazırlanamadı: {}",
+            "The index could not be built: {}",
+            crate::lang::plain_error(why)
+        )),
+        ReverseState::Idle => None,
+    };
+    if let Some(note) = note {
+        y += w::infobar(
+            p,
+            &g.c,
+            x,
+            y,
+            wid,
+            glyph::INFO,
+            pal.accent,
+            g.c.info_bg,
+            g.c.info_line,
+            &note,
+        ) + 12.0;
+    }
+
+    if s.reverse_field.text().trim().is_empty() {
+        let n = s.reverse.as_ref().map_or(0, |e| e.meanings as u64);
+        let how = match &s.reverse_sem {
+            Some(sem) => tf!(
+                "{} anlam · anlamdaki sözcüklerle ve anlam yakınlığıyla arar (vektörler {} MB)",
+                "{} meanings · searches by their words and by closeness of meaning (vectors {} MB)",
+                fmt_n(n),
+                fmt_n((sem.size() >> 20) as u64)
+            ),
+            None => tf!(
+                "{} anlam · anlamlardaki sözcüklerle arar",
+                "{} meanings · searches by the words of the meanings",
+                fmt_n(n)
+            ),
+        };
+        p.text(Face::Ui, 12.5, x + 4.0, y + 10.0, &how, pal.muted, wid);
+        return y + 24.0 - page.y;
+    }
+    if s.reverse_results.is_empty() && s.reverse_state == ReverseState::Idle {
+        p.text(
+            Face::Ui,
+            12.5,
+            x + 4.0,
+            y + 10.0,
+            tl("Uyan bir anlam bulunamadı.", "No meaning fits."),
+            pal.muted,
+            wid,
+        );
+        return y + 24.0 - page.y;
+    }
+    for f in s.reverse_results.clone() {
+        let r = Rect::new(x, y, wid, 46.0);
+        g.row(p, r, Hit::Open(f.word.clone()));
+        p.text(
+            Face::Semibold,
+            13.5,
+            r.x + 12.0,
+            r.y + 15.0,
+            &f.word,
+            pal.text,
+            r.w - 24.0,
+        );
+        if !f.kind.is_empty() {
+            let nw = p.measure(Face::Semibold, 13.5, &f.word);
+            p.text(
+                Face::Ui,
+                11.5,
+                r.x + 22.0 + nw,
+                r.y + 15.0,
+                &f.kind,
+                pal.muted,
+                r.w - 40.0 - nw,
+            );
+        }
+        p.text(
+            Face::Ui,
+            12.0,
+            r.x + 12.0,
+            r.y + 33.0,
+            &f.text,
+            pal.muted,
+            r.w - 24.0,
+        );
+        y += 48.0;
+    }
+    y + 12.0 - page.y
 }
 
 // ---- Database ---------------------------------------------------------------------------------

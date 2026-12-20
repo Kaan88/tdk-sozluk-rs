@@ -474,7 +474,14 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
         ww - 86.0
     };
     let field = Rect::new(76.0, bar.y + 8.0, field_w, 34.0);
-    let search_focus = s.focus == Some(Field::Search) && (focused || s.demo_capture());
+    // On "Anlamdan" the box takes the description: one place to type in.
+    let by_meaning = s.tab == Tab::Reverse;
+    let own = if by_meaning {
+        Field::Reverse
+    } else {
+        Field::Search
+    };
+    let search_focus = s.focus == Some(own) && (focused || s.demo_capture());
     let ft = w::hover_t(g.anim, "search-focus", search_focus);
     p.frame(field, RADIUS, pal.field, pal.line);
     let under = Rect::new(field.x + 1.0, field.bottom() - 2.0, field.w - 2.0, 2.0);
@@ -485,7 +492,7 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
         pal.accent,
     );
     p.icon(glyph::SEARCH, 14.0, field.x + 16.0, field.cy(), pal.muted);
-    let scope_w = if s.prefs.ozel {
+    let scope_w = if s.prefs.ozel && !by_meaning {
         other::scope_field(s, &mut g, p, field)
     } else {
         0.0
@@ -496,29 +503,42 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
         field.w - 32.0 - 34.0 - scope_w,
         field.h - 8.0,
     );
-    s.search_area = g.screen_rect(inner);
     let colors = FieldColors {
         text: pal.text,
         placeholder: pal.muted,
         selection: pal.selection,
         caret: pal.text,
     };
-    s.search.draw_blinking(
+    let (text, id, hint) = if by_meaning {
+        let hint = tl("Aradığınız sözcüğü anlatın", "Describe the word");
+        (&mut s.reverse_field, "reverse", hint.to_string())
+    } else {
+        let hint = tf!("TDK'de ara  ({})", "Search TDK  ({})", label("Ctrl+K"));
+        (&mut s.search, "search", hint)
+    };
+    text.draw_blinking(
         p,
         g.anim,
-        "search",
+        id,
         s.blink,
         inner,
         Face::Ui,
         14.0,
         &colors,
-        &tf!("TDK'de ara  ({})", "Search TDK  ({})", label("Ctrl+K")),
+        &hint,
         search_focus,
     );
+    let empty = text.is_empty();
     let frame = Rect::new(field.x, field.y, field.w - 32.0 - scope_w, field.h);
-    s.search_frame = g.screen_rect(frame);
-    g.hit(frame, Hit::Search);
-    if !s.search.is_empty() {
+    let (area, whole) = (g.screen_rect(inner), g.screen_rect(frame));
+    if by_meaning {
+        (s.reverse_area, s.reverse_frame) = (area, whole);
+        g.hit(frame, Hit::ReverseField);
+    } else {
+        (s.search_area, s.search_frame) = (area, whole);
+        g.hit(frame, Hit::Search);
+    }
+    if !empty {
         let x = Rect::new(field.right() - 32.0 - scope_w, field.y + 3.0, 28.0, 28.0);
         g.icon_btn(p, x, glyph::CLOSE, Hit::ClearSearch, false);
     }
@@ -2531,49 +2551,6 @@ fn draw_reverse(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) -> 
     let wid = page.w - 24.0;
     let mut y = page.y + 12.0;
 
-    // The description.
-    let field = Rect::new(x, y, wid, 34.0);
-    p.frame(field, RADIUS, pal.field, pal.line);
-    let focus = s.focus == Some(Field::Reverse);
-    let ft = w::hover_t(g.anim, "reverse-focus", focus);
-    let grow = (field.w - 2.0) * ft;
-    p.fill(
-        Rect::new(
-            field.x + 1.0 + (field.w - 2.0 - grow) / 2.0,
-            field.bottom() - 2.0,
-            grow,
-            2.0,
-        ),
-        pal.accent,
-    );
-    let inner = Rect::new(field.x + 10.0, field.y + 4.0, field.w - 40.0, field.h - 8.0);
-    s.reverse_area = g.screen_rect(inner);
-    let colors = FieldColors {
-        text: pal.text,
-        placeholder: pal.muted,
-        selection: pal.selection,
-        caret: pal.text,
-    };
-    s.reverse_field.draw_blinking(
-        p,
-        g.anim,
-        "reverse",
-        s.blink,
-        inner,
-        Face::Ui,
-        14.0,
-        &colors,
-        tl(
-            "Aklınıza gelmeyen sözcüğü anlatın: açık yerde duyulan korku",
-            "Describe the word you can't recall: fear of open places",
-        ),
-        focus,
-    );
-    let frame = Rect::new(field.x, field.y, field.w - 30.0, field.h);
-    s.reverse_frame = g.screen_rect(frame);
-    g.hit(frame, Hit::ReverseField);
-    y += 46.0;
-
     // The word type.
     let mut labels = vec![tl("Tümü", "All")];
     labels.extend(crate::reverse::KINDS);
@@ -2665,8 +2642,13 @@ fn draw_reverse(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) -> 
                 fmt_n(n)
             )
         };
-        p.text(Face::Ui, 12.5, x + 4.0, y + 10.0, &how, pal.muted, wid);
-        y += 30.0;
+        let example = tl(
+            "Örneğin: açık yerde duyulan korku",
+            "For example: açık yerde duyulan korku (fear of open places)",
+        );
+        p.text(Face::Ui, 12.5, x + 4.0, y + 10.0, example, pal.muted, wid);
+        p.text(Face::Ui, 12.5, x + 4.0, y + 30.0, &how, pal.muted, wid);
+        y += 50.0;
         if crate::reverse::files::SUPPORTED && s.meaning.installed.is_none() {
             let text = tl(
                 "Başka sözcüklerle anlattıklarınızı da bulması için anlam modelini indirin. Model bu bilgisayarda çalışır.",

@@ -270,6 +270,8 @@ pub struct Sozluk {
     /// Reverse search: the description, the word type kept to (an index of
     /// [`reverse::KINDS`]), what it found, and the index and meaning model behind it.
     pub reverse_field: TextField,
+    /// The description last taken from the search ([`is_description`]).
+    reverse_taken: String,
     pub reverse_kind: Option<usize>,
     pub reverse_results: Vec<reverse::Found>,
     pub reverse: Option<reverse::Engine>,
@@ -396,6 +398,23 @@ impl Field {
             _ => None,
         }
     }
+}
+
+/// Which field has the keyboard after a change of tab. The box at the top is on every tab: it is the
+/// description's on "Anlamdan", which takes the keyboard as it opens, and the search's elsewhere,
+/// which keeps it. Other fields go with their tab.
+fn focus_on(tab: Tab, had: Option<Field>) -> Option<Field> {
+    match (tab, had) {
+        (Tab::Reverse, _) => Some(Field::Reverse),
+        (_, Some(Field::Search | Field::Reverse)) => Some(Field::Search),
+        _ => None,
+    }
+}
+
+/// Whether what stands in the search goes along to "Anlamdan": a description (more than one word)
+/// typed there and not opened, once (`taken` is the last that went).
+fn is_description(query: &str, not_opened: bool, taken: &str) -> bool {
+    not_opened && query.trim().contains(char::is_whitespace) && query != taken
 }
 
 /// Whether there is a backdrop (Mica or Acrylic) to choose. Only Windows has one, so elsewhere
@@ -542,6 +561,7 @@ impl Sozluk {
             name_field: undoable_field(),
             name_editing: None,
             reverse_field: undoable_field(),
+            reverse_taken: String::new(),
             reverse_kind: None,
             reverse_results: Vec::new(),
             reverse: None,
@@ -639,12 +659,17 @@ impl Sozluk {
             };
             self.tab = t;
             self.page_epoch += 1;
-            // Only the search field is visible on every tab.
-            if self.focus != Some(Field::Search) {
-                self.set_focus(None);
-            }
+            self.set_focus(focus_on(t, self.focus));
             if t == Tab::Reverse {
                 self.open_reverse();
+                let typed = self.search.text();
+                if is_description(typed, self.showing_results(), &self.reverse_taken) {
+                    self.reverse_taken = typed.to_string();
+                    self.reverse_field.set_text(&self.reverse_taken);
+                    self.field_changed(Field::Reverse);
+                }
+                // The next description typed replaces it.
+                self.reverse_field.select_all();
             }
             if t == Tab::Database {
                 self.refresh_counts();
@@ -1744,6 +1769,11 @@ impl Sozluk {
             }
             Hit::Back => self.go_back(),
             Hit::Forward => self.go_forward(),
+            Hit::ClearSearch if self.tab == Tab::Reverse => {
+                self.reverse_field.clear();
+                self.field_changed(Field::Reverse);
+                self.set_focus(Some(Field::Reverse));
+            }
             Hit::ClearSearch => {
                 self.search.clear();
                 self.results.clear();
@@ -1757,6 +1787,8 @@ impl Sozluk {
             }
             Hit::Open(w) => {
                 self.set_tab(Tab::Lookup);
+                // So that the word open already also replaces a query typed since.
+                self.search.set_text(&w);
                 self.open_word(&w, true);
             }
             Hit::Recent(w, scope) => {
@@ -2340,6 +2372,7 @@ impl Sozluk {
                 if self.tab == Tab::Check {
                     self.set_focus(Some(Field::Check));
                 }
+                // Pressed on the tab itself: back to the description.
                 if self.tab == Tab::Reverse {
                     self.set_focus(Some(Field::Reverse));
                 }
@@ -2400,7 +2433,16 @@ impl Sozluk {
                 match (f, name) {
                     (Field::Name, KeyName::Enter) if !m.ctrl && !m.alt => self.save_name(cx),
                     (Field::Name, KeyName::Escape) => self.clear_name_editor(),
-                    (Field::Check | Field::Reverse, KeyName::Escape) => self.set_focus(None),
+                    (Field::Check, KeyName::Escape) => self.set_focus(None),
+                    // As in the search: first the text goes, then the window.
+                    (Field::Reverse, KeyName::Escape) if !self.reverse_field.is_empty() => {
+                        self.reverse_field.clear();
+                        self.field_changed(Field::Reverse);
+                    }
+                    (Field::Reverse, KeyName::Escape) => {
+                        self.set_focus(None);
+                        self.hide_to_tray(cx);
+                    }
                     // The results are under a field of one line.
                     (Field::Reverse, KeyName::PageDown) => self.scroll_by(self.view_h * 0.85),
                     (Field::Reverse, KeyName::PageUp) => self.scroll_by(-self.view_h * 0.85),
@@ -2409,8 +2451,7 @@ impl Sozluk {
                     (Field::Reverse, KeyName::Enter) if !m.ctrl && !m.alt => {
                         if let Some(f) = self.reverse_results.first() {
                             let w = f.word.clone();
-                            self.set_tab(Tab::Lookup);
-                            self.open_word(&w, true);
+                            self.activate(cx, Hit::Open(w));
                         }
                     }
                     _ => {}
@@ -2498,6 +2539,13 @@ impl Sozluk {
                     && !m.ctrl
                     && !m.alt
                 {
+                    if self.tab == Tab::Reverse {
+                        self.set_focus(Some(Field::Reverse));
+                        self.reverse_field.clear();
+                        self.reverse_field.insert(t);
+                        self.field_changed(Field::Reverse);
+                        return;
+                    }
                     self.set_tab(Tab::Lookup);
                     self.set_focus(Some(Field::Search));
                     self.search.clear();
@@ -3435,6 +3483,30 @@ mod tests {
             surface_request((f32::NAN, -5.0), (420, 660), (420.0, 660.0), 0.0),
             (1, 1)
         );
+    }
+
+    #[test]
+    fn the_box_at_the_top_keeps_the_keyboard_from_tab_to_tab() {
+        // On "Anlamdan" it is the description's, whatever had the keyboard before.
+        for had in [None, Some(Field::Search), Some(Field::Check)] {
+            assert_eq!(focus_on(Tab::Reverse, had), Some(Field::Reverse));
+        }
+        // Elsewhere it is the search's.
+        for had in [Field::Search, Field::Reverse] {
+            assert_eq!(focus_on(Tab::Lookup, Some(had)), Some(Field::Search));
+        }
+        assert_eq!(focus_on(Tab::Pinned, Some(Field::Check)), None);
+        assert_eq!(focus_on(Tab::Database, None), None);
+    }
+
+    #[test]
+    fn a_description_typed_in_the_search_goes_along_once() {
+        assert!(is_description("açık yerde duyulan korku", true, ""));
+        // A word being typed, and a word or phrase that is open, stay.
+        assert!(!is_description("kork ", true, ""));
+        assert!(!is_description("alan korkusu", false, ""));
+        // It went before: what it was changed to since is kept.
+        assert!(!is_description("açık yer", true, "açık yer"));
     }
 
     #[test]

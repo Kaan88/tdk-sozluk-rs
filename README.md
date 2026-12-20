@@ -231,8 +231,9 @@ Yıldıza ya da Ctrl+D'ye basarak bir sözcüğü sabitleyin. Sabitlenenler ve s
 
 ### Anlamdan: anlatarak sözcük bulma
 
-Aklınıza gelmeyen bir sözcüğü anlatın ("açık yerde duyulan korku"), "Anlamdan" sekmesi anlamı buna
-uyan maddeleri sıralar; bir sonuca tıklamak ya da Enter onu açar. Sözcük türüyle (isim, sıfat,
+"Anlamdan" sekmesinde üstteki kutuya aklınıza gelmeyen sözcüğü anlatın ("açık yerde duyulan
+korku"); anlamı buna uyan maddeler sıralanır. Arama kutusuna yazılmış bir anlatım sekmeye geçince
+orada aranır; bir sonuca tıklamak ya da Enter onu açar. Sözcük türüyle (isim, sıfat,
 fiil, zarf, özel isim) daraltılabilir. Yalnızca başka bir sözcüğe gönderen maddeler
 (`agorafobi` → `alan korkusu`) gönderdikleri sözcüğün yanında görünür. Arama çevrim dışı
 sözlükten yapılır: sekme ilk açıldığında ve sözlük her değiştiğinde Sözlük anlamların dizinini

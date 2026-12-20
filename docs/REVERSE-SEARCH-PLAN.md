@@ -21,6 +21,12 @@ measured. First released in 0.13.0.
 
 ## Design
 
+### The box
+
+- The box at the top of the window is the description's on this tab and the search's on the others,
+  each with its own text: a second field on the page threw the owner off (2026-12-20). A description
+  of more than one word typed in the search and not opened goes along to the tab.
+
 ### Keyword ranking (built in)
 
 - `reverse.sqlite` in the data folder, built by the app from the installed `gtsy.sqlite` on a

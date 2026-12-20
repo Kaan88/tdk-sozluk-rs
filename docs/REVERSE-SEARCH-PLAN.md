@@ -1,4 +1,4 @@
-# Anlamdan bul / Reverse search: plan
+# Anlamdan / Reverse search: plan
 
 The owner's idea (2026-12-20): a tab to find a word one cannot bring to mind, from a description
 of its meaning ("açık yerde duyulan korku" → `agorafobi`). This file is the plan and the record of
@@ -65,7 +65,7 @@ Step 3, hybrid reverse search:
 - [x] `src/reverse.rs`: index build from `gtsy.sqlite`, FTS5 search with F5 stems and word type
       filter, vectors file reader, meaning vectors, reciprocal rank fusion; tests with real
       fixtures and written entries.
-- [x] Tab "Anlamdan bul" / "By meaning" (Ctrl+4; first called "Tersine" / "Reverse"; Settings moves to Ctrl+5): the field (wired as the
+- [x] Tab "Anlamdan" / "By meaning" (Ctrl+4; first called "Tersine" / "Reverse"; Settings moves to Ctrl+5): the field (wired as the
       check field: `FieldInput`, edit menu, drag), the word type control, the results (a click or
       Enter opens the word), notes while the index is built or the vectors load.
 - [x] `tools/build-reverse-vectors.py`: model2vec model → `reverse-vectors.bin`, with the

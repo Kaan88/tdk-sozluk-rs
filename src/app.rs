@@ -67,7 +67,7 @@ impl Tab {
             Tab::Lookup => tl("Ara", "Look up"),
             Tab::Check => tl("Denetle", "Check"),
             Tab::Pinned => tl("Sabitlenen", "Pinned"),
-            Tab::Reverse => tl("Anlamdan bul", "By meaning"),
+            Tab::Reverse => tl("Anlamdan", "By meaning"),
             Tab::Database => tl("Ayarlar", "Settings"),
         }
     }

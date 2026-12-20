@@ -340,6 +340,9 @@ pub struct Entry {
     /// Empty when TDK gave none. The old shape's `on_taki`, a prefix before the headword, is
     /// set on one entry only (`(...) demek`) and is not read.
     pub suffix: String,
+    /// Which of the headwords spelled alike this is, from 1 (`kac`, `/gts-yeni` only); 0 for the
+    /// only one.
+    pub number: usize,
 }
 
 /// The word types the line under the headword names.
@@ -562,6 +565,10 @@ fn entry_new(e: &Value) -> Entry {
         syllables: s(e, "heceleme"),
         phonemic: s(e, "fonemik"),
         suffix: s(e, "taki"),
+        number: match e.get("kac") {
+            Some(Value::Number(n)) => n.as_u64().unwrap_or(0) as usize,
+            _ => s(e, "kac").parse().unwrap_or(0),
+        },
     }
 }
 

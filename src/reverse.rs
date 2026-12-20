@@ -167,6 +167,8 @@ fn kinds_of(label: &str, headword: &str, text: &str, proper: bool) -> u8 {
         let s = s.trim_end_matches(|c: char| !c.is_alphabetic());
         s.ends_with("mak") || s.ends_with("mek")
     };
+    // `yenilmek (I)`
+    let text = without_number(text.trim_end_matches('.'));
     if label.is_empty() {
         return if proper {
             bit("özel isim")
@@ -189,11 +191,14 @@ fn kinds_of(label: &str, headword: &str, text: &str, proper: bool) -> u8 {
         .fold(0, |all, k| all | k)
 }
 
+/// How TDK writes the number of a headword spelled like others, by [`crate::dict::Entry::number`].
+const ROMAN: [&str; 9] = ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII"];
+
 /// A word without the number that tells it from others spelled alike: `ekmek (II)` → `ekmek`.
 fn without_number(word: &str) -> &str {
     word.strip_suffix(')')
         .and_then(|w| w.rsplit_once(" ("))
-        .filter(|(_, n)| !n.is_empty() && n.chars().all(|c| "IVX".contains(c)))
+        .filter(|(_, n)| !n.is_empty() && ROMAN.contains(n))
         .map_or(word, |(w, _)| w)
 }
 
@@ -233,9 +238,10 @@ pub fn build(gtsy: &Path, out: &Path) -> Result<usize, String> {
     db.execute_batch(
         "PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;
          CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
-         CREATE TABLE docs(id INTEGER PRIMARY KEY, word TEXT NOT NULL, kind TEXT NOT NULL,
-                           kinds INTEGER NOT NULL, text TEXT NOT NULL);
-         CREATE TABLE names(word TEXT PRIMARY KEY, names TEXT NOT NULL) WITHOUT ROWID;
+         CREATE TABLE docs(id INTEGER PRIMARY KEY, word TEXT NOT NULL, number INTEGER NOT NULL,
+                           kind TEXT NOT NULL, kinds INTEGER NOT NULL, text TEXT NOT NULL);
+         CREATE TABLE names(word TEXT NOT NULL, number INTEGER NOT NULL, names TEXT NOT NULL,
+                            PRIMARY KEY (word, number)) WITHOUT ROWID;
          CREATE VIRTUAL TABLE fts USING fts5(meaning, example, content='',
                                              tokenize='unicode61 remove_diacritics 0');",
     )
@@ -244,7 +250,7 @@ pub fn build(gtsy: &Path, out: &Path) -> Result<usize, String> {
     let mut n = 0;
     {
         let mut doc = tx
-            .prepare("INSERT INTO docs(id, word, kind, kinds, text) VALUES (?1, ?2, ?3, ?4, ?5)")
+            .prepare("INSERT INTO docs(id, word, number, kind, kinds, text) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")
             .map_err(|e| e.to_string())?;
         let mut fts = tx
             .prepare("INSERT INTO fts(rowid, meaning, example) VALUES (?1, ?2, ?3)")
@@ -258,6 +264,8 @@ pub fn build(gtsy: &Path, out: &Path) -> Result<usize, String> {
         // The headwords that only point to another one (`agorafobi` to `alan korkusu`): they have
         // no meaning to find, so they are shown beside the word they point to.
         let mut names: HashMap<String, Vec<String>> = HashMap::new();
+        // The headwords with a meaning, each with its number.
+        let mut heads: HashSet<(String, usize)> = HashSet::new();
         while let Some(row) = rows.next().map_err(|e| e.to_string())? {
             let Ok(blob) = row.get::<_, Vec<u8>>(0) else {
                 continue;
@@ -284,35 +292,34 @@ pub fn build(gtsy: &Path, out: &Path) -> Result<usize, String> {
                     n += 1;
                     let kind = kind_of(m, e.proper);
                     let kinds = kinds_of(&kind, &e.headword, text, e.proper);
-                    doc.execute(params![n as i64, e.headword, kind, kinds, text])
+                    let number = e.number as i64;
+                    doc.execute(params![n as i64, e.headword, number, kind, kinds, text])
                         .map_err(|e| e.to_string())?;
+                    heads.insert((e.headword.clone(), e.number));
                     fts.execute(params![n as i64, stems(text), stems(example)])
                         .map_err(|e| e.to_string())?;
                 }
             }
         }
-        // Some point to a word by its number (`ekmek (II)`), which no headword has.
-        let heads: HashSet<&str> = seen.iter().map(|(w, _)| w.as_str()).collect();
-        let mut beside: HashMap<&str, Vec<&str>> = HashMap::new();
-        for (word, of) in &names {
-            let word = if heads.contains(word.as_str()) {
-                word.as_str()
-            } else {
-                without_number(word)
-            };
-            let all = beside.entry(word).or_default();
-            for name in of.iter().map(String::as_str).filter(|n| *n != word) {
-                if !all.contains(&name) {
-                    all.push(name);
-                }
-            }
-        }
         let mut st = tx
-            .prepare("INSERT INTO names VALUES (?1, ?2)")
+            .prepare("INSERT INTO names VALUES (?1, ?2, ?3)")
             .map_err(|e| e.to_string())?;
-        for (word, of) in beside.iter().filter(|(_, of)| !of.is_empty()) {
-            st.execute(params![word, of.join(", ")])
-                .map_err(|e| e.to_string())?;
+        for (word, number) in &heads {
+            // One of several spelled alike can be pointed to by its number (`ekmek (II)`).
+            let numbered = ROMAN.get(*number).map(|n| format!("{word} ({n})"));
+            let mut once = HashSet::new();
+            let of: Vec<&str> = [Some(word), numbered.as_ref()]
+                .into_iter()
+                .flatten()
+                .filter_map(|w| names.get(w))
+                .flatten()
+                .map(String::as_str)
+                .filter(|n| n != word && once.insert(*n))
+                .collect();
+            if !of.is_empty() {
+                st.execute(params![word, *number as i64, of.join(", ")])
+                    .map_err(|e| e.to_string())?;
+            }
         }
     }
     tx.execute_batch(&format!(
@@ -424,7 +431,8 @@ impl Engine {
         };
         let sql = format!(
             "SELECT docs.word, docs.kind, docs.text, coalesce(names.names, '')
-             FROM fts JOIN docs ON docs.id = fts.rowid LEFT JOIN names ON names.word = docs.word
+             FROM fts JOIN docs ON docs.id = fts.rowid
+             LEFT JOIN names ON names.word = docs.word AND names.number = docs.number
              WHERE fts MATCH ?1 AND (?2 = 0 OR docs.kinds & ?2)
              ORDER BY bm25(fts, 1.0, {EXAMPLE_WEIGHT}) LIMIT ?3"
         );
@@ -440,7 +448,8 @@ impl Engine {
     pub fn found(&self, ids: &[i64]) -> Vec<Found> {
         let Ok(mut st) = self.db.prepare_cached(
             "SELECT docs.word, docs.kind, docs.text, coalesce(names.names, '')
-             FROM docs LEFT JOIN names ON names.word = docs.word WHERE docs.id = ?1",
+             FROM docs LEFT JOIN names ON names.word = docs.word AND names.number = docs.number
+             WHERE docs.id = ?1",
         ) else {
             return Vec::new();
         };

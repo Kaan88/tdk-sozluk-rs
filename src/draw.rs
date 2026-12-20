@@ -552,7 +552,7 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
         let (label, tw) = match p.measure(face, 13.0, &label) {
             tw if tw <= r.w - 4.0 => (label, tw),
             _ => {
-                let name = p.elide(face, 13.0, t.label(), r.w - 4.0);
+                let name = p.elide(face, 13.0, t.label(), r.w);
                 let tw = p.measure(face, 13.0, &name);
                 (name, tw)
             }

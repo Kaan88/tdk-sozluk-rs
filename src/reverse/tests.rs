@@ -262,6 +262,7 @@ fn every_word_type_label_of_the_dictionary_has_its_place() {
     assert!(of("ünlem", "ay", "", false).is_empty());
     // No label: a phrase that is a verb, and one that only ends like one.
     assert_eq!(of("", "adam olmak", "yetişip büyümek.", false), ["fiil"]);
+    assert_eq!(of("", "tuş olmak", "yenilmek (I)", false), ["fiil"]);
     let dish = "Çorbadan sonra gelen yemek türü.";
     assert!(of("", "ana yemek", dish, false).is_empty());
     assert_eq!(of("", "Ankara", "Başkent.", true), ["özel isim"]);
@@ -319,16 +320,33 @@ fn a_word_that_only_points_to_another_is_shown_beside_it() {
     };
     let es = parse(&points("kuyruk acısı korkusu", "klostrofobi")).unwrap();
     assert_eq!(es[0].meanings[0].targets, ["klostrofobi"]);
-    // The second points to its word by a number, which the headword does not have.
-    for (word, target) in [
-        ("kuyruk acısı korkusu", "klostrofobi"),
-        ("kemik özü", "ilik (I)"),
+    // Two headwords spelled alike, pointed to by their numbers.
+    let one = |number: serde_json::Value, text: &str| {
+        serde_json::json!({"madde": "ekmek", "kac": number, "ozelMi": false,
+            "anlamlarListe": [{"anlam": text, "orneklerListe": [], "ozelliklerListe": [],
+                "sozcukTuru": "isim", "anlamEsAnlam": [], "anlamKarsitAnlam": [],
+                "anlamReferans": []}]})
+    };
+    let both = [
+        one(1.into(), "Undan yapılan yiyecek."),
+        one("2".into(), "Tohumu toprağa atmak."),
+    ];
+    let both = serde_json::json!(both).to_string();
+    assert_eq!(parse(&both).unwrap()[1].number, 2);
+    for (word, json) in [
+        (
+            "kuyruk acısı korkusu",
+            points("kuyruk acısı korkusu", "klostrofobi"),
+        ),
+        ("nan", points("nan", "ekmek (I)")),
+        ("savuşmak", points("savuşmak", "ekmek (II)")),
+        ("ekmek", both),
     ] {
         Connection::open(&gtsy)
             .unwrap()
             .execute(
                 "INSERT INTO gtsy VALUES (?1, 'ok', ?2, '2026-12-20')",
-                params![word, zlib(&points(word, target))],
+                params![word, zlib(&json)],
             )
             .unwrap();
     }
@@ -343,8 +361,18 @@ fn a_word_that_only_points_to_another_is_shown_beside_it() {
     let got = e.search_words("kapalı yer", None, 1);
     assert_eq!(got[0].word, "klostrofobi");
     assert_eq!(got[0].names, "kuyruk acısı korkusu");
-    assert_eq!(e.search_words("kemik doku", None, 1)[0].names, "kemik özü");
-    assert_eq!(e.search_words("başkent", None, 1)[0].names, "");
+    assert_eq!(e.search_words("kemik doku", None, 1)[0].names, "");
+    // Each has its own names.
+    let bread = e.search_words("undan yiyecek", None, 1);
+    assert_eq!((&*bread[0].word, &*bread[0].names), ("ekmek", "nan"));
+    let sow = e.search_words("toprağa tohum", None, 1);
+    assert_eq!((&*sow[0].word, &*sow[0].names), ("ekmek", "savuşmak"));
+    let id = |text: &str| {
+        let docs = e.docs().unwrap();
+        docs.iter().find(|d| d.text.contains(text)).unwrap().id
+    };
+    let read = e.found(&[id("Undan"), id("Tohumu")]);
+    assert_eq!([&*read[0].names, &*read[1].names], ["nan", "savuşmak"]);
 }
 
 #[test]

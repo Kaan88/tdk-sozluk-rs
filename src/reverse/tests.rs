@@ -84,6 +84,7 @@ fn sample_gtsy(dir: &Path) -> PathBuf {
                 &[
                     ("Kemiklerin içini dolduran yumuşak doku.", "", "isim"),
                     ("Ilık, ne sıcak ne soğuk.", "", "sıfat"),
+                    ("Düğmenin geçtiği delik.", "", "Belirtilmemiş"),
                 ],
             ),
         ),
@@ -155,6 +156,8 @@ fn a_description_finds_the_word_whose_meaning_shares_its_words() {
     // Folded letters: typed without Turkish letters.
     assert_eq!(e.search_words("kemik doku", None, 5)[0].word, "ilik");
     assert_eq!(e.search_words("kemik doku", None, 5)[0].kind, "isim");
+    // TDK gives no word type: none is shown.
+    assert_eq!(e.search_words("düğme delik", None, 5)[0].kind, "");
     // A word is listed once, with its best meaning.
     let korku = e.search_words("korku", None, 10);
     assert_eq!(

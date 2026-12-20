@@ -28,7 +28,7 @@ use crate::turkish::{lower, search_key};
 pub const FILE: &str = "reverse.sqlite";
 /// Raised when the index's shape or what goes in it changes: an index of another version is
 /// built again.
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 /// How many letters of a word are kept.
 const STEM: usize = 5;
 /// An example counts this much against the meaning itself.
@@ -162,6 +162,9 @@ fn kind_of(m: &crate::dict::Meaning, proper: bool) -> String {
     };
     if proper && k == "isim" {
         "özel isim".into()
+    } else if k == "Belirtilmemiş" {
+        // TDK's word for none given.
+        String::new()
     } else {
         k
     }

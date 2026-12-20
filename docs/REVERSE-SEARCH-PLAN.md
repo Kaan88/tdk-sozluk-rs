@@ -2,7 +2,7 @@
 
 The owner's idea (2026-12-20): a tab to find a word one cannot bring to mind, from a description
 of its meaning ("açık yerde duyulan korku" → `agorafobi`). This file is the design and what was
-measured. First released in 0.13.0.
+measured. First released in 0.13.1.
 
 ## Decisions (the owner's)
 

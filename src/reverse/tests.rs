@@ -263,12 +263,15 @@ fn bench_reverse() {
 
 /// What a person's copy does, from nothing: the dictionary and then each model are downloaded by the
 /// app's own code, and the model searched with; the second model takes the first one's place. Uses
-/// the network (the `anlamdan` job of `ci.yml`, run by hand).
+/// the network (the `anlamdan` job of `ci.yml`, run by hand). With `SOZLUK_TEST_DATA` it works in that
+/// folder and leaves the dictionary, the index and the second model there, for the app to be tried.
 #[test]
 #[ignore = "downloads the dictionary and both models"]
 fn the_published_models_download_and_search() {
     use std::sync::atomic::AtomicBool;
-    let data = temp("published");
+    let keep = std::env::var_os("SOZLUK_TEST_DATA").map(PathBuf::from);
+    let data = keep.clone().unwrap_or_else(|| temp("published"));
+    std::fs::create_dir_all(&data).unwrap();
     let said = std::cell::RefCell::new(None);
     crate::download::run(&data, &|e| {
         *said.borrow_mut() = Some(e);
@@ -295,6 +298,9 @@ fn the_published_models_download_and_search() {
         bench_model(&out, with);
         let kept = std::fs::read_dir(files::dir(&data)).unwrap().count();
         assert!((4..=5).contains(&kept), "{kept} files");
+    }
+    if keep.is_some() {
+        return;
     }
     files::remove(&data).unwrap();
     assert!(files::installed(&data).is_none());

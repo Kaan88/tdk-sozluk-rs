@@ -65,8 +65,10 @@ progress; it is updated with each commit on the branch `claude/sozluk-reverse-se
 - [x] The tool that makes the downloads; both models and the runtime made.
 - [x] Download with SHA-256, Settings card, Delete.
 - [x] Inference in process, idle end and unload out of sight, local vectors for new meanings.
-- [ ] The owner publishes the pre-release `anlamdan-1` (the app's downloads fail until then), then
-      the download is tried for real on each system.
+- [x] The pre-release `anlamdan-1` is published (2026-12-20, with the owner's word). The download
+      and both models are tried on GitHub's Windows, Linux and macOS runners: 32 and 36 of 55 on each,
+      25 to 40 ms a search there.
+- [ ] Tried by a person on a real computer.
 
 ## Measured on the real dictionary (2026-12-20)
 

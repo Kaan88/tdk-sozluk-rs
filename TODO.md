@@ -195,11 +195,13 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
 
 ## Anlam modeli / Meaning model
 
-- `anlamdan-1` sürümü yayımlanana dek Ayarlar'daki indirme başarısız olur; yayımlandıktan sonra her
-  sistemde gerçek bir indirme denenmeli. / Downloads in Settings fail until the pre-release
-  `anlamdan-1` is published; then a real download is to be tried on each system.
-- Modelin kendisi yalnızca Windows'ta çalıştırıldı; Linux ve Mac'te denenmedi. / The model itself has
-  run on Windows only, not on Linux or a Mac.
+- İndirme ve arama GitHub'ın Windows, Linux ve macOS koşucularında denendi (`ci` iş akışının
+  `anlamdan` işi, elle), bir kişinin bilgisayarında denenmedi. / Downloading and searching are tried on
+  GitHub's Windows, Linux and macOS runners (the `anlamdan` job of `ci`, run by hand), not yet on
+  a person's computer.
+- Sözlük değiştikçe yeni anlamların vektörleri bilgisayarda yapılır; çok biriktiğinde modeller yeniden
+  üretilip `anlamdan-2` olarak yayımlanabilir. / As the dictionary changes the vectors of new meanings
+  are made on the computer; when many have gathered, the models can be made again as `anlamdan-2`.
 
 ## Belki / Maybe
 

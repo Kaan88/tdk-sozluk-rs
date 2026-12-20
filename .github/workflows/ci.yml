@@ -78,6 +78,10 @@ jobs:
         os: [windows-latest, ubuntu-22.04, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    env:
+      # The test is of the models, not of the optimiser.
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     steps:
       - uses: actions/checkout@v7
       - if: runner.os == 'Linux'
@@ -88,7 +92,32 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo test --release --locked the_published_models_download_and_search -- --ignored --nocapture
+      - shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Windows) export SOZLUK_TEST_DATA="$LOCALAPPDATA/sozluk" ;;
+            macOS) export SOZLUK_TEST_DATA="$HOME/Library/Application Support/sozluk" ;;
+          esac
+          cargo test --release --locked the_published_models_download_and_search -- --ignored --nocapture
+      # The app itself with the medium model: the tab's answers, and the card in Settings.
+      - if: runner.os != 'Linux'
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          mkdir shots
+          cargo build --release --locked
+          shot() {
+            target/release/sozluk --demo --theme light --compact --demo-shot "shots/$1.png" "${@:2}"
+            test -s "shots/$1.png"
+          }
+          shot anlamdan --reverse "açık yerde duyulan korku"
+          shot anlamdan-2 --reverse "kitap okumayı çok seven kişi"
+          shot kart --demo-action model-card
+      - if: runner.os != 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: anlamdan-${{ runner.os }}
+          path: shots
 
   # Only when run by hand (`gh workflow run ci.yml --ref <branch>`): starts the app on a macOS
   # runner and takes pictures of the screen, as there is no Mac to look at it on. Full screen,

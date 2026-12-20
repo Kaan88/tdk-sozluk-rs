@@ -1292,7 +1292,7 @@ fn draw_entry(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect, big: 
             x,
             y + 22.0,
             wid,
-            tl("Güncel Türkçe Sözlük'ün 81.017 maddesinin tümünde aramak için yazın. Yazım farkları da bulunur: kağıt yazınca kâğıt çıkar.", "Type to search all 81,017 headwords of the Güncel Türkçe Sözlük. Spelling variants are found too: kağıt finds kâğıt."),
+            tl("Güncel Türkçe Sözlük'ün 97.483 maddesinin tümünde aramak için yazın. Yazım farkları da bulunur: kağıt yazınca kâğıt çıkar.", "Type to search all 97,483 headwords of the Güncel Türkçe Sözlük. Spelling variants are found too: kağıt finds kâğıt."),
             pal.muted,
         );
         return 120.0;

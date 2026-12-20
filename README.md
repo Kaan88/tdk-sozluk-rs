@@ -20,7 +20,7 @@
 > desteklenmez ya da onaylanmaz. Maddelerin bütün hakları Türk Dil Kurumuna aittir.
 
 TDK Güncel Türkçe Sözlük'ün masaüstü istemcisi: sözcük arayın, alt yazı satırlarını sözlüğe göre
-denetleyin, bir maddenin eskiden nasıl yazıldığını görün. Çevrim dışı çalışır; 81.017 maddenin
+denetleyin, bir maddenin eskiden nasıl yazıldığını görün. Çevrim dışı çalışır; 97.483 maddenin
 listesi programın içindedir, tam maddeler ise indirilir ve kendiliğinden güncel kalır. TDK'nin
 listeye sonradan eklediği maddeler indirilen sözlükten alınır.
 
@@ -473,7 +473,7 @@ sırayla `$SOZLUK_HISTORY`'de, veri klasöründe ve programın yanında aranır.
 
 ### Madde listesi ve tarama
 
-- Madde listesi: `data/gts-headwords.txt` (sozluk.gov.tr/data/autocomplete.json, 2026-11-27);
+- Madde listesi: `data/gts-headwords.txt` (sozluk.gov.tr/data/autocomplete.json, 2026-12-20);
   programın içine gömülüdür, bu yüzden arama dosyasız ve ağsız çalışır.
 - TDK listeye o günden beri madde ekledi ve sunucudaki tarama TDK'nin bugünkü listesini sorar.
   Sözlük, indirilen `gtsy.sqlite`'ın madde bulduğu (`ok`) ama gömülü listede olmayan sözcükleri

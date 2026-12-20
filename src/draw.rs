@@ -2644,7 +2644,7 @@ fn draw_reverse(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) -> 
         };
         let example = tl(
             "Örneğin: açık yerde duyulan korku",
-            "For example: açık yerde duyulan korku (fear of open places)",
+            "For example: açık yerde duyulan korku",
         );
         p.text(Face::Ui, 12.5, x + 4.0, y + 10.0, example, pal.muted, wid);
         p.text(Face::Ui, 12.5, x + 4.0, y + 30.0, &how, pal.muted, wid);

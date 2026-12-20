@@ -112,6 +112,8 @@ jobs:
           }
           shot anlamdan --reverse "açık yerde duyulan korku"
           shot anlamdan-2 --reverse "kitap okumayı çok seven kişi"
+          shot bos --tab reverse
+          shot bos-en --tab reverse --lang en
           shot kart --demo-action model-card
       - if: runner.os != 'Linux'
         uses: actions/upload-artifact@v7

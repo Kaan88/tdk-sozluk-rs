@@ -61,8 +61,14 @@ const NOT_VERBS: &[&str] = &[
 /// The words are borrowed from the list built into the program, and each way to find one is
 /// only the words' numbers sorted by that key: the keys are made again from the word while a
 /// lookup searches, instead of kept, which held about 33 MB for three maps of copies.
+///
+/// TDK adds headwords after the list was taken. The downloaded dictionary has them, so
+/// [`Index::add_found`] puts those it has found entries for after the built-in ones (numbers from
+/// `builtin.len()` on).
 pub struct Index {
-    pub words: Vec<&'static str>,
+    builtin: Vec<&'static str>,
+    /// Headwords of the downloaded dictionary the built-in list lacks.
+    added: Vec<Box<str>>,
     /// Word numbers sorted by [`search_key`]: prefix search by binary search.
     by_key: Vec<u32>,
     /// Word numbers sorted by [`lower`] (`Olimpiyat` finds `olimpiyat`).
@@ -76,14 +82,17 @@ pub struct Index {
 }
 
 /// The numbers of `words` sorted by `key` (and by number within a key).
-fn sorted_by(words: &[&str], key: fn(&str) -> String) -> Vec<u32> {
-    let mut keyed: Vec<(String, u32)> = words
-        .iter()
-        .enumerate()
-        .map(|(i, w)| (key(w), i as u32))
-        .collect();
+fn sorted_by<'a>(words: impl Iterator<Item = &'a str>, key: fn(&str) -> String) -> Vec<u32> {
+    let mut keyed: Vec<(String, u32)> =
+        words.enumerate().map(|(i, w)| (key(w), i as u32)).collect();
     keyed.sort_unstable();
     keyed.into_iter().map(|(_, i)| i).collect()
+}
+
+/// The verb stem of a headword (`görün` for `görünmek`), unless it is no verb.
+fn verb_stem(w: &str) -> Option<String> {
+    let s = w.strip_suffix("mek").or_else(|| w.strip_suffix("mak"))?;
+    (s.chars().count() >= 2 && !NOT_VERBS.contains(&lower(w).as_str())).then(|| lower(s))
 }
 
 impl Index {
@@ -107,39 +116,105 @@ impl Index {
                 words.push(w);
             }
         }
+        let mut ix = Index {
+            builtin: words,
+            added: Vec::new(),
+            by_key: Vec::new(),
+            by_lower: Vec::new(),
+            by_fold: Vec::new(),
+            stems: HashSet::new(),
+            fetched,
+            multiword: 0,
+        };
+        ix.sort();
+        ix
+    }
+
+    /// Makes the ways to find a word, the stems and the count of multiword headwords again.
+    fn sort(&mut self) {
         let mut stems = HashSet::new();
         let mut multiword = 0;
-        for w in &words {
+        for w in self.all() {
             if w.contains(' ') {
                 multiword += 1;
-            } else if let Some(s) = w.strip_suffix("mek").or_else(|| w.strip_suffix("mak"))
-                && s.chars().count() >= 2
-                && !NOT_VERBS.contains(&lower(w).as_str())
-            {
-                stems.insert(lower(s));
+            } else if let Some(s) = verb_stem(w) {
+                stems.insert(s);
             }
         }
-        Index {
-            by_key: sorted_by(&words, search_key),
-            by_lower: sorted_by(&words, lower),
-            by_fold: sorted_by(&words, fold),
-            words,
-            stems,
-            fetched,
-            multiword,
+        self.by_key = sorted_by(self.all(), search_key);
+        self.by_lower = sorted_by(self.all(), lower);
+        self.by_fold = sorted_by(self.all(), fold);
+        self.stems = stems;
+        self.multiword = multiword;
+    }
+
+    /// Every word, the built-in ones first, in number order.
+    fn all(&self) -> impl Iterator<Item = &str> {
+        self.builtin
+            .iter()
+            .copied()
+            .chain(self.added.iter().map(|w| &**w))
+    }
+
+    /// The word with this number.
+    fn word(&self, i: u32) -> &str {
+        let i = i as usize;
+        match self.builtin.get(i) {
+            Some(w) => w,
+            None => &self.added[i - self.builtin.len()],
         }
     }
 
     pub fn len(&self) -> usize {
-        self.words.len()
+        self.builtin.len() + self.added.len()
+    }
+
+    /// How many headwords the list built into the program has.
+    pub fn builtin_len(&self) -> usize {
+        self.builtin.len()
+    }
+
+    /// How many headwords came from the downloaded dictionary.
+    pub fn added_len(&self) -> usize {
+        self.added.len()
+    }
+
+    /// Takes as headwords the words the downloaded dictionary has entries for (its `ok` rows) that
+    /// the built-in list lacks, in place of those taken before. A word the built-in list has in
+    /// another case (`ankara` for `Ankara`) is not taken again. Whether anything changed.
+    pub fn add_found(&mut self, found: impl IntoIterator<Item = String>) -> bool {
+        let exact: HashSet<&str> = self.builtin.iter().copied().collect();
+        let mut added: Vec<Box<str>> = Vec::new();
+        let mut seen = HashSet::new();
+        for w in found {
+            let w = w.trim();
+            if w.is_empty() || exact.contains(w) || !seen.insert(w.to_string()) {
+                continue;
+            }
+            let l = lower(w);
+            let known = self
+                .equal(&self.by_lower, lower, &l)
+                .iter()
+                .any(|&i| (i as usize) < self.builtin.len());
+            if !known {
+                added.push(w.into());
+            }
+        }
+        added.sort_unstable();
+        if added == self.added {
+            return false;
+        }
+        self.added = added;
+        self.sort();
+        true
     }
 
     /// The numbers in `by` (sorted by `key`) whose key is `k`, in number order.
     fn equal<'a>(&self, by: &'a [u32], key: fn(&str) -> String, k: &str) -> &'a [u32] {
-        let start = by.partition_point(|&i| key(self.words[i as usize]).as_str() < k);
+        let start = by.partition_point(|&i| key(self.word(i)).as_str() < k);
         let n = by[start..]
             .iter()
-            .take_while(|&&i| key(self.words[i as usize]) == k)
+            .take_while(|&&i| key(self.word(i)) == k)
             .count();
         &by[start..start + n]
     }
@@ -148,7 +223,7 @@ impl Index {
     pub fn exact(&self, w: &str) -> Vec<&str> {
         self.equal(&self.by_lower, lower, &lower(w))
             .iter()
-            .map(|&i| self.words[i as usize])
+            .map(|&i| self.word(i))
             .collect()
     }
 
@@ -170,7 +245,7 @@ impl Index {
         let l = lower(w);
         self.equal(&self.by_fold, fold, &fold(w))
             .iter()
-            .map(|&i| self.words[i as usize])
+            .map(|&i| self.word(i))
             .filter(|x| lower(x) != l)
             .collect()
     }
@@ -191,7 +266,7 @@ impl Index {
             // The spelling typed first, then the other spellings.
             let typed = lower(query.trim());
             let mut v = same.to_vec();
-            v.sort_by_key(|&i| (lower(self.words[i as usize]) != typed, i));
+            v.sort_by_key(|&i| (lower(self.word(i)) != typed, i));
             for &i in &v {
                 if seen.insert(i) {
                     out.push(i);
@@ -200,15 +275,15 @@ impl Index {
         }
         let start = self
             .by_key
-            .partition_point(|&i| search_key(self.words[i as usize]).as_str() < q.as_str());
+            .partition_point(|&i| search_key(self.word(i)).as_str() < q.as_str());
         let mut prefixed: Vec<u32> = self.by_key[start..]
             .iter()
-            .take_while(|&&i| search_key(self.words[i as usize]).starts_with(&q))
+            .take_while(|&&i| search_key(self.word(i)).starts_with(&q))
             .copied()
             .filter(|i| !seen.contains(i))
             .collect();
         // The shortest matches of all of them, not of the first ones in key order.
-        let key = |&i: &u32| (self.words[i as usize].chars().count(), i);
+        let key = |&i: &u32| (self.word(i).chars().count(), i);
         let room = limit.saturating_sub(out.len());
         if prefixed.len() > room {
             if room > 0 {
@@ -219,7 +294,7 @@ impl Index {
         prefixed.sort_by_key(key);
         out.extend(prefixed);
         out.truncate(limit);
-        out.into_iter().map(|i| self.words[i as usize]).collect()
+        out.into_iter().map(|i| self.word(i)).collect()
     }
 }
 
@@ -871,6 +946,19 @@ impl Store {
         Store::counts_of(self.gtsy.as_ref()?, "gtsy")
     }
 
+    /// The words the offline dictionary has entries for ([`Index::add_found`]). Empty without one.
+    pub fn found_words(&self) -> Vec<String> {
+        let Some(c) = &self.gtsy else {
+            return Vec::new();
+        };
+        let Ok(mut st) = c.prepare("SELECT word FROM gtsy WHERE status = 'ok'") else {
+            return Vec::new();
+        };
+        st.query_map([], |r| r.get::<_, String>(0))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
     pub fn cache_count(&self) -> u64 {
         self.cache
             .as_ref()
@@ -881,6 +969,25 @@ impl Store {
             })
             .unwrap_or(0)
     }
+}
+
+/// How far the offline dictionary goes: (words asked, words to ask), from its counts (found, not
+/// found, to retry), the words the server's crawl covers (`status.json`'s `gtsy.words`, kept with
+/// the installed file) and the built-in list's length. The crawl asks TDK's own list of today,
+/// which is longer than the built-in one: its rows, or the count it publishes, are the whole when
+/// they are more. So the share never passes one.
+pub fn crawl_progress(
+    counts: (u64, u64, u64),
+    crawl_words: Option<u64>,
+    builtin: usize,
+) -> (u64, u64) {
+    let (ok, nf, err) = counts;
+    let asked = ok + nf;
+    let whole = crawl_words
+        .filter(|&w| w > 0)
+        .unwrap_or(builtin as u64)
+        .max(asked + err);
+    (asked, whole)
 }
 
 // ---- the live endpoint ------------------------------------------------------------------------
@@ -980,8 +1087,7 @@ mod tests {
         let got = ix.search("k", 60);
         assert_eq!(got.len(), 60);
         let min = ix
-            .words
-            .iter()
+            .all()
             .filter(|w| search_key(w).starts_with('k'))
             .map(|w| w.chars().count())
             .min()
@@ -1529,5 +1635,102 @@ mod tests {
         let m = &parse(old).unwrap()[0].meanings[0];
         assert!(m.targets.is_empty());
         assert_eq!(m.text, "► a, A");
+    }
+
+    // ---- headwords TDK added after the built-in list --------------------------------------
+
+    #[test]
+    fn found_words_the_built_in_list_lacks_become_headwords() {
+        let mut ix = Index::load();
+        let builtin = ix.len();
+        assert_eq!(ix.builtin_len(), builtin);
+        assert!(!ix.contains("zıpzıplanmak") && ix.search("zıpzıpla", 5).is_empty());
+        let multiword = ix.multiword;
+        let found = [
+            "kalem",        // in the list
+            "ankara",       // `Ankara` is, in another case
+            "zıpzıplanmak", // new, a verb
+            "zıpzıp oyunu", // new, two words
+            "zıpzıplanmak", // twice
+            " ",
+        ]
+        .map(String::from);
+        assert!(ix.add_found(found.clone()));
+        assert_eq!(ix.len(), builtin + 2);
+        assert_eq!(ix.added_len(), 2);
+        assert!(ix.contains_spelling("zıpzıplanmak") && ix.contains("ZIPZIP OYUNU"));
+        assert_eq!(ix.search("zıpzıpla", 5), ["zıpzıplanmak"]);
+        assert_eq!(
+            ix.search("zıpzıp", 5),
+            ["zıpzıp", "zıp zıp", "zıpzıp oyunu", "zıpzıplanmak"]
+        );
+        assert!(ix.is_stem("zıpzıplan"));
+        assert_eq!(ix.multiword, multiword + 1);
+        assert_eq!(ix.exact("ankara"), ["Ankara"]);
+        // The built-in words still read as before.
+        assert_eq!(ix.exact("kalem"), ["kalem"]);
+        // The same words again change nothing; none takes them away.
+        assert!(!ix.add_found(found));
+        assert!(ix.add_found(Vec::new()));
+        assert_eq!(ix.len(), builtin);
+        assert!(!ix.contains("zıpzıplanmak") && !ix.is_stem("zıpzıplan"));
+        assert_eq!(ix.multiword, multiword);
+    }
+
+    #[test]
+    fn the_offline_dictionary_names_the_words_it_has_entries_for() {
+        let dir = temp("found-words");
+        let gtsy = dir.join("gtsy.sqlite");
+        std::fs::copy(fixture("gtsy-sample.sqlite"), &gtsy).unwrap();
+        {
+            // A headword TDK added since the built-in list, with `kalem`'s answer.
+            let c = Connection::open(&gtsy).unwrap();
+            c.execute(
+                "INSERT INTO gtsy SELECT 'zıpzıplanmak', status, data, fetched FROM gtsy WHERE word = 'kalem'",
+                [],
+            )
+            .unwrap();
+        }
+        let store = Store::open_at(Some(gtsy), Some(dir.join("live-cache.sqlite")));
+        let mut words = store.found_words();
+        words.sort();
+        assert_eq!(words, ["ali", "kalem", "zıpzıplanmak"]);
+        let mut ix = Index::load();
+        assert!(ix.add_found(words));
+        assert_eq!(ix.added_len(), 1);
+        assert!(Store::open_at(None, None).found_words().is_empty());
+    }
+
+    #[test]
+    fn the_downloaded_share_never_passes_the_whole() {
+        // The server's crawl asks more words than the built-in list (TDK's list grew).
+        assert_eq!(
+            crawl_progress((95_000, 2_000, 0), Some(98_000), 81_017),
+            (97_000, 98_000)
+        );
+        // No count from the server: the rows are the whole when they are more.
+        assert_eq!(
+            crawl_progress((95_000, 2_000, 300), None, 81_017),
+            (97_000, 97_300)
+        );
+        assert_eq!(
+            crawl_progress((95_000, 2_000, 0), Some(0), 81_017),
+            (97_000, 97_000)
+        );
+        // A count below the rows is old.
+        assert_eq!(
+            crawl_progress((90_000, 7_000, 0), Some(81_017), 81_017),
+            (97_000, 97_000)
+        );
+        // A crawl that has just begun goes by the list.
+        assert_eq!(crawl_progress((100, 5, 0), None, 81_017), (105, 81_017));
+        for (c, w) in [
+            ((10, 0, 0), None),
+            ((97_000, 0, 5), Some(1)),
+            ((0, 0, 0), None),
+        ] {
+            let (asked, whole) = crawl_progress(c, w, 81_017);
+            assert!(asked <= whole);
+        }
     }
 }

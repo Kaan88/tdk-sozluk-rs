@@ -28,7 +28,8 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
 ## Açılışta başlatma / Start at login
 
 - The "Oturum açılınca başlat" / "Start at sign-in" switch (Settings › Tepsi) is built on
-  toolkit `mdshared_app::autostart` (#326, merged); pinned to toolkit main `1855f9c`. #326's
+  toolkit `mdshared_app::autostart` (#326, merged); pinned to toolkit main `1641f1e` (2026-12-20; the
+  autostart module did not change since `1855f9c`). #326's
   only change after the head first used (`7fb58a23`) is internal: entries are written with mode
   0644 and flushed, as launchd requires. The API is the same.
 - Consider the toolkit's `single_local` (also from #326) for the Linux and macOS single
@@ -183,6 +184,12 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
   `None` without the top-level `sha256` and `written`, and then fetches nothing, `gtsy` included.
   Keep the top-level `written` in any case: the other dictionaries' record reads it, and this
   release uses it as the date when `gtsy.newest_fetch` is missing or empty.
+- TDK `/gts`'yi kaldırdı (sahibi, 2026-12-20: "gtsy replaced gts completely"). Sunucudaki
+  `/gts` taraması (`replaced.sqlite` ve `history.sqlite`'ı besleyen) bu depoda değil, tarama
+  deposunda; orada `/gts-yeni`'ye geçmeli. Eski ayrıştırıcı kurulu `replaced.sqlite`'lar için
+  kalır. / TDK removed `/gts` (owner, 2026-12-20). The server's `/gts` crawl (which feeds
+  `replaced.sqlite` and `history.sqlite`) lives in the crawl repository, not here, and must move
+  to `/gts-yeni` there. The old parser stays for installed `replaced.sqlite` files.
 - Doğrulanmadı: `heceleme` ve `fonemik`'in gerçek değerleri. / Unverified: the real values of
   `heceleme` and `fonemik`.
 

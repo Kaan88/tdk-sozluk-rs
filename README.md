@@ -20,12 +20,13 @@
 > desteklenmez ya da onaylanmaz. Maddelerin bütün hakları Türk Dil Kurumuna aittir.
 
 TDK Güncel Türkçe Sözlük'ün masaüstü istemcisi: sözcük arayın, alt yazı satırlarını sözlüğe göre
-denetleyin, bir maddenin eskiden nasıl yazıldığını görün. Çevrim dışı çalışır; 81.017 maddenin
-listesi programın içindedir, tam maddeler ise indirilir ve kendiliğinden güncel kalır.
+denetleyin, bir maddenin eskiden nasıl yazıldığını görün. Çevrim dışı çalışır; 97.483 maddenin
+listesi programın içindedir, tam maddeler ise indirilir ve kendiliğinden güncel kalır. TDK'nin
+listeye sonradan eklediği maddeler indirilen sözlükten alınır.
 
 Bu depo uygulamanın kendisini (Rust), Windows kurulum paketini, Linux AppImage ve macOS DMG
 paketlemesini ve geçmiş arşivini üreten `tools/build-history.py` betiğini içerir. Arayüz
-[markdown-shared-rs](https://github.com/Kaan88/markdown-shared-rs) ile çizilir (`9cc85a2`
+[markdown-shared-rs](https://github.com/Kaan88/markdown-shared-rs) ile çizilir (`1641f1e`
 sürümüne sabit); bu yüzden mdview ve mdedit gibi görünür ve devinir. Arayüz öntanımlı olarak
 Türkçedir; İngilizceye Ayarlar sekmesinden tek tıkla geçilir.
 
@@ -460,11 +461,23 @@ sırayla `$SOZLUK_HISTORY`'de, veri klasöründe ve programın yanında aranır.
 
 ### Madde listesi ve tarama
 
-- Madde listesi: `data/gts-headwords.txt` (sozluk.gov.tr/data/autocomplete.json, 2026-11-27);
+- Madde listesi: `data/gts-headwords.txt` (sozluk.gov.tr/data/autocomplete.json, 2026-12-20);
   programın içine gömülüdür, bu yüzden arama dosyasız ve ağsız çalışır.
+- TDK listeye o günden beri madde ekledi ve sunucudaki tarama TDK'nin bugünkü listesini sorar.
+  Sözlük, indirilen `gtsy.sqlite`'ın madde bulduğu (`ok`) ama gömülü listede olmayan sözcükleri
+  açılışta ve her yeni sözlük dosyasında listeye katar: arama, denetim ve fiil kökleri onları da
+  bilir. Ayarlar'daki "Madde listesi" satırı kaçının sözlükten geldiğini söyler. Bu okuma yaklaşık
+  0,1 sn sürer ve yalnızca dosya değişince yapılır.
+- "İndirilen" satırının yüzdesi taramanın kapsadığı sözcük sayısına göredir (`status.json`'daki
+  `gtsy.words`; yoksa dosyadaki satır sayısı, o da gömülü listeden azsa gömülü liste); %100'ü geçmez.
+  Önceden gömülü listeye bölünüyordu ve TDK'nin listesi büyüyünce %120'ye çıkıyordu.
+- Gömülü listeyi yenilemek için `python -I -X utf8 tools/refresh-headwords.py` (sitenin
+  `autocomplete.json`'ını indirir; `--json KOPYA` kaydedilmiş bir kopyayı, `--gtsy gtsy.sqlite`
+  sözlük dosyasının `ok` sözcüklerini okur). Eklenen ve düşen sözcük sayısını yazar.
 - Tam maddeler: sunucudaki taramanın `gtsy.sqlite` dosyası (`/gts-yeni`), salt okunur açılır.
-- `tools/tdk-crawl.py` eski `/gts` arayüzünü tarar (`gts.sqlite`); uygulama bu dosyayı artık okumaz.
-  Tarama birkaç makineye bölünebilir (`--shard i/n`); parçalar `--merge` ile birleşir.
+- `tools/tdk-crawl.py` `/gts-yeni`'yi tarar (`data/gtsy.sqlite`, uygulamanın okuduğu biçim;
+  denemek için `SOZLUK_GTSY_DB`). TDK eski `/gts` arayüzünü kaldırdı. Tarama birkaç makineye
+  bölünebilir (`--shard i/n`); parçalar `--merge` ile birleşir.
 
 ### Geçmiş arşivini çevrim dışı denetleme
 

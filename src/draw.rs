@@ -777,8 +777,12 @@ fn no_db_text() -> &'static str {
 
 fn status_text(s: &Sozluk) -> (bool, String) {
     let n = s.ix.len();
+    let all_asked = |c| {
+        let (asked, whole) = crate::dict::crawl_progress(c, s.crawl_words, s.ix.builtin_len());
+        asked >= whole
+    };
     match s.counts {
-        Some((ok, nf, _)) if ok + nf >= n as u64 => (
+        Some(c) if all_asked(c) => (
             true,
             tf!(
                 "Çevrim dışı · {} sözcük, tüm maddeler",
@@ -1278,7 +1282,7 @@ fn draw_entry(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, area: Rect, big: 
             x,
             y + 22.0,
             wid,
-            tl("Güncel Türkçe Sözlük'ün 81.017 maddesinin tümünde aramak için yazın. Yazım farkları da bulunur: kağıt yazınca kâğıt çıkar.", "Type to search all 81,017 headwords of the Güncel Türkçe Sözlük. Spelling variants are found too: kağıt finds kâğıt."),
+            tl("Güncel Türkçe Sözlük'ün 97.483 maddesinin tümünde aramak için yazın. Yazım farkları da bulunur: kağıt yazınca kâğıt çıkar.", "Type to search all 97,483 headwords of the Güncel Türkçe Sözlük. Spelling variants are found too: kağıt finds kâğıt."),
             pal.muted,
         );
         return 120.0;
@@ -2513,7 +2517,6 @@ fn draw_database(
     let x = page.x + 12.0;
     let wid = (page.w - 24.0).min(640.0);
     let mut y = page.y + 12.0;
-    let n = s.ix.len() as u64;
 
     // ---- Ayarlar: everything that can be set ----
     y += section(p, &g.c, x, y, tl("AYARLAR", "SETTINGS"));
@@ -2632,7 +2635,9 @@ fn draw_database(
 
     // Güncel Türkçe Sözlük.
     let (ok, nf, err) = s.counts.unwrap_or((0, 0, 0));
-    let done = (ok + nf) as f32 / n.max(1) as f32;
+    let (asked, whole) =
+        crate::dict::crawl_progress((ok, nf, err), s.crawl_words, s.ix.builtin_len());
+    let done = asked as f32 / whole.max(1) as f32;
     let installed = s
         .dict_installed
         .as_ref()
@@ -2646,8 +2651,8 @@ fn draw_database(
             tf!(
                 "{} / {} (%{})",
                 "{} of {} ({}%)",
-                fmt_n(ok + nf),
-                fmt_n(n),
+                fmt_n(asked),
+                fmt_n(whole),
                 crate::lang::decimal(f64::from(done) * 100.0, 1)
             ),
         ));
@@ -2670,7 +2675,15 @@ fn draw_database(
     ));
     rows.push((
         tl("Madde listesi", "Headword list").into(),
-        s.ix.fetched.clone(),
+        match s.ix.added_len() {
+            0 => s.ix.fetched.clone(),
+            k => tf!(
+                "{} · sözlükten {} yeni",
+                "{} · {} new from the dictionary",
+                s.ix.fetched,
+                fmt_n(k as u64)
+            ),
+        },
     ));
     rows.push((tl("Kurulu", "Installed").into(), installed));
     let bar = s.store.has_crawl().then_some(done);

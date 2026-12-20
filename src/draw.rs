@@ -2651,7 +2651,8 @@ fn draw_reverse(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) -> 
         p.text(Face::Ui, 12.5, x + 4.0, y + 10.0, &how, pal.muted, wid);
         return y + 24.0 - page.y;
     }
-    if s.reverse_results.is_empty() && s.reverse_state == ReverseState::Idle {
+    if s.reverse_results.is_empty() && s.reverse.is_some() && s.reverse_state == ReverseState::Idle
+    {
         p.text(
             Face::Ui,
             12.5,

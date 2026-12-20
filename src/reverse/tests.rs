@@ -136,6 +136,8 @@ fn words_are_turkish_lower_case_without_stopwords_and_stems_are_five_folded_lett
     assert_eq!(stem("kemiklerin"), "kemik");
     assert_eq!(stem("Köpeğin"), "kopeg");
     assert_eq!(stem("göz"), "goz");
+    // `şu` says nothing; `su` is water.
+    assert_eq!(words("şu su"), ["su"]);
 }
 
 #[test]
@@ -303,4 +305,55 @@ fn meaning_vectors_find_a_word_by_other_words_and_merge_with_the_index() {
         words_of(&search(&e, None, "kapalı yer", None, 1)),
         ["klostrofobi"]
     );
+}
+
+/// Timings on a full dictionary: `SOZLUK_BENCH_GTSY` (a `gtsy.sqlite`) and, optionally,
+/// `SOZLUK_BENCH_VECTORS` (a vectors file). `cargo test --release bench_reverse -- --ignored
+/// --nocapture`.
+#[test]
+#[ignore]
+fn bench_reverse() {
+    use std::time::Instant;
+    let Ok(gtsy) = std::env::var("SOZLUK_BENCH_GTSY") else {
+        return;
+    };
+    let dir = temp("bench");
+    let out = dir.join(FILE);
+    let t = Instant::now();
+    let n = build(Path::new(&gtsy), &out).unwrap();
+    let size = std::fs::metadata(&out).unwrap().len();
+    println!(
+        "build: {n} meanings in {:?}, {} MB",
+        t.elapsed(),
+        size >> 20
+    );
+    let e = Engine::open(&out).unwrap();
+    let queries = [
+        "açık yerde duyulan korku",
+        "kemik içindeki yumuşak doku",
+        "su",
+        "denizde yaşayan büyük memeli hayvan",
+    ];
+    for q in queries {
+        let t = Instant::now();
+        let got = e.search_words(q, None, 30);
+        println!("words {q:?}: {} in {:?}", got.len(), t.elapsed());
+    }
+    if let Ok(v) = std::env::var("SOZLUK_BENCH_VECTORS") {
+        let t = Instant::now();
+        let vectors = Vectors::read(Path::new(&v)).unwrap();
+        println!("vectors read in {:?}", t.elapsed());
+        let t = Instant::now();
+        let sem = Semantic::new(&e, vectors);
+        println!(
+            "meaning vectors in {:?}, {} MB held",
+            t.elapsed(),
+            sem.size() >> 20
+        );
+        for q in queries {
+            let t = Instant::now();
+            let got = search(&e, Some(&sem), q, None, 30);
+            println!("both {q:?}: {} in {:?}", got.len(), t.elapsed());
+        }
+    }
 }

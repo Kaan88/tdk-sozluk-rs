@@ -67,12 +67,20 @@ Step 3, hybrid reverse search:
 - [x] Tab "Tersine" / "Reverse" (Ctrl+4; Settings moves to Ctrl+5): the field (wired as the
       check field: `FieldInput`, edit menu, drag), the word type control, the results (a click or
       Enter opens the word), notes while the index is built or the vectors load.
-- [ ] `tools/build-reverse-vectors.py`: model2vec model → `reverse-vectors.bin`, with the
-      dictionary's words and stems; size report.
-- [ ] Measure: index build time and size on a full `gtsy.sqlite`, query latency, memory with
-      vectors. Needs the owner's PC (the cloud machine cannot reach TDK or the crawl server).
-- [ ] Try the tab on screen (Xvfb on the cloud machine; the owner on Windows).
-- [ ] README and TODO.
+- [x] `tools/build-reverse-vectors.py`: model2vec model → `reverse-vectors.bin`, with the
+      dictionary's words and stems; size report. Tried with `--fake-dim` only (hashed vectors):
+      the cloud machine cannot download a model.
+- [x] Measure on a synthetic dictionary of 97,000 words and 161,452 meanings (random words of
+      the headword list; real meanings may differ): index built in 3.5 s, 34 MB on disk; a
+      keyword search 7 ms; vectors file 12 MB at 128 numbers a word (23 MB at 256) for 67,000
+      forms and 21,000 stems; meaning vectors made in 0.7 s, 30 MB held; both rankings 16–20 ms.
+      (`cargo test --release bench_reverse -- --ignored --nocapture` with `SOZLUK_BENCH_GTSY`
+      and `SOZLUK_BENCH_VECTORS`.)
+- [ ] Measure on the real dictionary and a real model (the owner's PC), and tune
+      `MIN_SIMILARITY` (0.3, untuned) and the stopwords.
+- [x] Tried on screen under Xvfb with a sample dictionary (keyword results; hashed vectors
+      loaded).
+- [x] README.
 
 Step 4, opt-in models:
 
@@ -84,5 +92,5 @@ Step 4, opt-in models:
 
 ## Progress log
 
-- 2026-12-20: engine and tab built and tested (278 tests pass). No vectors file exists yet, so
-  only the keyword ranking has been seen working; it was not tried on a full dictionary.
+- 2026-12-20: engine and tab built and tested; tab seen on screen; measured on a synthetic full
+  dictionary. No real vectors file yet: the meaning ranking's quality is unknown.

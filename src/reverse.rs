@@ -37,16 +37,20 @@ const VERSION: i64 = 1;
 const STEM: usize = 5;
 /// An example counts this much against the meaning itself.
 const EXAMPLE_WEIGHT: f64 = 0.25;
+/// The least cosine of a meaning the vectors put forward: below it a meaning shares too little
+/// with the description to show. Not tuned on a real model yet.
+const MIN_SIMILARITY: f32 = 0.3;
 /// Reciprocal rank fusion's constant: how little the first places weigh more than the next.
 const RRF_K: f64 = 60.0;
 
-/// Words that say nothing of a meaning on their own. Folded as [`search_key`] folds.
+/// Words that say nothing of a meaning on their own, in Turkish lower case (compared before
+/// folding: `şu` is one, `su` is water).
 const STOPWORDS: &[&str] = &[
     "acaba",
     "ama",
     "ancak",
-    "artik",
-    "bazi",
+    "artık",
+    "bazı",
     "belki",
     "ben",
     "beni",
@@ -56,8 +60,8 @@ const STOPWORDS: &[&str] = &[
     "biraz",
     "birbiri",
     "birbirine",
-    "bircok",
-    "birkac",
+    "birçok",
+    "birkaç",
     "biz",
     "bu",
     "buna",
@@ -67,25 +71,27 @@ const STOPWORDS: &[&str] = &[
     "daha",
     "de",
     "defa",
-    "degil",
+    "değil",
     "diye",
     "en",
     "gibi",
     "hem",
     "hep",
     "her",
-    "hic",
+    "hiç",
     "ile",
     "ise",
-    "icin",
+    "için",
     "kadar",
     "ki",
     "kim",
     "mi",
+    "mı",
     "mu",
+    "mü",
     "ne",
     "neden",
-    "nasil",
+    "nasıl",
     "o",
     "olan",
     "olarak",
@@ -96,22 +102,22 @@ const STOPWORDS: &[&str] = &[
     "onun",
     "sen",
     "siz",
-    "su",
-    "sey",
-    "seyi",
-    "seyler",
+    "şu",
+    "şey",
+    "şeyi",
+    "şeyler",
     "ve",
     "veya",
     "ya",
     "yani",
     "yerine",
     "ilgili",
-    "turlu",
-    "bicimde",
+    "türlü",
+    "biçimde",
     "durum",
     "durumu",
     "nitelik",
-    "ozellik",
+    "özellik",
 ];
 
 /// The words of a text, in Turkish lower case: runs of letters and digits, at least two letters
@@ -120,7 +126,7 @@ pub fn words(text: &str) -> Vec<String> {
     lower(text)
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| w.chars().count() >= 2 && !w.chars().all(|c| c.is_ascii_digit()))
-        .filter(|w| !STOPWORDS.contains(&search_key(w).as_str()))
+        .filter(|w| !STOPWORDS.contains(w))
         .map(str::to_string)
         .collect()
 }
@@ -187,7 +193,7 @@ pub fn build(gtsy: &Path, out: &Path) -> Result<usize, String> {
         "PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;
          CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
          CREATE TABLE docs(id INTEGER PRIMARY KEY, word TEXT NOT NULL, kind TEXT NOT NULL,
-                           text TEXT NOT NULL, example TEXT NOT NULL);
+                           text TEXT NOT NULL);
          CREATE VIRTUAL TABLE fts USING fts5(meaning, example, content='',
                                              tokenize='unicode61 remove_diacritics 0');",
     )
@@ -196,7 +202,7 @@ pub fn build(gtsy: &Path, out: &Path) -> Result<usize, String> {
     let mut n = 0;
     {
         let mut doc = tx
-            .prepare("INSERT INTO docs(id, word, kind, text, example) VALUES (?1, ?2, ?3, ?4, ?5)")
+            .prepare("INSERT INTO docs(id, word, kind, text) VALUES (?1, ?2, ?3, ?4)")
             .map_err(|e| e.to_string())?;
         let mut fts = tx
             .prepare("INSERT INTO fts(rowid, meaning, example) VALUES (?1, ?2, ?3)")
@@ -225,14 +231,8 @@ pub fn build(gtsy: &Path, out: &Path) -> Result<usize, String> {
                     }
                     let example = m.example.as_ref().map_or("", |(t, _)| t.as_str());
                     n += 1;
-                    doc.execute(params![
-                        n as i64,
-                        e.headword,
-                        kind_of(m, e.proper),
-                        text,
-                        example
-                    ])
-                    .map_err(|e| e.to_string())?;
+                    doc.execute(params![n as i64, e.headword, kind_of(m, e.proper), text])
+                        .map_err(|e| e.to_string())?;
                     fts.execute(params![n as i64, stems(text), stems(example)])
                         .map_err(|e| e.to_string())?;
                 }
@@ -544,7 +544,7 @@ impl Semantic {
                 let dot: f32 = row.iter().zip(&q).map(|(&a, b)| f32::from(a) * b).sum();
                 (dot, i)
             })
-            .filter(|(s, _)| *s > 0.0)
+            .filter(|(s, _)| *s >= MIN_SIMILARITY * 127.0)
             .collect();
         let keep = (limit * 8).min(scored.len());
         if keep == 0 {

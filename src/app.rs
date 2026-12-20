@@ -1281,6 +1281,13 @@ impl Sozluk {
             self.search.set_text(q);
             self.update_results();
         }
+        if let Some(q) = &l.reverse {
+            if l.tab.is_none() {
+                self.set_tab(Tab::Reverse);
+            }
+            self.reverse_field.set_text(q);
+            self.reverse_query();
+        }
         // The page of the tab chosen above, scrolled down.
         if let Some(y) = l.scroll {
             self.scroll[self.tab.index()] = y as f32;
@@ -2645,6 +2652,10 @@ impl App for Sozluk {
         self.sync_tray(cx);
         self.sync_hotkey(cx, false);
         self.proxy = Some(cx.proxy());
+        // A launch that opened the reverse search before there was a proxy for its worker.
+        if self.tab == Tab::Reverse {
+            self.ensure_reverse();
+        }
         if !crate::prefs::DEMO.load(std::sync::atomic::Ordering::Relaxed) {
             self.autostart_sys = crate::autostart::Real::new();
             self.autostart_proxy = Some(cx.proxy());

@@ -229,6 +229,18 @@ Yıldıza ya da Ctrl+D'ye basarak bir sözcüğü sabitleyin. Sabitlenenler ve s
 
 ![Sabitlenen sekmesi](docs/screenshots/sabitlenen.png)
 
+### Tersine: anlamından sözcük bulma
+
+Aklınıza gelmeyen bir sözcüğü anlatın ("açık yerde duyulan korku"), Tersine sekmesi anlamı buna
+uyan maddeleri sıralar; bir sonuca tıklamak ya da Enter onu açar. Sözcük türüyle (isim, sıfat,
+fiil, zarf, özel isim) daraltılabilir. Arama çevrim dışı sözlükten yapılır: sekme ilk açıldığında
+ve sözlük her değiştiğinde Sözlük anlamların dizinini (`reverse.sqlite`, veri klasöründe) bir
+kez kurar (tam sözlükte birkaç saniye). Sözcükler ilk beş harfleriyle, Türkçe harfler sadeleşerek
+eşleşir (`kemiklerin` → `kemik`). Veri klasöründe `reverse-vectors.bin` varsa anlam yakınlığı da
+katılır: başka sözcüklerle anlatılan anlamlar da bulunur (dosyayı
+`tools/build-reverse-vectors.py` yapar; indirilebilir modeller sonraki adımdır, plan:
+[docs/REVERSE-SEARCH-PLAN.md](docs/REVERSE-SEARCH-PLAN.md)).
+
 ### Çevrim dışı sözlük ve günlük denetim
 
 Tam maddeler sunucudan Sözlük'ün kendisi tarafından indirilir: TDK'nin yeni arayüzünün yanıtları
@@ -523,7 +535,7 @@ içeren bir JSON dosyası verilir. Bu denetim, tüm anlam eşleştirmelerinin do
 | Ctrl+Z, Ctrl+Y veya Ctrl+Shift+Z (metin alanında) | Metin düzenlemesini geri al veya yinele |
 | Yukarı, Aşağı, Enter, Esc | Eşleşme seç, aç, listeyi kapat ya da temizle |
 | Herhangi bir yerde yazmak | Aramayı başlatır |
-| Ctrl+1 … Ctrl+4 | Ara, Denetle, Sabitlenen, Ayarlar |
+| Ctrl+1 … Ctrl+5 | Ara, Denetle, Sabitlenen, Tersine, Ayarlar |
 | Alt+Sol, Alt+Sağ, fare geri/ileri | Geri, ileri |
 | Backspace (Ara sekmesinde) | Geri |
 | Ctrl+D | Sözcüğü sabitle ya da sabitlemeyi kaldır |

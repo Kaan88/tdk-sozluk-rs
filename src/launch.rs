@@ -34,6 +34,8 @@ pub struct Launch {
     pub check: Option<String>,
     pub tab: Option<Tab>,
     pub search: Option<String>,
+    /// A description for the reverse search (`--reverse`), which shows its tab.
+    pub reverse: Option<String>,
     /// How far down the page of the tab shown is scrolled, in pixels (for screenshots).
     pub scroll: Option<u32>,
     /// The setup program that was started for an update did not finish.
@@ -81,6 +83,7 @@ impl Launch {
                 _ => Tab::Lookup,
             }),
             search: arg("--search"),
+            reverse: arg("--reverse"),
             scroll: arg("--scroll")
                 .and_then(|v| v.parse::<f32>().ok())
                 .map(|y| y.max(0.0) as u32),

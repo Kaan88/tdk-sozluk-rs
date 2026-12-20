@@ -34,7 +34,11 @@ progress; it is updated with each commit on the branch `claude/sozluk-reverse-se
   (F5 stemming; Can et al. 2008 found it as good as a full Turkish stemmer for retrieval). A
   query word shorter than five letters matches as a prefix. A short stopword list.
 - Results are words, each with the meaning that fits best; a word type filter (isim, sıfat,
-  fiil, zarf, özel isim).
+  fiil, zarf, özel isim). TDK never writes "fiil": a verb's label is the cases it takes (`-i`,
+  `nesnesiz`), and phrases have no label, so one that ends in -mak/-mek with a meaning that does
+  too counts as a verb (`reverse::kinds_of`).
+- A build that fails is tried again when the tab is opened, or by typing after a minute. A new
+  dictionary waits for a build that reads the old one.
 
 ### Meaning ranking (opt-in download)
 
@@ -51,7 +55,8 @@ progress; it is updated with each commit on the branch `claude/sozluk-reverse-se
   a time between searches. A search is a dot product over all meanings. It ends after three minutes
   without a search and when the window goes out of sight.
 - The library is checked against its SHA-256 before each load. On Windows the Visual C++ runtime's
-  version is looked at first: ONNX Runtime ends the process with one older than 14.40.
+  version is looked at first: ONNX Runtime ends the process with one older than 14.40. On a Mac the
+  library needs macOS 14. Both are looked at before a download too.
 - One model at a time, in `anlamdan` in the data folder; the other size and older versions' files
   are deleted when a download is done and at start.
 

@@ -253,7 +253,8 @@ on sonuçta şu kadar kez çıktı (ayrıntılar:
 | Küçük model | 32 / 55 | 53 MB | 80 MB |
 | Orta model | 36 / 55 | 110 MB | 154 MB |
 
-Linux ve macOS'ta indirme yaklaşık 6 MB daha büyüktür. Intel işlemcili Mac'lerde model çalışmaz.
+Linux ve macOS'ta indirme yaklaşık 6 MB daha büyüktür. Intel işlemcili Mac'lerde model çalışmaz;
+Apple silikonlu olanlarda macOS 14 ya da daha yenisi gerekir.
 Windows'ta Microsoft Visual C++ 2015-2022 x64 çalışma zamanının güncel bir sürümü gerekir; yoksa
 sekme bunu söyler ve sözcüklerle arar. Model ilk aramada yüklenir; üç dakika kullanılmayınca ya da
 pencere gizlenince bellekten çıkar. Dosyalar bu deponun `anlamdan-1` sürümündedir;
@@ -572,6 +573,7 @@ içeren bir JSON dosyası verilir. Bu denetim, tüm anlam eşleştirmelerinin do
 | Boşluk, Enter (Ayarlar) | Odaktaki anahtarı aç ya da kapat, düğmeye bas; tema ve dilde sonraki seçenek |
 | Sol, Sağ (Ayarlar) | Tema, arka plan ve dilde önceki ya da sonraki seçenek |
 | Esc (Ayarlar) | Odak halkasını kaldır |
+| Yukarı, Aşağı, PageUp, PageDown (Anlamdan) | Sonuçları kaydır |
 | PageUp, PageDown, Home | Sayfayı kaydır |
 
 ## Renkler

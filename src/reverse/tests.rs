@@ -96,6 +96,34 @@ fn sample_gtsy(dir: &Path) -> PathBuf {
                 &[("Türkiye'nin başkenti olan şehir.", "", "isim")],
             ),
         ),
+        // Verbs as TDK labels them: the cases they take, or nothing for a phrase.
+        (
+            "ağlamak",
+            entry(
+                "ağlamak",
+                false,
+                &[
+                    ("Üzüntüyle gözyaşı dökmek.", "", "nesnesiz"),
+                    ("Bir şeyden yakınmak.", "", "-den, -e"),
+                ],
+            ),
+        ),
+        (
+            "gözyaşına boğulmak",
+            entry(
+                "gözyaşına boğulmak",
+                false,
+                &[("uzun süre gözyaşı dökmek", "", "Belirtilmemiş")],
+            ),
+        ),
+        (
+            "ekşimek",
+            entry(
+                "ekşimek",
+                false,
+                &[("Mayalanıp tadı değişen hamur.", "", "isim, -i")],
+            ),
+        ),
     ];
     for (w, json) in rows {
         c.execute(
@@ -179,14 +207,87 @@ fn a_description_finds_the_word_whose_meaning_shares_its_words() {
 fn a_search_can_keep_one_word_type() {
     let (_dir, e) = built("kinds");
     assert_eq!(
-        words_of(&e.search_words("ne sıcak ne soğuk", Some("sıfat"), 5)),
+        words_of(&e.search_words("ne sıcak ne soğuk", kind("sıfat"), 5)),
         ["ilik"]
     );
-    assert!(e.search_words("kemik doku", Some("sıfat"), 5).is_empty());
+    assert!(e.search_words("kemik doku", kind("sıfat"), 5).is_empty());
     assert_eq!(
-        words_of(&e.search_words("başkent şehir", Some("özel isim"), 5)),
+        words_of(&e.search_words("başkent şehir", kind("özel isim"), 5)),
         ["Ankara"]
     );
+    // Verbs are found by the cases TDK labels them with, and phrases by their shape.
+    let verbs = e.search_words("gözyaşı dökmek", kind("fiil"), 5);
+    let mut words = words_of(&verbs);
+    words.sort_unstable();
+    assert_eq!(words, ["ağlamak", "gözyaşına boğulmak"]);
+    // The label is shown as TDK writes it.
+    let complain = e.search_words("yakınmak", kind("fiil"), 5);
+    assert_eq!(complain[0].kind, "-den, -e");
+    assert!(e.search_words("gözyaşı", kind("isim"), 5).is_empty());
+    // A label that names two types is found under both.
+    for k in ["isim", "fiil"] {
+        let got = e.search_words("mayalanan hamur", kind(k), 5);
+        assert_eq!(words_of(&got), ["ekşimek"]);
+    }
+}
+
+/// A word type's place in [`KINDS`].
+fn kind(name: &str) -> Option<usize> {
+    Some(KINDS.iter().position(|k| *k == name).unwrap())
+}
+
+#[test]
+fn every_word_type_label_of_the_dictionary_has_its_place() {
+    let of = |label: &str, word: &str, text: &str, proper| {
+        let bits = kinds_of(label, word, text, proper);
+        (0..KINDS.len())
+            .filter(|k| bits & kind_bit(*k) != 0)
+            .map(|k| KINDS[k])
+            .collect::<Vec<_>>()
+    };
+    for verb in [
+        "-i",
+        "nesnesiz",
+        "-e, -i, -den",
+        "nesnesiz, -le",
+        "yardımcı fiil",
+    ] {
+        assert_eq!(of(verb, "almak", "", false), ["fiil"], "{verb}");
+    }
+    assert_eq!(
+        of("sıfat, zarf", "abuk subuk", "", false),
+        ["sıfat", "zarf"]
+    );
+    assert_eq!(of("isim, -e, -i", "çakmak", "", false), ["isim", "fiil"]);
+    assert!(of("ünlem", "ay", "", false).is_empty());
+    // No label: a phrase that is a verb, and one that only ends like one.
+    assert_eq!(of("", "adam olmak", "yetişip büyümek.", false), ["fiil"]);
+    let dish = "Çorbadan sonra gelen yemek türü.";
+    assert!(of("", "ana yemek", dish, false).is_empty());
+    assert_eq!(of("", "Ankara", "Başkent.", true), ["özel isim"]);
+}
+
+#[test]
+fn a_long_description_is_looked_for_by_its_first_words() {
+    let long: String = (0..500).map(|i| format!("k{i}x ")).collect();
+    let q = Engine::match_query(&long).unwrap();
+    assert_eq!(q.matches('*').count(), MOST_WORDS);
+}
+
+#[test]
+fn an_index_that_cannot_take_its_place_says_so_and_leaves_nothing() {
+    let (dir, e) = built("place");
+    drop(e);
+    let (path, new) = (dir.join(FILE), dir.join("new"));
+    build(&dir.join("gtsy.sqlite"), &new).unwrap();
+    assert!(put_in_place(&new, &path).is_ok());
+    assert!(!new.exists());
+    // A folder that is not there, then a file that is no index.
+    build(&dir.join("gtsy.sqlite"), &new).unwrap();
+    assert!(put_in_place(&new, &dir.join("none").join(FILE)).is_err());
+    assert!(!new.exists());
+    std::fs::write(&new, "broken").unwrap();
+    assert!(put_in_place(&new, &path).is_err());
 }
 
 #[test]
@@ -209,26 +310,41 @@ fn an_index_of_another_version_or_none_does_not_open_and_a_build_replaces_the_fi
 fn a_word_that_only_points_to_another_is_shown_beside_it() {
     let dir = temp("names");
     let gtsy = sample_gtsy(&dir);
-    let points: serde_json::Value = serde_json::json!([{"madde": "kuyruk acısı korkusu", "ozelMi": false,
-        "anlamlarListe": [{"anlam": "", "orneklerListe": [], "ozelliklerListe": [],
-            "sozcukTuru": "isim", "anlamEsAnlam": [], "anlamKarsitAnlam": [],
-            "anlamReferans": [{"hedef_madde": "klostrofobi"}]}]}]);
-    let es = parse(&points.to_string()).unwrap();
+    let points = |word: &str, target: &str| {
+        serde_json::json!([{"madde": word, "ozelMi": false,
+            "anlamlarListe": [{"anlam": "", "orneklerListe": [], "ozelliklerListe": [],
+                "sozcukTuru": "isim", "anlamEsAnlam": [], "anlamKarsitAnlam": [],
+                "anlamReferans": [{"hedef_madde": target}]}]}])
+        .to_string()
+    };
+    let es = parse(&points("kuyruk acısı korkusu", "klostrofobi")).unwrap();
     assert_eq!(es[0].meanings[0].targets, ["klostrofobi"]);
-    Connection::open(&gtsy)
-        .unwrap()
-        .execute(
-            "INSERT INTO gtsy VALUES ('kuyruk acısı korkusu', 'ok', ?1, '2026-12-20')",
-            params![zlib(&points.to_string())],
-        )
-        .unwrap();
+    // The second points to its word by a number, which the headword does not have.
+    for (word, target) in [
+        ("kuyruk acısı korkusu", "klostrofobi"),
+        ("kemik özü", "ilik (I)"),
+    ] {
+        Connection::open(&gtsy)
+            .unwrap()
+            .execute(
+                "INSERT INTO gtsy VALUES (?1, 'ok', ?2, '2026-12-20')",
+                params![word, zlib(&points(word, target))],
+            )
+            .unwrap();
+    }
+    assert_eq!(without_number("ilik (II)"), "ilik");
+    assert_eq!(
+        without_number("özü sözü bir (olmak)"),
+        "özü sözü bir (olmak)"
+    );
     let out = dir.join(FILE);
     build(&gtsy, &out).unwrap();
     let e = Engine::open(&out).unwrap();
     let got = e.search_words("kapalı yer", None, 1);
     assert_eq!(got[0].word, "klostrofobi");
     assert_eq!(got[0].names, "kuyruk acısı korkusu");
-    assert_eq!(e.search_words("kemik doku", None, 1)[0].names, "");
+    assert_eq!(e.search_words("kemik doku", None, 1)[0].names, "kemik özü");
+    assert_eq!(e.search_words("başkent", None, 1)[0].names, "");
 }
 
 #[test]
@@ -312,6 +428,7 @@ fn the_published_models_download_and_search() {
 
 fn bench_model(index: &Path, with: files::Installed) {
     use std::time::{Duration, Instant};
+    let size = with.size;
     let e = Engine::open(index).unwrap();
     let t = Instant::now();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -351,5 +468,18 @@ fn bench_model(index: &Path, with: files::Installed) {
     }
     println!("{hits} of {} in the first ten", queries.len());
     // 32 (small) and 36 (medium) when the files were made.
-    assert!(hits >= 30, "{hits}");
+    assert!(hits >= [30, 34][size], "{hits}");
+    // Kept to verbs, which TDK does not call so.
+    assert!(brain.ask(1000, "üzülüp gözyaşı dökmek", kind("fiil"), 30));
+    let ids = loop {
+        match rx.recv_timeout(wait) {
+            Ok(worker::Said::Found(1000, ids)) => break ids,
+            Ok(worker::Said::Ready) => {}
+            other => panic!("no answer: {other:?}"),
+        }
+    };
+    let found = e.found(&ids);
+    println!("verbs: {}", words_of(&found).join(" | "));
+    assert!(words_of(&found).contains(&"ağlamak"));
+    assert_eq!(e.search_words("gözyaşı dökmek", kind("fiil"), 30).len(), 30);
 }

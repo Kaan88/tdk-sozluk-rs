@@ -256,8 +256,7 @@ fn runtime(library: &Path) -> Result<Environment, String> {
     if let Some(e) = &*have {
         return Ok(e.clone());
     }
-    #[cfg(windows)]
-    visual_cpp()?;
+    can_run()?;
     let env = ort::init_from(library)
         .map_err(|e| e.to_string())?
         .with_name("sozluk")
@@ -266,6 +265,40 @@ fn runtime(library: &Path) -> Result<Environment, String> {
         .map_err(|e| e.to_string())?;
     *have = Some(env.clone());
     Ok(env)
+}
+
+/// Whether the library can run here, and if not, what it needs: looked at before a download too, so
+/// that nobody downloads what cannot run.
+pub fn can_run() -> Result<(), String> {
+    #[cfg(windows)]
+    visual_cpp()?;
+    #[cfg(target_os = "macos")]
+    {
+        // The published library is built for macOS 14, the app for 11.
+        let said = std::process::Command::new("/usr/bin/sw_vers")
+            .arg("-productVersion")
+            .output();
+        let version = said.map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+        if version.is_ok_and(|v| older_than(&v, 14)) {
+            return Err(tl(
+                "macOS 14 ya da daha yenisi gerekiyor",
+                "it needs macOS 14 or later",
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// Whether a version ("13.6.1") is below `major`. One that does not read is not.
+#[cfg(any(target_os = "macos", test))]
+fn older_than(version: &str, major: u32) -> bool {
+    version
+        .trim()
+        .split('.')
+        .next()
+        .and_then(|v| v.parse::<u32>().ok())
+        .is_some_and(|v| v < major)
 }
 
 /// ONNX Runtime needs Microsoft's Visual C++ runtime, and one older than 14.40 ends the whole program
@@ -304,8 +337,8 @@ fn visual_cpp() -> Result<(), String> {
         return Ok(());
     }
     Err(tl(
-        "Microsoft Visual C++ 2015-2022 x64 çalışma zamanının güncel sürümü gerekiyor (aka.ms/vs/17/release/vc_redist.x64.exe)",
-        "it needs a current Microsoft Visual C++ 2015-2022 x64 runtime (aka.ms/vs/17/release/vc_redist.x64.exe)",
+        "Microsoft Visual C++ 2015-2022 x64 çalışma zamanının güncel sürümü gerekiyor; kurup yeniden deneyin (aka.ms/vs/17/release/vc_redist.x64.exe)",
+        "it needs a current Microsoft Visual C++ 2015-2022 x64 runtime; install it and try again (aka.ms/vs/17/release/vc_redist.x64.exe)",
     )
     .into())
 }
@@ -403,6 +436,13 @@ impl Model {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    #[test]
+    fn a_mac_older_than_the_library_is_told_before_the_download() {
+        assert!(older_than("13.6.1\n", 14) && older_than("11.0", 14));
+        assert!(!older_than("14.0", 14) && !older_than("26.1", 14));
+        assert!(!older_than("", 14));
+    }
 
     /// A pack of these pieces and meanings, whose projection keeps the first `dim` numbers.
     pub fn pack(pieces: &[(&str, f32)], wide: usize, dim: usize, of: &[(&str, &[i8])]) -> Vec<u8> {

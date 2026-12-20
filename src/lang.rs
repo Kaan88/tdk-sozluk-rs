@@ -105,9 +105,35 @@ pub fn decimal(x: f64, places: usize) -> String {
 
 /// A transport error for the screen. What the HTTP client says (a URL, "Connection Failed",
 /// "os error 10060") is no sentence for a reader, so a failure to reach the server becomes a
-/// short line; any other message is kept as it is.
+/// short line, and so does a failure to write to the disk; any other message is kept as it is.
 pub fn plain_error(e: &str) -> String {
     let low = e.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
+    // The same numbers say other things on other systems (112 is a host that is down on Linux).
+    let (full, refused): (&[&str], &[&str]) = if cfg!(windows) {
+        (
+            &["(os error 112)", "(os error 39)"],
+            &["(os error 5)", "(os error 32)", "(os error 33)"],
+        )
+    } else {
+        (&["(os error 28)"], &["(os error 13)", "(os error 30)"])
+    };
+    if has(full) || has(&["no space", "disk full", "disk is full", "not enough space"]) {
+        return tl("diskte yer kalmadı", "the disk is full").to_string();
+    }
+    if has(refused)
+        || has(&[
+            "could not be written",
+            "permission denied",
+            "access is denied",
+        ])
+    {
+        return tl(
+            "dosya yazılamadı ya da okunamadı",
+            "a file could not be written or read",
+        )
+        .to_string();
+    }
     let network = [
         "connection",
         "connect error",
@@ -139,6 +165,17 @@ mod tests {
         let raw = "https://sozluk.gov.tr/gts?ara=x: Connection Failed: Connect error: A connection attempt failed (os error 10060)";
         assert_eq!(plain_error(raw), "sunucuya ulaşılamıyor");
         assert_eq!(plain_error("checksum mismatch"), "checksum mismatch");
+        // The disk is not the server, though both say "os error".
+        let said = |n: i32| std::io::Error::from_raw_os_error(n).to_string();
+        let full = said(if cfg!(windows) { 112 } else { 28 });
+        assert_eq!(
+            plain_error(&format!("the file could not be written: {full}")),
+            "diskte yer kalmadı"
+        );
+        assert_eq!(
+            plain_error(&said(if cfg!(windows) { 5 } else { 13 })),
+            "dosya yazılamadı ya da okunamadı"
+        );
     }
 
     #[test]

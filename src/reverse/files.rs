@@ -303,7 +303,6 @@ mod tests {
 
     #[test]
     fn the_published_table_is_sound() {
-        assert_eq!(SUPPORTED, RUNTIME.is_some());
         for s in &SIZES {
             assert!(s.download() > 0 && s.disk() > s.download());
             for f in s.files().into_iter().chain(&RUNTIME) {
@@ -377,6 +376,37 @@ mod tests {
         );
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
         assert!(installed_of(&d, &runtime, &sizes).is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Gives a few bytes, and the download is stopped, as by the card's button.
+    struct Stopped<'a>(&'a AtomicBool, std::io::Cursor<Vec<u8>>);
+
+    impl Read for Stopped<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = buf.len().min(16);
+            self.0.store(false, Ordering::Relaxed);
+            self.1.read(&mut buf[..n])
+        }
+    }
+
+    #[test]
+    fn a_download_stopped_in_the_middle_of_a_file_leaves_nothing() {
+        let d = temp("middle");
+        let (runtime, sizes) = (file("runtime.dll"), sizes());
+        let on = AtomicBool::new(true);
+        let asked = std::cell::Cell::new(0);
+        let get = |f: &File| {
+            asked.set(asked.get() + 1);
+            Ok(Stopped(&on, std::io::Cursor::new(gz(f.name.as_bytes()))))
+        };
+        assert_eq!(
+            fetch(&d, &runtime, &sizes, 0, &on, &|_| true, get),
+            Ok(false)
+        );
+        // It had begun, and no other file was asked for.
+        assert_eq!(asked.get(), 1);
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

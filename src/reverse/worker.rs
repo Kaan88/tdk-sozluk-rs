@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use super::files::{self, Installed};
 use super::model::{Model, hash, to_bytes};
-use super::{Engine, KINDS};
+use super::{Engine, kind_bit};
 use crate::lang::tl;
 
 /// How long the model stays loaded after the last search.
@@ -23,7 +23,7 @@ const MAGIC: &[u8; 8] = b"SZEXTRA1";
 struct Ask {
     id: u64,
     text: String,
-    /// Kept to this word type ([`KINDS`]).
+    /// Kept to this word type (a place in [`super::KINDS`]).
     kind: Option<usize>,
     limit: usize,
 }
@@ -77,8 +77,8 @@ struct Rows {
     ids: Vec<i64>,
     /// The word of each meaning, as a number: a word is listed once.
     words: Vec<u32>,
-    /// The word type, a place in [`KINDS`].
-    kinds: Vec<Option<u8>>,
+    /// The word types ([`kind_bit`]).
+    kinds: Vec<u8>,
     scales: Vec<f32>,
     rows: Vec<i8>,
 }
@@ -96,7 +96,7 @@ impl Rows {
             .chunks_exact(self.dim)
             .enumerate()
             .filter(|(i, _)| {
-                self.scales[*i] > 0.0 && kind.is_none_or(|k| self.kinds[*i] == Some(k as u8))
+                self.scales[*i] > 0.0 && kind.is_none_or(|k| self.kinds[*i] & kind_bit(k) != 0)
             })
             .map(|(i, row)| {
                 let dot: f32 = row.iter().zip(q).map(|(&a, b)| f32::from(a) * b).sum();
@@ -143,10 +143,7 @@ fn run(
         dim,
         ids: docs.iter().map(|d| d.id).collect(),
         words: Vec::with_capacity(docs.len()),
-        kinds: docs
-            .iter()
-            .map(|d| KINDS.iter().position(|k| *k == d.kind).map(|k| k as u8))
-            .collect(),
+        kinds: docs.iter().map(|d| d.kinds).collect(),
         scales: vec![0.0; docs.len()],
         rows: vec![0; docs.len() * dim],
     };
@@ -266,7 +263,8 @@ mod tests {
             dim: 2,
             ids: vec![10, 11, 12, 13],
             words: vec![0, 0, 1, 2],
-            kinds: vec![Some(0), Some(1), Some(0), None],
+            // Of types 0, 1, both and none.
+            kinds: vec![1, 2, 3, 0],
             scales: vec![0.0; 4],
             rows: vec![0; 8],
         };
@@ -280,6 +278,7 @@ mod tests {
         assert_eq!(r.nearest(&q, None, 5), [11, 12]);
         assert_eq!(r.nearest(&q, None, 1), [11]);
         assert_eq!(r.nearest(&q, Some(0), 5), [12, 10]);
+        assert_eq!(r.nearest(&q, Some(1), 5), [11, 12]);
         assert!(r.nearest(&q, Some(3), 5).is_empty());
     }
 

@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::time::Instant;
 
 use super::*;
 use crate::reverse::files::{self, Installed};
@@ -20,7 +21,22 @@ pub enum ReverseState {
     NoDictionary,
     /// The index is being built (a stale one still answers meanwhile).
     Building,
-    Failed(String),
+    /// It could not be built, and when that was seen.
+    Failed(String, Instant),
+}
+
+/// How long typing leaves a build that failed alone (a full disk stays full): opening the tab
+/// again tries it at once.
+const BUILD_RETRY: Duration = Duration::from_secs(60);
+
+impl ReverseState {
+    /// Whether a search may start what is missing: not right after a build that failed.
+    fn may_start(&self, now: Instant) -> bool {
+        match self {
+            Self::Failed(_, at) => now.saturating_duration_since(*at) >= BUILD_RETRY,
+            _ => true,
+        }
+    }
 }
 
 /// The model behind the search by meaning, and its download.
@@ -36,8 +52,10 @@ pub struct Meaning {
     /// The last question asked, and the last one answered.
     asked: u64,
     answered: u64,
-    /// Why the model does not run. It is not started again before it is downloaded again (or the
-    /// next start of Sözlük): words are searched meanwhile.
+    /// The model went before it answered the last question.
+    lost: bool,
+    /// Why the model does not run. It is started again when the tab is next opened, or when it is
+    /// downloaded again: words are searched meanwhile.
     pub failed: Option<String>,
     /// The download: which size, what it last said, and the flag that stops it while it runs.
     pub download: Option<(usize, files::Event)>,
@@ -64,6 +82,7 @@ impl Meaning {
 
     /// Ends the running model, if there is one.
     fn stop(&mut self) {
+        self.lost |= self.waiting();
         self.brain = None;
         self.ready = false;
     }
@@ -79,6 +98,27 @@ impl Sozluk {
                 .as_ref()?
                 .join(format!("{}{suffix}", reverse::FILE)),
         )
+    }
+
+    /// The tab was opened: what failed before is tried again.
+    pub fn open_reverse(&mut self) {
+        self.meaning.failed = None;
+        self.ensure_reverse();
+    }
+
+    /// The dictionary was replaced: the open tab takes the new one.
+    pub fn reverse_source_changed(&mut self) {
+        if self.tab == Tab::Reverse {
+            self.ensure_reverse();
+            self.reverse_query();
+        }
+    }
+
+    /// Asks again what the model did not get to answer before it went.
+    pub fn reverse_resume(&mut self) {
+        if self.meaning.lost && self.tab == Tab::Reverse {
+            self.reverse_query();
+        }
     }
 
     /// Opens the index, builds it when it is missing or older than the dictionary, and starts
@@ -125,8 +165,8 @@ impl Sozluk {
         }
     }
 
-    /// The new index is built: put it in place of the old (closed first: Windows does not
-    /// rename a file SQLite has open) and search again.
+    /// The new index is built: put it in place of the old and search again. A dictionary that
+    /// arrived meanwhile goes in now ([`Self::dict_event`]).
     pub fn reverse_built(&mut self, cx: &mut Cx<'_, Msg>, built: Result<usize, String>) {
         let (Some(path), Some(new)) = (self.reverse_path(""), self.reverse_path(".new")) else {
             return;
@@ -135,17 +175,28 @@ impl Sozluk {
             self.reverse = None;
             // Its numbers are the old index's.
             self.meaning.stop();
-            std::fs::rename(&new, &path).map_err(|e| e.to_string())
+            reverse::put_in_place(&new, &path)
         });
+        let held = self.dict_held.take();
         match placed {
-            Ok(()) => {
+            Ok(engine) => {
+                self.reverse = Some(engine);
                 self.reverse_state = ReverseState::Idle;
-                self.ensure_reverse();
+                if held.is_none() {
+                    self.ensure_reverse();
+                }
             }
             Err(e) => {
                 let _ = std::fs::remove_file(&new);
-                self.reverse_state = ReverseState::Failed(e);
+                self.reverse_state = ReverseState::Failed(e, Instant::now());
+                if self.reverse.is_none() {
+                    // The old one still answers.
+                    self.reverse = Engine::open(&path);
+                }
             }
+        }
+        if let Some(e) = held {
+            self.dict_event(cx, e);
         }
         self.reverse_query();
         cx.request_redraw_all();
@@ -175,7 +226,11 @@ impl Sozluk {
                     self.reverse_results = e.found(&ids);
                 }
             }
-            Said::Idle => m.stop(),
+            Said::Idle => {
+                m.stop();
+                // A question can come just as it ends.
+                self.reverse_resume();
+            }
             Said::Failed(why) => {
                 m.stop();
                 m.failed = Some(why);
@@ -191,12 +246,15 @@ impl Sozluk {
         let q = self.reverse_field.text().trim().to_string();
         // An answer still on its way is to an older question.
         self.meaning.asked += 1;
+        self.meaning.lost = false;
         if q.is_empty() {
             self.meaning.answered = self.meaning.asked;
             self.reverse_results.clear();
             return;
         }
-        if self.reverse.is_none() || self.meaning.brain.is_none() {
+        if (self.reverse.is_none() || self.meaning.brain.is_none())
+            && self.reverse_state.may_start(Instant::now())
+        {
             // The model went with a hidden window, or after a while without a search.
             self.ensure_reverse();
         }
@@ -212,10 +270,7 @@ impl Sozluk {
             m.answered = m.asked;
         }
         if let Some(engine) = &self.reverse {
-            let kind = self
-                .reverse_kind
-                .and_then(|i| reverse::KINDS.get(i).copied());
-            self.reverse_results = engine.search_words(&q, kind, REVERSE_LIMIT);
+            self.reverse_results = engine.search_words(&q, self.reverse_kind, REVERSE_LIMIT);
         }
     }
 
@@ -241,6 +296,10 @@ impl Sozluk {
         let (Some(dir), Some(proxy)) = (self.data_dir.clone(), self.proxy.clone()) else {
             return;
         };
+        if let Err(why) = reverse::model::can_run() {
+            self.meaning.download = Some((size, files::Event::Failed(why)));
+            return;
+        }
         let wanted = Arc::new(AtomicBool::new(true));
         self.meaning.wanted = Some(wanted.clone());
         self.meaning.download = Some((size, files::Event::Progress(0, 0)));
@@ -303,5 +362,45 @@ impl Sozluk {
         }
         self.find_model();
         self.reverse_query();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_build_that_failed_is_not_tried_again_by_every_search() {
+        let now = Instant::now();
+        let failed = ReverseState::Failed("the disk is full".into(), now);
+        assert!(!failed.may_start(now));
+        assert!(!failed.may_start(now + BUILD_RETRY / 2));
+        assert!(failed.may_start(now + BUILD_RETRY));
+        for s in [ReverseState::Idle, ReverseState::NoDictionary] {
+            assert!(s.may_start(now));
+        }
+    }
+
+    #[test]
+    fn a_question_the_model_did_not_answer_is_remembered() {
+        let path = |n: &str| std::env::temp_dir().join("sozluk-no-model").join(n);
+        let mut m = Meaning {
+            asked: 1,
+            ..Meaning::default()
+        };
+        // No model ran: the words answered.
+        m.stop();
+        assert!(!m.lost);
+        let with = Installed {
+            size: 0,
+            library: path("a"),
+            onnx: path("b"),
+            pack: path("c"),
+            extra: path("d"),
+        };
+        m.brain = Some(Brain::start(path("index"), with, |_| {}));
+        assert!(m.waiting());
+        m.stop();
+        assert!(m.lost && !m.waiting());
     }
 }

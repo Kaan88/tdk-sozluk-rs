@@ -548,7 +548,15 @@ pub fn frame(s: &mut Sozluk, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
             _ => t.label().to_string(),
         };
         let face = if on { Face::Semibold } else { Face::Ui };
-        let tw = p.measure(face, 13.0, &label);
+        // In the narrowest window a count may not fit beside the name.
+        let (label, tw) = match p.measure(face, 13.0, &label) {
+            tw if tw <= r.w - 4.0 => (label, tw),
+            _ => {
+                let name = p.elide(face, 13.0, t.label(), r.w - 4.0);
+                let tw = p.measure(face, 13.0, &name);
+                (name, tw)
+            }
+        };
         let ink = if on {
             pal.text
         } else {
@@ -2590,6 +2598,13 @@ fn draw_reverse(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) -> 
     y += 42.0;
 
     let note = match &s.reverse_state {
+        ReverseState::NoDictionary if s.dict_busy => Some(
+            tl(
+                "Çevrim dışı sözlük indiriliyor. Bitince burada aranabilir.",
+                "The offline dictionary is being downloaded. It can be searched here when it is done.",
+            )
+            .to_string(),
+        ),
         ReverseState::NoDictionary => Some(
             tl(
                 "Anlamdan bulma çevrim dışı sözlükten yapılır. Ayarlar'dan indirin.",
@@ -2604,7 +2619,7 @@ fn draw_reverse(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) -> 
             )
             .to_string(),
         ),
-        ReverseState::Failed(why) => Some(tf!(
+        ReverseState::Failed(why, _) => Some(tf!(
             "Dizin hazırlanamadı: {}",
             "The index could not be built: {}",
             crate::lang::plain_error(why)

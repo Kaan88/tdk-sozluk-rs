@@ -28,11 +28,13 @@ use crate::turkish::{lower, search_key};
 pub const FILE: &str = "reverse.sqlite";
 /// Raised when the index's shape or what goes in it changes: an index of another version is
 /// built again.
-const VERSION: i64 = 3;
+const VERSION: i64 = 4;
 /// How many letters of a word are kept.
 const STEM: usize = 5;
 /// An example counts this much against the meaning itself.
 const EXAMPLE_WEIGHT: f64 = 0.25;
+/// How many different words of a description are looked for: a pasted page would hold the window up.
+const MOST_WORDS: usize = 30;
 /// Words that say nothing of a meaning on their own, in Turkish lower case (compared before
 /// folding: `şu` is one, `su` is water).
 const STOPWORDS: &[&str] = &[
@@ -149,7 +151,53 @@ pub fn source_key(gtsy: &Path) -> Option<String> {
 /// The word types a search can be kept to.
 pub const KINDS: [&str; 5] = ["isim", "sıfat", "fiil", "zarf", "özel isim"];
 
-/// The word type of a meaning: its group's, else its first tag that names one.
+/// The bit of a word type (a place in [`KINDS`]) in a meaning's set of them.
+pub fn kind_bit(kind: usize) -> u8 {
+    1 << kind
+}
+
+/// The word types a meaning is found under, as bits ([`kind_bit`]). TDK never says `fiil`: a
+/// verb has the cases it takes for its label (`-i`, `nesnesiz`, `-e, -i`), and a phrase has
+/// none, so one that ends as a verb does, and whose meaning does too, is taken for one. A label
+/// can name several (`isim, -i`).
+fn kinds_of(label: &str, headword: &str, text: &str, proper: bool) -> u8 {
+    let bit = |k: &str| KINDS.iter().position(|x| *x == k).map_or(0, kind_bit);
+    let verb = |s: &str| {
+        let s = lower(s);
+        let s = s.trim_end_matches(|c: char| !c.is_alphabetic());
+        s.ends_with("mak") || s.ends_with("mek")
+    };
+    if label.is_empty() {
+        return if proper {
+            bit("özel isim")
+        } else if verb(headword) && verb(text) {
+            bit("fiil")
+        } else {
+            0
+        };
+    }
+    label
+        .split(',')
+        .map(str::trim)
+        .map(|k| {
+            if k.starts_with('-') || k == "nesnesiz" || k.ends_with("fiil") {
+                bit("fiil")
+            } else {
+                bit(k)
+            }
+        })
+        .fold(0, |all, k| all | k)
+}
+
+/// A word without the number that tells it from others spelled alike: `ekmek (II)` → `ekmek`.
+fn without_number(word: &str) -> &str {
+    word.strip_suffix(')')
+        .and_then(|w| w.rsplit_once(" ("))
+        .filter(|(_, n)| !n.is_empty() && n.chars().all(|c| "IVX".contains(c)))
+        .map_or(word, |(w, _)| w)
+}
+
+/// The word type of a meaning, as it is shown: its group's, else its first tag that names one.
 fn kind_of(m: &crate::dict::Meaning, proper: bool) -> String {
     let k = if m.kind.is_empty() {
         m.tags
@@ -186,7 +234,7 @@ pub fn build(gtsy: &Path, out: &Path) -> Result<usize, String> {
         "PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;
          CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
          CREATE TABLE docs(id INTEGER PRIMARY KEY, word TEXT NOT NULL, kind TEXT NOT NULL,
-                           text TEXT NOT NULL);
+                           kinds INTEGER NOT NULL, text TEXT NOT NULL);
          CREATE TABLE names(word TEXT PRIMARY KEY, names TEXT NOT NULL) WITHOUT ROWID;
          CREATE VIRTUAL TABLE fts USING fts5(meaning, example, content='',
                                              tokenize='unicode61 remove_diacritics 0');",
@@ -196,7 +244,7 @@ pub fn build(gtsy: &Path, out: &Path) -> Result<usize, String> {
     let mut n = 0;
     {
         let mut doc = tx
-            .prepare("INSERT INTO docs(id, word, kind, text) VALUES (?1, ?2, ?3, ?4)")
+            .prepare("INSERT INTO docs(id, word, kind, kinds, text) VALUES (?1, ?2, ?3, ?4, ?5)")
             .map_err(|e| e.to_string())?;
         let mut fts = tx
             .prepare("INSERT INTO fts(rowid, meaning, example) VALUES (?1, ?2, ?3)")
@@ -234,17 +282,35 @@ pub fn build(gtsy: &Path, out: &Path) -> Result<usize, String> {
                     }
                     let example = m.example.as_ref().map_or("", |(t, _)| t.as_str());
                     n += 1;
-                    doc.execute(params![n as i64, e.headword, kind_of(m, e.proper), text])
+                    let kind = kind_of(m, e.proper);
+                    let kinds = kinds_of(&kind, &e.headword, text, e.proper);
+                    doc.execute(params![n as i64, e.headword, kind, kinds, text])
                         .map_err(|e| e.to_string())?;
                     fts.execute(params![n as i64, stems(text), stems(example)])
                         .map_err(|e| e.to_string())?;
                 }
             }
         }
+        // Some point to a word by its number (`ekmek (II)`), which no headword has.
+        let heads: HashSet<&str> = seen.iter().map(|(w, _)| w.as_str()).collect();
+        let mut beside: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (word, of) in &names {
+            let word = if heads.contains(word.as_str()) {
+                word.as_str()
+            } else {
+                without_number(word)
+            };
+            let all = beside.entry(word).or_default();
+            for name in of.iter().map(String::as_str).filter(|n| *n != word) {
+                if !all.contains(&name) {
+                    all.push(name);
+                }
+            }
+        }
         let mut st = tx
             .prepare("INSERT INTO names VALUES (?1, ?2)")
             .map_err(|e| e.to_string())?;
-        for (word, of) in &names {
+        for (word, of) in beside.iter().filter(|(_, of)| !of.is_empty()) {
             st.execute(params![word, of.join(", ")])
                 .map_err(|e| e.to_string())?;
         }
@@ -258,7 +324,24 @@ pub fn build(gtsy: &Path, out: &Path) -> Result<usize, String> {
     tx.commit().map_err(|e| e.to_string())?;
     db.execute_batch("INSERT INTO fts(fts) VALUES ('optimize')")
         .map_err(|e| e.to_string())?;
+    drop(db);
+    // On the disk before it takes the old one's place: SQLite was told not to wait for that.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(out)
+        .and_then(|f| f.sync_all())
+        .map_err(|e| e.to_string())?;
     Ok(n)
+}
+
+/// Puts a built index in the place of the old one (closed by then: Windows does not rename a file
+/// SQLite has open) and opens it. `new` is gone afterwards either way.
+pub fn put_in_place(new: &Path, path: &Path) -> Result<Engine, String> {
+    if let Err(e) = std::fs::rename(new, path) {
+        let _ = std::fs::remove_file(new);
+        return Err(e.to_string());
+    }
+    Engine::open(path).ok_or_else(|| "the new index does not open".into())
 }
 
 /// One word found, with the meaning that fits best.
@@ -275,7 +358,8 @@ pub struct Found {
 pub struct Doc {
     pub id: i64,
     pub word: String,
-    pub kind: String,
+    /// Its word types ([`kind_bit`]).
+    pub kinds: u8,
     pub text: String,
 }
 
@@ -317,33 +401,37 @@ impl Engine {
         crate::dict::shrink(&self.db);
     }
 
-    /// The FTS5 query of a description: each word's stem as a prefix, any of them.
+    /// The FTS5 query of a description: each word's stem as a prefix, any of them (the first
+    /// [`MOST_WORDS`]).
     fn match_query(query: &str) -> Option<String> {
         let mut seen = HashSet::new();
         let terms: Vec<String> = words(query)
             .iter()
             .map(|w| stem(w))
             .filter(|s| seen.insert(s.clone()))
+            .take(MOST_WORDS)
             .map(|s| format!("\"{}\"*", s.replace('"', "")))
             .collect();
         (!terms.is_empty()).then(|| terms.join(" OR "))
     }
 
     /// The words whose meanings share the most of the description's words, best first: BM25
-    /// over the meanings, an example weighing [`EXAMPLE_WEIGHT`]. `kind` keeps one word type.
-    pub fn search_words(&self, query: &str, kind: Option<&str>, limit: usize) -> Vec<Found> {
+    /// over the meanings, an example weighing [`EXAMPLE_WEIGHT`]. `kind` keeps one word type
+    /// (a place in [`KINDS`]).
+    pub fn search_words(&self, query: &str, kind: Option<usize>, limit: usize) -> Vec<Found> {
         let Some(q) = Engine::match_query(query) else {
             return Vec::new();
         };
         let sql = format!(
             "SELECT docs.word, docs.kind, docs.text, coalesce(names.names, '')
              FROM fts JOIN docs ON docs.id = fts.rowid LEFT JOIN names ON names.word = docs.word
-             WHERE fts MATCH ?1 AND (?2 IS NULL OR docs.kind = ?2)
+             WHERE fts MATCH ?1 AND (?2 = 0 OR docs.kinds & ?2)
              ORDER BY bm25(fts, 1.0, {EXAMPLE_WEIGHT}) LIMIT ?3"
         );
         let Ok(mut st) = self.db.prepare_cached(&sql) else {
             return Vec::new();
         };
+        let kind = kind.map_or(0, kind_bit);
         let rows = st.query_map(params![q, kind, (limit * 8) as i64], found);
         best_per_word(rows.into_iter().flatten().flatten(), limit)
     }
@@ -365,13 +453,13 @@ impl Engine {
     pub fn docs(&self) -> Result<Vec<Doc>, String> {
         let mut st = self
             .db
-            .prepare("SELECT id, word, kind, text FROM docs ORDER BY id")
+            .prepare("SELECT id, word, kinds, text FROM docs ORDER BY id")
             .map_err(|e| e.to_string())?;
         st.query_map([], |r| {
             Ok(Doc {
                 id: r.get(0)?,
                 word: r.get(1)?,
-                kind: r.get(2)?,
+                kinds: r.get(2)?,
                 text: r.get(3)?,
             })
         })

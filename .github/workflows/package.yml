@@ -32,7 +32,7 @@ env:
 
 jobs:
   appimage:
-    if: ${{ !startsWith(github.event.release.tag_name || '', 'anlamdan-') }}
+    if: ${{ !startsWith(github.event.release.tag_name || inputs.tag || '', 'anlamdan-') }}
     # The oldest Ubuntu runner: the binary links the glibc it is built on, so older is wider.
     runs-on: ubuntu-22.04
     timeout-minutes: 60
@@ -83,7 +83,7 @@ jobs:
           if-no-files-found: error
 
   dmg:
-    if: ${{ !startsWith(github.event.release.tag_name || '', 'anlamdan-') }}
+    if: ${{ !startsWith(github.event.release.tag_name || inputs.tag || '', 'anlamdan-') }}
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -104,7 +104,7 @@ jobs:
           if-no-files-found: error
 
   setup:
-    if: ${{ !startsWith(github.event.release.tag_name || '', 'anlamdan-') }}
+    if: ${{ !startsWith(github.event.release.tag_name || inputs.tag || '', 'anlamdan-') }}
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
@@ -132,7 +132,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: ${{ !startsWith(github.event.release.tag_name || '', 'anlamdan-') && (github.event_name == 'release' || inputs.tag != '') }}
+    if: ${{ !startsWith(github.event.release.tag_name || inputs.tag || '', 'anlamdan-') && (github.event_name == 'release' || inputs.tag != '') }}
     needs: [appimage, dmg, setup]
     runs-on: ubuntu-22.04
     timeout-minutes: 15

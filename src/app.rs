@@ -274,6 +274,8 @@ pub struct Sozluk {
     pub reverse_results: Vec<reverse::Found>,
     pub reverse: Option<reverse::Engine>,
     pub reverse_state: ReverseState,
+    /// What the dictionary's worker said last, while the index is built from the old file.
+    dict_held: Option<download::Event>,
     pub meaning: reverse_tab::Meaning,
     /// Settings is to scroll to the meaning model's card when it is next drawn.
     pub show_model: bool,
@@ -544,6 +546,7 @@ impl Sozluk {
             reverse_results: Vec::new(),
             reverse: None,
             reverse_state: ReverseState::Idle,
+            dict_held: None,
             meaning: Default::default(),
             show_model: false,
             hits: Vec::new(),
@@ -641,7 +644,7 @@ impl Sozluk {
                 self.set_focus(None);
             }
             if t == Tab::Reverse {
-                self.ensure_reverse();
+                self.open_reverse();
             }
             if t == Tab::Database {
                 self.refresh_counts();
@@ -801,8 +804,17 @@ impl Sozluk {
     }
 
     /// What the offline dictionary's worker said. A checked download is put in place at once:
-    /// the database is closed, swapped and opened again.
+    /// the database is closed, swapped and opened again. While the reverse search's index is
+    /// built from it that waits ([`Self::reverse_built`]): Windows does not rename an open file.
     fn dict_event(&mut self, cx: &mut Cx<'_, Msg>, e: download::Event) {
+        let ends = matches!(
+            e,
+            download::Event::Ready(_) | download::Event::UpToDate(_) | download::Event::Failed(_)
+        );
+        if ends && self.reverse_state == ReverseState::Building {
+            self.dict_held = Some(e);
+            return;
+        }
         match &e {
             download::Event::Ready(_) => {
                 // Windows does not rename a file SQLite has open.
@@ -834,11 +846,13 @@ impl Sozluk {
                     }
                 }
                 self.maybe_ozel_check(cx);
+                self.reverse_source_changed();
                 cx.request_redraw_all();
                 return;
             }
             download::Event::UpToDate(_) => {
                 if self.reload_extras() {
+                    self.reverse_source_changed();
                     self.refresh_notes();
                     self.page_epoch += 1;
                 }
@@ -849,6 +863,7 @@ impl Sozluk {
                 self.dict_busy = false;
                 // The small databases are fetched even when the dictionary is not.
                 if self.reload_extras() {
+                    self.reverse_source_changed();
                     self.refresh_notes();
                     self.page_epoch += 1;
                 }
@@ -1663,7 +1678,10 @@ impl Sozluk {
                 self.set_check_text(&t);
             }
             Field::Name => {}
-            Field::Reverse => self.reverse_query(),
+            Field::Reverse => {
+                self.scroll[Tab::Reverse.index()] = 0.0;
+                self.reverse_query();
+            }
         }
     }
 
@@ -1921,6 +1939,7 @@ impl Sozluk {
             Hit::ReverseField => self.set_focus(Some(Field::Reverse)),
             Hit::ReverseKind(k) => {
                 self.reverse_kind = if self.reverse_kind == k { None } else { k };
+                self.scroll[Tab::Reverse.index()] = 0.0;
                 self.reverse_query();
             }
             Hit::ModelGet(size) => self.get_model(size),
@@ -2382,6 +2401,11 @@ impl Sozluk {
                     (Field::Name, KeyName::Enter) if !m.ctrl && !m.alt => self.save_name(cx),
                     (Field::Name, KeyName::Escape) => self.clear_name_editor(),
                     (Field::Check | Field::Reverse, KeyName::Escape) => self.set_focus(None),
+                    // The results are under a field of one line.
+                    (Field::Reverse, KeyName::PageDown) => self.scroll_by(self.view_h * 0.85),
+                    (Field::Reverse, KeyName::PageUp) => self.scroll_by(-self.view_h * 0.85),
+                    (Field::Reverse, KeyName::Down) => self.scroll_by(60.0),
+                    (Field::Reverse, KeyName::Up) => self.scroll_by(-60.0),
                     (Field::Reverse, KeyName::Enter) if !m.ctrl && !m.alt => {
                         if let Some(f) = self.reverse_results.first() {
                             let w = f.word.clone();
@@ -3311,6 +3335,8 @@ impl App for Sozluk {
     }
 
     fn draw(&mut self, cx: &mut Cx<'_, Msg>, p: &mut mdshared_ui::gfx::Painter, _damage: Rect) {
+        // Back on screen, with a question the model was stopped at.
+        self.reverse_resume();
         crate::draw::frame(self, cx, p);
         if std::mem::take(&mut self.take_demo_shot)
             && let Some(path) = &self.demo_shot

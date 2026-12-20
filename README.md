@@ -257,7 +257,7 @@ on sonuçta şu kadar kez çıktı (ayrıntılar:
 Linux ve macOS'ta indirme yaklaşık 6 MB daha büyüktür. Intel işlemcili Mac'lerde model çalışmaz;
 Apple silikonlu olanlarda macOS 14 ya da daha yenisi gerekir.
 Windows'ta Microsoft Visual C++ 2015-2022 x64 çalışma zamanının güncel bir sürümü gerekir; yoksa
-sekme bunu söyler ve sözcüklerle arar. Model sekme açılınca yüklenir ve yaklaşık 250 MB
+sekme bunu söyler ve sözcüklerle arar. Model sekme açılınca yüklenir ve 250-300 MB
 bellek kullanır; üç dakika kullanılmayınca ya da
 pencere gizlenince bellekten çıkar. Dosyalar bu deponun `anlamdan-1` sürümündedir;
 `tools/build-reverse-model.py` yapar, program yalnızca içine yazılı SHA-256 sağlamasına uyanı kabul

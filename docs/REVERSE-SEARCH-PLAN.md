@@ -53,8 +53,8 @@ measured. First released in 0.13.0.
 - **Worker** (`src/reverse/worker.rs`): one thread holds the model. It gives each meaning of the
   index its vector from the pack, else from an earlier run (`.extra`), else from the model, a few at
   a time between searches. A search is a dot product over all meanings. It ends after three minutes
-  without a search and when the window goes out of sight. Loaded, it takes about 245 MB of memory
-  (Linux, 2026-12-20).
+  without a search and when the window goes out of sight. Loaded, it takes 245 to 290 MB of memory
+  (two Linux machines, 2026-12-20).
 - The library is checked against its SHA-256 before each load. On Windows the Visual C++ runtime's
   version is looked at first: ONNX Runtime ends the process with one older than 14.40. On a Mac the
   library needs macOS 14. Both are looked at before a download too.

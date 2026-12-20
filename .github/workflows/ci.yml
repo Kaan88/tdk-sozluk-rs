@@ -121,6 +121,14 @@ jobs:
           start --tab settings
           shot settings
           stop
+          start --tab reverse --compact
+          shot reverse
+          stop
+          # The app writes these itself and closes.
+          for lang in tr en; do
+            target/debug/sozluk --demo --theme light --compact --lang $lang \
+              --demo-action model-card --demo-shot shots/model-card-$lang.png
+          done
       - uses: actions/upload-artifact@v7
         if: always()
         with:

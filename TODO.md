@@ -28,7 +28,8 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
 ## Açılışta başlatma / Start at login
 
 - The "Oturum açılınca başlat" / "Start at sign-in" switch (Settings › Tepsi) is built on
-  toolkit `mdshared_app::autostart` (#326, merged); pinned to toolkit main `1855f9c`. #326's
+  toolkit `mdshared_app::autostart` (#326, merged); pinned to toolkit main `1641f1e` (2026-12-20; the
+  autostart module did not change since `1855f9c`). #326's
   only change after the head first used (`7fb58a23`) is internal: entries are written with mode
   0644 and flushed, as launchd requires. The API is the same.
 - Consider the toolkit's `single_local` (also from #326) for the Linux and macOS single

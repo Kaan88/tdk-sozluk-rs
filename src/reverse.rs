@@ -1,4 +1,4 @@
-//! Reverse search ("Ters arama"): the words whose meaning a description fits, for a word one
+//! Reverse search (the "Anlamdan bul" / "By meaning" tab): the words whose meaning a description fits, for a word one
 //! cannot bring to mind ("korkmak açık yer" → `agorafobi`).
 //!
 //! Two rankings are merged ([`merge`], reciprocal rank fusion):

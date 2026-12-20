@@ -2592,8 +2592,8 @@ fn draw_reverse(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) -> 
     let note = match &s.reverse_state {
         ReverseState::NoDictionary => Some(
             tl(
-                "Ters arama çevrim dışı sözlükten yapılır. Ayarlar'dan indirin.",
-                "Reverse search works from the offline dictionary. Download it in Settings.",
+                "Anlamdan bulma çevrim dışı sözlükten yapılır. Ayarlar'dan indirin.",
+                "Finding by meaning works from the offline dictionary. Download it in Settings.",
             )
             .to_string(),
         ),

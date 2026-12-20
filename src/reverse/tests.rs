@@ -328,16 +328,34 @@ fn bench_reverse() {
         size >> 20
     );
     let e = Engine::open(&out).unwrap();
+    let show = |got: &[Found]| {
+        let first: Vec<&str> = got.iter().take(10).map(|f| f.word.as_str()).collect();
+        println!("      {}", first.join(" | "));
+    };
+    // Descriptions in words of their own, not the dictionary's.
     let queries = [
         "açık yerde duyulan korku",
         "kemik içindeki yumuşak doku",
         "su",
         "denizde yaşayan büyük memeli hayvan",
+        "kitap okumayı çok seven kişi",
+        "yağmurdan sonra gökyüzünde çıkan renkli kuşak",
+        "başkasının acısına üzülmek",
+        "uyuyamama hastalığı",
+        "parasını harcamayı sevmeyen kimse",
+        "yıldızları inceleyen bilim insanı",
+        "eşi ölmüş kadın",
+        "aynı anlama gelen sözcük",
+        "gece uyurken gezen",
+        "bir işi sürekli ertelemek",
+        "kendini beğenmiş",
+        "iki ülke arasındaki çizgi",
     ];
     for q in queries {
         let t = Instant::now();
         let got = e.search_words(q, None, 30);
         println!("words {q:?}: {} in {:?}", got.len(), t.elapsed());
+        show(&got);
     }
     if let Ok(v) = std::env::var("SOZLUK_BENCH_VECTORS") {
         let t = Instant::now();
@@ -354,6 +372,7 @@ fn bench_reverse() {
             let t = Instant::now();
             let got = search(&e, Some(&sem), q, None, 30);
             println!("both {q:?}: {} in {:?}", got.len(), t.elapsed());
+            show(&got);
         }
     }
 }

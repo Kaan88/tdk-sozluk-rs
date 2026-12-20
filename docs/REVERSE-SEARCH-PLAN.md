@@ -1,4 +1,4 @@
-# Ters arama / Reverse search: plan
+# Anlamdan bul / Reverse search: plan
 
 The owner's idea (2026-12-20): a tab to find a word one cannot bring to mind, from a description
 of its meaning ("açık yerde duyulan korku" → `agorafobi`). This file is the plan and the record of
@@ -13,6 +13,8 @@ progress; it is updated with each commit on the branch `claude/sozluk-reverse-se
   download of model plus precomputed meaning vectors, checked by SHA-256, hosted as GitHub
   release assets like the updates. Settings shows a picker, the size on disk and a Remove button.
   New or changed TDK meanings get vectors embedded locally as they arrive.
+- **Runtime** (2026-12-20): ONNX Runtime, downloaded with each transformer model (10–20 MB more per
+  model), not candle built in: the installer grows by about 2 MB only.
 - **Unloading**: the model is unloaded when the window is minimised and after a short idle
   timeout. Reverse search is not used from the lookup shortcut, so a reload after it is fine.
 - Order: toolkit move → gtsy work (PR #44) → hybrid reverse search (this branch) → opt-in model
@@ -52,8 +54,7 @@ progress; it is updated with each commit on the branch `claude/sozluk-reverse-se
 
 - A small (multilingual-e5-small int8, about 120 MB) and a large one (e5-base or bge-m3 class),
   each one download: the model and its meaning vectors, made by a tool on the owner's PC.
-- Runs in process (ONNX runtime or candle; to decide by size and build cost on the three
-  systems). The query is embedded by the model; meanings TDK added since the vectors were made
+- Runs in process on ONNX Runtime, a library downloaded with the model and loaded at run time. The query is embedded by the model; meanings TDK added since the vectors were made
   are embedded locally as they arrive.
 - Unloaded when minimised and after an idle timeout (2–5 min).
 
@@ -64,7 +65,7 @@ Step 3, hybrid reverse search:
 - [x] `src/reverse.rs`: index build from `gtsy.sqlite`, FTS5 search with F5 stems and word type
       filter, vectors file reader, meaning vectors, reciprocal rank fusion; tests with real
       fixtures and written entries.
-- [x] Tab "Tersine" / "Reverse" (Ctrl+4; Settings moves to Ctrl+5): the field (wired as the
+- [x] Tab "Anlamdan bul" / "By meaning" (Ctrl+4; first called "Tersine" / "Reverse"; Settings moves to Ctrl+5): the field (wired as the
       check field: `FieldInput`, edit menu, drag), the word type control, the results (a click or
       Enter opens the word), notes while the index is built or the vectors load.
 - [x] `tools/build-reverse-vectors.py`: model2vec model → `reverse-vectors.bin`, with the

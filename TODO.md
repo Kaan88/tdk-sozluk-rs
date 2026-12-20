@@ -187,15 +187,9 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
 - TDK `/gts`'yi kaldırdı (sahibi, 2026-12-20: "gtsy replaced gts completely"). Sunucudaki
   `/gts` taraması (`replaced.sqlite` ve `history.sqlite`'ı besleyen) bu depoda değil, tarama
   deposunda; orada `/gts-yeni`'ye geçmeli. Eski ayrıştırıcı kurulu `replaced.sqlite`'lar için
-  kalır. TDK'nin canlı listesi ve sunucunun `status.json`'ı bu oturumun makinesinden
-  açılamadı: yeni madde sayısı ve `gtsy.words` görülmedi; gömülü liste
-  (`tools/refresh-headwords.py`) sahibinin makinesinde yenilenmeli. / TDK removed `/gts`
-  (owner, 2026-12-20). The server's `/gts` crawl (which feeds `replaced.sqlite` and
-  `history.sqlite`) lives in the crawl repository, not here, and must move to `/gts-yeni` there.
-  The old parser stays for installed `replaced.sqlite` files. TDK's live list and the server's
-  `status.json` could not be reached from this session's machine: the new entry count and
-  `gtsy.words` were not seen; the built-in list (`tools/refresh-headwords.py`) is to be refreshed
-  on the owner's machine.
+  kalır. / TDK removed `/gts` (owner, 2026-12-20). The server's `/gts` crawl (which feeds
+  `replaced.sqlite` and `history.sqlite`) lives in the crawl repository, not here, and must move
+  to `/gts-yeni` there. The old parser stays for installed `replaced.sqlite` files.
 - Doğrulanmadı: `heceleme` ve `fonemik`'in gerçek değerleri. / Unverified: the real values of
   `heceleme` and `fonemik`.
 

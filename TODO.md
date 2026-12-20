@@ -193,6 +193,16 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
 - Doğrulanmadı: `heceleme` ve `fonemik`'in gerçek değerleri. / Unverified: the real values of
   `heceleme` and `fonemik`.
 
+## Anlam modeli / Meaning model
+
+- İndirme ve arama GitHub'ın Windows, Linux ve macOS koşucularında denendi (`ci` iş akışının
+  `anlamdan` işi, elle), bir kişinin bilgisayarında denenmedi. / Downloading and searching are tried on
+  GitHub's Windows, Linux and macOS runners (the `anlamdan` job of `ci`, run by hand), not yet on
+  a person's computer.
+- Sözlük değiştikçe yeni anlamların vektörleri bilgisayarda yapılır; çok biriktiğinde modeller yeniden
+  üretilip `anlamdan-2` olarak yayımlanabilir. / As the dictionary changes the vectors of new meanings
+  are made on the computer; when many have gathered, the models can be made again as `anlamdan-2`.
+
 ## Belki / Maybe
 
 - Sıkışık görünümden "Alt yazı için" içeriği (eş ve karşıt anlamlı yongaları, harf farklarıyla)

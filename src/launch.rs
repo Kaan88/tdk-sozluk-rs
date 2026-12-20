@@ -7,10 +7,11 @@ use crate::theme::Mode;
 
 /// What a command line asks for: `--demo` (settings untouched), `--demo-switch`,
 /// `--demo-lookup-key` (with `--demo`: the Ctrl+Alt+K shortcut on), `--word W`,
-/// `--tab lookup|check|pinned|database`, `--check TEXT`, `--search Q`, `--theme
-/// system|light|dark`, `--lang tr|en`, `--full`, `--compact`, `--scroll
+/// `--tab lookup|check|pinned|reverse|database`, `--check TEXT`, `--search Q`, `--reverse
+/// DESCRIPTION`, `--theme system|light|dark`, `--lang tr|en`, `--full`, `--compact`, `--scroll
 /// PIXELS`, `--demo-action scope:<dict id>` (that dictionary's own page, switched on for the
-/// run) or `open-<dict id>` (its row open under the entry, scrolled into view), and
+/// run), `open-<dict id>` (its row open under the entry, scrolled into view) or `model-card` (the
+/// meaning model's card in Settings), and
 /// `--update-failed` (added by the Windows setup when an update did not finish), and `--tray`
 /// (the start-at-sign-in entry's: the window starts hidden in the tray). Anything else is
 /// ignored.
@@ -34,6 +35,8 @@ pub struct Launch {
     pub check: Option<String>,
     pub tab: Option<Tab>,
     pub search: Option<String>,
+    /// A description for the reverse search (`--reverse`), which shows its tab.
+    pub reverse: Option<String>,
     /// How far down the page of the tab shown is scrolled, in pixels (for screenshots).
     pub scroll: Option<u32>,
     /// The setup program that was started for an update did not finish.
@@ -76,10 +79,12 @@ impl Launch {
             tab: arg("--tab").map(|t| match t.as_str() {
                 "check" => Tab::Check,
                 "pinned" => Tab::Pinned,
+                "reverse" => Tab::Reverse,
                 "database" | "settings" => Tab::Database,
                 _ => Tab::Lookup,
             }),
             search: arg("--search"),
+            reverse: arg("--reverse"),
             scroll: arg("--scroll")
                 .and_then(|v| v.parse::<f32>().ok())
                 .map(|y| y.max(0.0) as u32),

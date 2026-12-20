@@ -36,7 +36,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --release --locked --all-targets -- -D warnings
       - run: cargo test --release --locked --no-fail-fast
-      - run: python -I -m py_compile tools/tdk-crawl.py tools/refresh-headwords.py tools/make_icon.py tools/build-history.py tools/history-gate.py tools/history_legacy.py
+      - run: python -I -m py_compile tools/tdk-crawl.py tools/refresh-headwords.py tools/build-reverse-model.py tools/make_icon.py tools/build-history.py tools/history-gate.py tools/history_legacy.py
       - run: python -I -X utf8 -m unittest discover -s tests -p "test_history_*.py" -v
 
   linux:
@@ -67,6 +67,57 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --release --locked --all-targets -- -D warnings
       - run: cargo test --release --locked --no-fail-fast
+
+  # Run by hand only: the dictionary and both meaning models downloaded as the app does it, and the
+  # models run, on each system.
+  anlamdan:
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      # The test is of the models, not of the optimiser.
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake pkg-config fonts-dejavu-core libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Windows) export SOZLUK_TEST_DATA="$LOCALAPPDATA/sozluk" ;;
+            macOS) export SOZLUK_TEST_DATA="$HOME/Library/Application Support/sozluk" ;;
+          esac
+          cargo test --release --locked the_published_models_download_and_search -- --ignored --nocapture
+      # The app itself with the medium model: the tab's answers, and the card in Settings.
+      - if: runner.os != 'Linux'
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          mkdir shots
+          cargo build --release --locked
+          shot() {
+            target/release/sozluk --demo --theme light --compact --demo-shot "shots/$1.png" "${@:2}"
+            test -s "shots/$1.png"
+          }
+          shot anlamdan --reverse "açık yerde duyulan korku"
+          shot anlamdan-2 --reverse "kitap okumayı çok seven kişi"
+          shot kart --demo-action model-card
+      - if: runner.os != 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: anlamdan-${{ runner.os }}
+          path: shots
 
   # Only when run by hand (`gh workflow run ci.yml --ref <branch>`): starts the app on a macOS
   # runner and takes pictures of the screen, as there is no Mac to look at it on. Full screen,
@@ -121,6 +172,14 @@ jobs:
           start --tab settings
           shot settings
           stop
+          start --tab reverse --compact
+          shot reverse
+          stop
+          # The app writes these itself and closes.
+          for lang in tr en; do
+            target/debug/sozluk --demo --theme light --compact --lang $lang \
+              --demo-action model-card --demo-shot shots/model-card-$lang.png
+          done
       - uses: actions/upload-artifact@v7
         if: always()
         with:

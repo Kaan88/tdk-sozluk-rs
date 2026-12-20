@@ -91,6 +91,30 @@ Step 4, opt-in models:
 - [ ] Local embedding of new meanings; vectors file per model.
 - [ ] Tool to make each model's download; the owner publishes the release assets.
 
+## Measured on the real dictionary (2026-12-20)
+
+112,364 meanings (`gtsy.sqlite` of 2026-12-18), 55 descriptions in everyday words with the headwords
+that answer them; a Python port of the ranking, not the app itself. How many have an answer in
+the first 5 and 10 results:
+
+| Ranking | Top 5 | Top 10 | Model file |
+|---|---|---|---|
+| Keywords | 16 | 20 | none |
+| Keywords + static vectors (this branch) | 19 | 24 | 28 MB |
+| multilingual-e5-small, int8 | 23 | 30 | 113 MB |
+| multilingual-e5-small | 26 | 31 | 448 MB |
+| multilingual-e5-base | 35 | 37 | 1,058 MB |
+| bge-m3 | 27 | 34 | 2,162 MB |
+
+- The equal-weight merge with the keywords takes a transformer's gain away (first 30
+  descriptions, top 10: e5-small 18 → 12, e5-base 21 → 11). Keywords at 0.15 to 0.3 of the weight
+  do not help either. With a transformer, use its ranking alone.
+- bge-m3 is twice the size of e5-base and not better here. An int8 e5-base is not tried yet.
+- Meaning vectors kept as signed bytes lose little. Putting the headword or the names that point to
+  it before the meaning does not help.
+- `agorafobi` has no meaning of its own in TDK's data: it points to `alan korkusu`, so it can never
+  be a result (12,478 headwords are pointed to like this). Show such names beside the result.
+
 ## Progress log
 
 - 2026-12-20: engine and tab built and tested; tab seen on screen; measured on a synthetic full

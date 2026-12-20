@@ -261,6 +261,46 @@ fn bench_reverse() {
     }
 }
 
+/// What a person's copy does, from nothing: the dictionary and then each model are downloaded by the
+/// app's own code, and the model searched with; the second model takes the first one's place. Uses
+/// the network (the `anlamdan` job of `ci.yml`, run by hand).
+#[test]
+#[ignore = "downloads the dictionary and both models"]
+fn the_published_models_download_and_search() {
+    use std::sync::atomic::AtomicBool;
+    let data = temp("published");
+    let said = std::cell::RefCell::new(None);
+    crate::download::run(&data, &|e| {
+        *said.borrow_mut() = Some(e);
+        true
+    })
+    .unwrap();
+    println!("dictionary: {:?}", said.borrow());
+    crate::download::install_extra_pending(&data, &crate::download::GTSY);
+    let out = data.join(FILE);
+    let n = build(&data.join("gtsy.sqlite"), &out).unwrap();
+    println!("{n} meanings");
+    for (size, s) in files::SIZES.iter().enumerate() {
+        let last = std::cell::RefCell::new(None);
+        let t = std::time::Instant::now();
+        files::run(&data, size, &AtomicBool::new(true), &|e| {
+            *last.borrow_mut() = Some(e);
+            true
+        });
+        assert_eq!(*last.borrow(), Some(files::Event::Done), "{}", s.key);
+        println!("{} downloaded in {:?}", s.key, t.elapsed());
+        files::clean(&data);
+        let with = files::installed(&data).expect("the model just downloaded");
+        assert_eq!(with.size, size);
+        bench_model(&out, with);
+        let kept = std::fs::read_dir(files::dir(&data)).unwrap().count();
+        assert!((4..=5).contains(&kept), "{kept} files");
+    }
+    files::remove(&data).unwrap();
+    assert!(files::installed(&data).is_none());
+    let _ = std::fs::remove_dir_all(&data);
+}
+
 fn bench_model(index: &Path, with: files::Installed) {
     use std::time::{Duration, Instant};
     let e = Engine::open(index).unwrap();
@@ -270,7 +310,10 @@ fn bench_model(index: &Path, with: files::Installed) {
         let _ = tx.send(s);
     });
     let wait = Duration::from_secs(300);
-    assert!(matches!(rx.recv_timeout(wait), Ok(worker::Said::Ready)));
+    match rx.recv_timeout(wait) {
+        Ok(worker::Said::Ready) => {}
+        other => panic!("the model did not start: {other:?}"),
+    }
     println!("model ready in {:?}", t.elapsed());
     // Descriptions in words of their own, not the dictionary's, and the words that fit.
     let queries: Vec<(&str, Vec<&str>)> = include_str!("../../tests/fixtures/anlamdan.tsv")
@@ -282,8 +325,13 @@ fn bench_model(index: &Path, with: files::Installed) {
     for (id, (q, want)) in (1..).zip(&queries) {
         let t = Instant::now();
         assert!(brain.ask(id, q, None, 30));
-        let Ok(worker::Said::Found(got, ids)) = rx.recv_timeout(wait) else {
-            panic!("no answer to {q:?}");
+        let (got, ids) = loop {
+            match rx.recv_timeout(wait) {
+                Ok(worker::Said::Found(got, ids)) => break (got, ids),
+                // Meanings newer than the pack have their vectors now.
+                Ok(worker::Said::Ready) => {}
+                other => panic!("no answer to {q:?}: {other:?}"),
+            }
         };
         let took = t.elapsed();
         assert_eq!(got, id);

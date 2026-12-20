@@ -2632,6 +2632,9 @@ fn draw_reverse(s: &mut Sozluk, g: &mut Pg<'_>, p: &mut Painter, page: Rect) -> 
         ) + 12.0;
     }
 
+    if s.reverse_state == ReverseState::NoDictionary {
+        return y - page.y;
+    }
     if s.reverse_field.text().trim().is_empty() {
         let n = s.reverse.as_ref().map_or(0, |e| e.meanings as u64);
         let how = if s.meaning.installed.is_some() && s.meaning.failed.is_none() {

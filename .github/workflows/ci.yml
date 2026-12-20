@@ -68,6 +68,28 @@ jobs:
       - run: cargo clippy --release --locked --all-targets -- -D warnings
       - run: cargo test --release --locked --no-fail-fast
 
+  # Run by hand only: the dictionary and both meaning models downloaded as the app does it, and the
+  # models run, on each system.
+  anlamdan:
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake pkg-config fonts-dejavu-core libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --release --locked the_published_models_download_and_search -- --ignored --nocapture
+
   # Only when run by hand (`gh workflow run ci.yml --ref <branch>`): starts the app on a macOS
   # runner and takes pictures of the screen, as there is no Mac to look at it on. Full screen,
   # leaving it and the narrowest window are asked for through System Events, the way the green

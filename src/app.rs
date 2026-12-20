@@ -290,6 +290,11 @@ pub struct Sozluk {
     pub dict: Option<download::Event>,
     pub dict_busy: bool,
     pub dict_installed: Option<download::Snapshot>,
+    /// How many words the server's crawl covers, as recorded with the installed dictionary.
+    pub crawl_words: Option<u64>,
+    /// The offline dictionary file the index last took headwords from (path, size, time), so
+    /// they are read again only when it changes.
+    headwords_from: Option<(PathBuf, u64, Option<std::time::SystemTime>)>,
     /// The tray icon: there only while a tray switch is on or the window is in the tray.
     tray: Option<Tray>,
     /// The window is hidden to the tray.
@@ -523,6 +528,8 @@ impl Sozluk {
             dict: None,
             dict_busy: false,
             dict_installed: None,
+            crawl_words: None,
+            headwords_from: None,
             tray: None,
             in_tray: false,
             tray_unavailable: cfg!(not(any(windows, target_os = "linux", target_os = "macos"))),
@@ -660,6 +667,35 @@ impl Sozluk {
         self.counts = self.store.crawl_counts();
         self.cache_n = self.store.cache_count();
         self.dict_installed = self.data_dir.as_deref().and_then(download::installed);
+        self.crawl_words = self
+            .data_dir
+            .as_deref()
+            .and_then(download::gtsy_installed)
+            .and_then(|g| g.words);
+        self.refresh_headwords();
+    }
+
+    /// Takes the headwords TDK added since the built-in list (those the offline dictionary has
+    /// entries for), when the dictionary file is another than last time.
+    fn refresh_headwords(&mut self) {
+        let from = self.store.crawl_file().map(|p| {
+            let m = std::fs::metadata(p).ok();
+            (
+                p.clone(),
+                m.as_ref().map_or(0, |m| m.len()),
+                m.and_then(|m| m.modified().ok()),
+            )
+        });
+        if from == self.headwords_from {
+            return;
+        }
+        self.headwords_from = from;
+        let found = self.store.found_words();
+        if self.ix.add_found(found) {
+            // Search and the check go by the index: ask them again.
+            self.results_for = String::new();
+            self.recheck();
+        }
     }
 
     fn dict_is_due(&self, missing: bool) -> bool {
@@ -2664,7 +2700,7 @@ impl App for Sozluk {
                 Some("live-fail") => {
                     self.prefs.live = true;
                     self.live_error = Some(
-                        "https://sozluk.gov.tr/gts?ara=x: Connection Failed: Connect error: A connection attempt failed because the connected party did not properly respond (os error 10060)".into(),
+                        "https://api.sozluk.gov.tr/gts-yeni?ara=x: Connection Failed: Connect error: A connection attempt failed because the connected party did not properly respond (os error 10060)".into(),
                     );
                 }
                 Some("scope-menu") => self.activate(cx, Hit::ScopeMenu),

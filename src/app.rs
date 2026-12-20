@@ -107,8 +107,8 @@ pub enum Hit {
     ReverseField,
     /// Keep the reverse search to one word type (an index of `reverse::KINDS`), or to none.
     ReverseKind(Option<usize>),
-    /// Download this size of the meaning model (an index of `reverse::files::SIZES`).
-    ModelGet(usize),
+    /// Download the meaning model.
+    ModelGet,
     ModelCancel,
     ModelRemove,
     /// Show the meaning model's card in Settings.
@@ -1942,7 +1942,7 @@ impl Sozluk {
                 self.scroll[Tab::Reverse.index()] = 0.0;
                 self.reverse_query();
             }
-            Hit::ModelGet(size) => self.get_model(size),
+            Hit::ModelGet => self.get_model(),
             Hit::ModelCancel => self.cancel_model(),
             Hit::ModelRemove => self.remove_model(cx),
             Hit::ModelCard => {

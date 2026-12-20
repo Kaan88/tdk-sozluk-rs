@@ -238,11 +238,13 @@ fiil, zarf, özel isim) daraltılabilir. Yalnızca başka bir sözcüğe gönder
 sözlükten yapılır: sekme ilk açıldığında ve sözlük her değiştiğinde Sözlük anlamların dizinini
 (`reverse.sqlite`, veri klasöründe) bir kez kurar (tam sözlükte birkaç saniye).
 
+![Anlamdan sekmesi: «kitap okumayı çok seven kişi» için sonuçlar](docs/screenshots/anlamdan.png)
+
 **Model olmadan** anlattığınız sözcükler anlamlarda aranır; sözcükler ilk beş harfleriyle, Türkçe
 harfler sadeleşerek eşleşir (`kemiklerin` → `kemik`).
 
-**Anlam modeliyle** başka sözcüklerle anlatılanlar da bulunur. **Ayarlar → Anlam modeli**'nden iki
-boydan biri indirilir, istenince silinir; kendiliğinden hiçbir şey indirilmez. Model bu bilgisayarda
+**Anlam modeliyle** başka sözcüklerle anlatılanlar da bulunur. Model **Ayarlar → Anlam
+modeli**'nden indirilir, istenince silinir; kendiliğinden hiçbir şey indirilmez. Model bu bilgisayarda
 çalışır, yazdıklarınız bir yere gönderilmez. 55 gündelik anlatımla yapılan denemede doğru sözcük ilk
 on sonuçta şu kadar kez çıktı (ayrıntılar:
 [docs/REVERSE-SEARCH-PLAN.md](docs/REVERSE-SEARCH-PLAN.md)):
@@ -250,8 +252,7 @@ on sonuçta şu kadar kez çıktı (ayrıntılar:
 | Arama | İlk onda | İndirme (Windows) | Diskte |
 |---|---|---|---|
 | Sözcüklerle | 20 / 55 | yok | yok |
-| Küçük model | 32 / 55 | 53 MB | 80 MB |
-| Orta model | 36 / 55 | 110 MB | 154 MB |
+| Modelle | 36 / 55 | 110 MB | 154 MB |
 
 Linux ve macOS'ta indirme yaklaşık 6 MB daha büyüktür. Intel işlemcili Mac'lerde model çalışmaz;
 Apple silikonlu olanlarda macOS 14 ya da daha yenisi gerekir.

@@ -57,8 +57,8 @@ pub struct Meaning {
     /// Why the model does not run. It is started again when the tab is next opened, or when it is
     /// downloaded again: words are searched meanwhile.
     pub failed: Option<String>,
-    /// The download: which size, what it last said, and the flag that stops it while it runs.
-    pub download: Option<(usize, files::Event)>,
+    /// The download: what it last said, and the flag that stops it while it runs.
+    pub download: Option<files::Event>,
     wanted: Option<Arc<AtomicBool>>,
 }
 
@@ -288,8 +288,8 @@ impl Sozluk {
         self.meaning.installed = self.data_dir.as_deref().and_then(files::installed);
     }
 
-    /// Downloads a size and makes it the one in use. Nothing in a `--demo` run.
-    pub fn get_model(&mut self, size: usize) {
+    /// Downloads the model. Nothing in a `--demo` run.
+    pub fn get_model(&mut self) {
         if self.meaning.busy() || crate::prefs::DEMO.load(Ordering::Relaxed) {
             return;
         }
@@ -297,14 +297,14 @@ impl Sozluk {
             return;
         };
         if let Err(why) = reverse::model::can_run() {
-            self.meaning.download = Some((size, files::Event::Failed(why)));
+            self.meaning.download = Some(files::Event::Failed(why));
             return;
         }
         let wanted = Arc::new(AtomicBool::new(true));
         self.meaning.wanted = Some(wanted.clone());
-        self.meaning.download = Some((size, files::Event::Progress(0, 0)));
+        self.meaning.download = Some(files::Event::Progress(0, 0));
         std::thread::spawn(move || {
-            files::run(&dir, size, &wanted, &|e| proxy.send(Msg::Model(e)));
+            files::run(&dir, &wanted, &|e| proxy.send(Msg::Model(e)));
         });
     }
 
@@ -321,7 +321,7 @@ impl Sozluk {
                 if matches!(e, files::Event::Failed(_)) {
                     self.meaning.wanted = None;
                 }
-                if let Some((_, last)) = &mut self.meaning.download {
+                if let Some(last) = &mut self.meaning.download {
                     *last = e;
                 }
             }
@@ -336,7 +336,7 @@ impl Sozluk {
                 self.meaning.failed = None;
                 self.find_model();
                 if let Some(dir) = &self.data_dir {
-                    // The size used until now.
+                    // What an older version used.
                     files::clean(dir);
                 }
                 self.toast(
@@ -349,7 +349,7 @@ impl Sozluk {
         cx.request_redraw_all();
     }
 
-    /// Deletes the model in use; words are searched from now on.
+    /// Deletes the model; words are searched from now on.
     pub fn remove_model(&mut self, cx: &mut Cx<'_, Msg>) {
         if self.meaning.busy() || crate::prefs::DEMO.load(Ordering::Relaxed) {
             return;
@@ -392,7 +392,6 @@ mod tests {
         m.stop();
         assert!(!m.lost);
         let with = Installed {
-            size: 0,
             library: path("a"),
             onnx: path("b"),
             pack: path("c"),

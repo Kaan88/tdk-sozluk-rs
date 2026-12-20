@@ -29,36 +29,18 @@ const RUNTIME: Option<File> = Some(File {
 )))]
 const RUNTIME: Option<File> = None;
 
-/// The models to choose from.
-pub const SIZES: [Size; 2] = [
-    Size {
-        key: "small",
-        onnx: File {
-            name: "anlamdan-small.onnx",
-            gz: 25_150_717,
-            size: 34_404_043,
-            sha256: "a5b55c33dd45cef84e9b279a847cfb4bd3c52d9786c60828f65cca52bfe98227",
-        },
-        pack: File {
-            name: "anlamdan-small.pack",
-            gz: 23_718_939,
-            size: 29_378_280,
-            sha256: "843b1797a57af94a8d606f55cdb57ff731a59dde19532b7689a333ea72726439",
-        },
+/// The model.
+pub const MODEL: Model = Model {
+    onnx: File {
+        name: "anlamdan-medium.onnx",
+        gz: 84_683_386,
+        size: 110_864_972,
+        sha256: "ddd2e7ab576a683bb3077bede1afe5d6a23f81569d17d8fd3c52acced4d7f11f",
     },
-    Size {
-        key: "medium",
-        onnx: File {
-            name: "anlamdan-medium.onnx",
-            gz: 84_683_386,
-            size: 110_864_972,
-            sha256: "ddd2e7ab576a683bb3077bede1afe5d6a23f81569d17d8fd3c52acced4d7f11f",
-        },
-        pack: File {
-            name: "anlamdan-medium.pack",
-            gz: 23_819_661,
-            size: 29_773_024,
-            sha256: "a293bfddd2d70ee11122a17d04bcbc3e9c537c1c8880520da2ac13510334be04",
-        },
+    pack: File {
+        name: "anlamdan-medium.pack",
+        gz: 23_819_661,
+        size: 29_773_024,
+        sha256: "a293bfddd2d70ee11122a17d04bcbc3e9c537c1c8880520da2ac13510334be04",
     },
-];
+};

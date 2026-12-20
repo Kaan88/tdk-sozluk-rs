@@ -1,21 +1,21 @@
 r"""Make the downloads of Sözlük's search by meaning: the model, its word pieces and the meanings' vectors, and ONNX Runtime.
 
-usage: python -X utf8 tools/build-reverse-model.py model SIZE --gtsy gtsy.sqlite --out DIR [--ozel ozel.sqlite] [--src DIR]
+usage: python -X utf8 tools/build-reverse-model.py model --gtsy gtsy.sqlite --out DIR [--ozel ozel.sqlite] [--src DIR]
        python -X utf8 tools/build-reverse-model.py runtime --out DIR
 
 Needs: pip install numpy onnx onnxruntime tokenizers sympy
 
-`model` (SIZE is small or medium) takes multilingual-e5-small or -base (MIT; pinned below) from Hugging Face, or from
---src/<size>/{model.onnx,tokenizer.json}, and writes to DIR
-  anlamdan-<size>.onnx.gz   the model with only the word pieces Turkish text needs (those of every meaning, example and
+`model` takes multilingual-e5-base (MIT; pinned below) from Hugging Face, or from --src/{model.onnx,tokenizer.json},
+and writes to DIR
+  anlamdan-medium.onnx.gz   the model with only the word pieces Turkish text needs (those of every meaning, example and
                             headword of gtsy.sqlite, and of ozel.sqlite when given, plus single characters: about 31,000
                             of 250,000; the table of them is most of the original's size), weights as signed bytes;
-  anlamdan-<size>.pack.gz   the word pieces with their scores, the projection to DIM numbers (principal components of
+  anlamdan-medium.pack.gz   the word pieces with their scores, the projection to DIM numbers (principal components of
                             the meanings' vectors), and the vector of every meaning by the hash of its text.
 `runtime` takes Microsoft's ONNX Runtime releases (MIT) and writes the one library of each system, gzip'd, and
   LICENSES.txt   docs/ANLAMDAN-LICENSES.md and ONNX Runtime's third-party notices, to be published beside the files.
 
-The file format is in src/reverse/model.rs (`Pack`). Each run prints the lines for the tables in src/reverse/files.rs
+The file format is in src/reverse/model.rs (`Pack`). Each run prints the lines for the table in src/reverse/files_table.rs
 (name, bytes of the download, bytes and SHA-256 of the unpacked file). The files go to a GitHub release of their own
 (a pre-release, so that it is never the latest one); the program names that release in `files.rs`.
 
@@ -24,10 +24,8 @@ model's own tokenizer on every meaning, and how near the stored vectors are to t
 """
 import gzip, hashlib, io, json, math, os, sqlite3, struct, sys, tarfile, time, unicodedata, urllib.request, zipfile, zlib
 
-MODELS = {
-    'small': ('intfloat/multilingual-e5-small', '614241f622f53c4eeff9890bdc4f31cfecc418b3'),
-    'medium': ('intfloat/multilingual-e5-base', 'd128750597153bb5987e10b1c3493a34e5a4502a'),
-}
+REPO, REV = 'intfloat/multilingual-e5-base', 'd128750597153bb5987e10b1c3493a34e5a4502a'
+NAME = 'anlamdan-medium'  # There was a small one too (docs/REVERSE-SEARCH-PLAN.md).
 DIM = 256
 ORT = '1.32.0'
 RUNTIMES = [  # (archive, its SHA-256 as GitHub gives it, the library in it, our name)
@@ -187,19 +185,17 @@ def fnv(text):
         h = ((h ^ b) * 0x100000001b3) & 0xffffffffffffffff
     return h
 
-def model(size, out):
+def model(out):
     import numpy as np, onnx
     from onnx import numpy_helper
     from onnxruntime.quantization import QuantType, quantize_dynamic
     from tokenizers import Tokenizer
-    repo, rev = MODELS[size]
-    src = opt('--src')
-    work = os.path.join(src or os.path.join(out, 'work'), size)
+    work = opt('--src') or os.path.join(out, 'work')
     os.makedirs(work, exist_ok=True)
     for name, remote in [('model.onnx', 'onnx/model.onnx'), ('tokenizer.json', 'tokenizer.json')]:
         p = os.path.join(work, name)
         if not os.path.exists(p):
-            data = get(f'https://huggingface.co/{repo}/resolve/{rev}/{remote}')
+            data = get(f'https://huggingface.co/{REPO}/resolve/{REV}/{remote}')
             with open(p, 'wb') as f:
                 f.write(data)
     meanings, texts = dictionary(opt('--gtsy'))
@@ -215,7 +211,7 @@ def model(size, out):
     cut, small = os.path.join(work, 'cut.onnx'), os.path.join(work, 'int8.onnx')
     onnx.save(m, cut)
     quantize_dynamic(cut, small, weight_type=QuantType.QInt8, per_channel=True, reduce_range=True)
-    write(out, f'anlamdan-{size}.onnx', open(small, 'rb').read())
+    write(out, f'{NAME}.onnx', open(small, 'rb').read())
 
     p = Pieces(pieces)
     embed = embedder(small)
@@ -240,7 +236,7 @@ def model(size, out):
     hashes = [fnv(meanings[i]) for i in order]
     assert len(set(hashes)) == len(hashes)
     b += struct.pack(f'<{len(hashes)}Q', *hashes) + scale[order].astype('<f4').tobytes() + rows[order].tobytes()
-    write(out, f'anlamdan-{size}.pack', bytes(b))
+    write(out, f'{NAME}.pack', bytes(b))
 
     back = {i: k for k, i in enumerate(ids)}
     differ = sum([back.get(i, 3) for i in e.ids][:MAX_PIECES] != s
@@ -274,8 +270,8 @@ def main():
     os.makedirs(out, exist_ok=True)
     if sys.argv[1] == 'runtime':
         runtime(out)
-    elif sys.argv[1] == 'model' and sys.argv[2:3] and sys.argv[2] in MODELS and opt('--gtsy'):
-        model(sys.argv[2], out)
+    elif sys.argv[1] == 'model' and opt('--gtsy'):
+        model(out)
     else:
         sys.exit(__doc__)
 

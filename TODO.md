@@ -196,12 +196,12 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
 ## Anlam modeli / Meaning model
 
 - İndirme ve arama GitHub'ın Windows, Linux ve macOS koşucularında denendi (`ci` iş akışının
-  `anlamdan` işi, elle), bir kişinin bilgisayarında denenmedi. / Downloading and searching are tried on
-  GitHub's Windows, Linux and macOS runners (the `anlamdan` job of `ci`, run by hand), not yet on
-  a person's computer.
-- Sözlük değiştikçe yeni anlamların vektörleri bilgisayarda yapılır; çok biriktiğinde modeller yeniden
+  `anlamdan` işi, elle), sahibi Windows'ta kullandı (2026-12-20); Linux'ta ve Mac'te bir kişi denemedi. / Downloading and searching are tried on
+  GitHub's Windows, Linux and macOS runners (the `anlamdan` job of `ci`, run by hand), and the owner has
+  used it on Windows (2026-12-20); nobody has yet on Linux or a Mac.
+- Sözlük değiştikçe yeni anlamların vektörleri bilgisayarda yapılır; çok biriktiğinde model yeniden
   üretilip `anlamdan-2` olarak yayımlanabilir. / As the dictionary changes the vectors of new meanings
-  are made on the computer; when many have gathered, the models can be made again as `anlamdan-2`.
+  are made on the computer; when many have gathered, the model can be made again as `anlamdan-2`.
 
 ## Belki / Maybe
 

@@ -1,23 +1,23 @@
 # Anlamdan / Reverse search: plan
 
 The owner's idea (2026-12-20): a tab to find a word one cannot bring to mind, from a description
-of its meaning ("açık yerde duyulan korku" → `agorafobi`). This file is the plan and the record of
-progress; it is updated with each commit on the branch `claude/sozluk-reverse-search`.
+of its meaning ("açık yerde duyulan korku" → `agorafobi`). This file is the design and what was
+measured. First released in 0.13.0.
 
 ## Decisions (the owner's)
 
 - **Models are opt-in downloads** ("Add it"): nothing is added to the installer. Only the keyword
-  search (SQLite FTS5) is built in. Settings shows the models, their sizes and a Delete button.
+  search (SQLite FTS5) is built in. Settings shows the model, its size and a Delete button.
   New or changed TDK meanings get vectors embedded locally as they arrive.
-- **Two models, small and medium, both compressed**; no large one and no static word vectors
+- **One model, the medium one, compressed.** There were two to choose from at first; the owner tried
+  both and dropped the small one (2026-12-20): it finds less, and saves 57 MB of download and little
+  time. What cannot run the one cannot run the other either. No large one and no static word vectors
   (first planned as a hybrid of keywords and static vectors; the measurements below ended that).
   With a model its ranking is used alone; keywords are for a copy without one.
 - **Pointer words** are shown beside the word they point to (`agorafobi` beside `alan korkusu`).
 - **Runtime**: ONNX Runtime, downloaded with the model, not candle built in.
 - **Unloading**: the model is unloaded when the window is out of sight and after a short idle
   time. Reverse search is not used from the lookup shortcut, so a reload after it is fine.
-- Order: toolkit move → gtsy work (PR #44) → hybrid reverse search (this branch) → opt-in model
-  downloads. No merge and no release without the owner's word.
 
 ## Design
 
@@ -43,9 +43,9 @@ progress; it is updated with each commit on the branch `claude/sozluk-reverse-se
 ### Meaning ranking (opt-in download)
 
 - `tools/build-reverse-model.py` makes the files of the GitHub pre-release `anlamdan-1` (never the
-  latest release: self-update reads that one): per model an `.onnx` and a `.pack`, and ONNX Runtime
+  latest release: self-update reads that one): the `.onnx` and the `.pack`, and ONNX Runtime
   for each system. `src/reverse/files_table.rs` holds their sizes and SHA-256.
-- **Model**: multilingual-e5-small or -base with only the word pieces Turkish text needs (about
+- **Model**: multilingual-e5-base with only the word pieces Turkish text needs (about
   31,500 of 250,000) and weights as signed bytes.
 - **Pack** (`Pack` in `src/reverse/model.rs`): the word pieces, a projection of the model's vectors
   to 256 numbers, and the vector of every meaning by the hash of its text. The app splits text
@@ -57,8 +57,8 @@ progress; it is updated with each commit on the branch `claude/sozluk-reverse-se
 - The library is checked against its SHA-256 before each load. On Windows the Visual C++ runtime's
   version is looked at first: ONNX Runtime ends the process with one older than 14.40. On a Mac the
   library needs macOS 14. Both are looked at before a download too.
-- One model at a time, in `anlamdan` in the data folder; the other size and older versions' files
-  are deleted when a download is done and at start.
+- The files are in `anlamdan` in the data folder; another version's are deleted when a download is
+  done and at start.
 
 ## Milestones
 
@@ -73,7 +73,8 @@ progress; it is updated with each commit on the branch `claude/sozluk-reverse-se
 - [x] The pre-release `anlamdan-1` is published (2026-12-20, with the owner's word). The download
       and both models are tried on GitHub's Windows, Linux and macOS runners: 32 and 36 of 55 on each,
       25 to 40 ms a search there.
-- [ ] Tried by a person on a real computer.
+- [x] Tried by the owner on a Windows PC (2026-12-20): better with vague descriptions than small.
+- [ ] Tried by a person on Linux or a Mac.
 
 ## Measured on the real dictionary (2026-12-20)
 
@@ -98,7 +99,7 @@ the first 5 and 10 results:
 - `agorafobi` has no meaning of its own in TDK's data: it points to `alan korkusu`, so it can never
   be a result (12,478 headwords are pointed to like this). Such names are shown beside the result.
 
-As shipped (word pieces cut, signed bytes per channel, vectors of 256 numbers as signed bytes):
+As published, of which only medium is used (word pieces cut, signed bytes per channel, vectors of 256 numbers as signed bytes):
 
 | Model | Top 5 | Top 10 | Model file | All of it, gzip'd, on Windows |
 |---|---|---|---|---|

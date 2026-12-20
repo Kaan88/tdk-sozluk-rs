@@ -408,13 +408,13 @@ fn bench_reverse() {
     }
 }
 
-/// What a person's copy does, from nothing: the dictionary and then each model are downloaded by the
-/// app's own code, and the model searched with; the second model takes the first one's place. Uses
-/// the network (the `anlamdan` job of `ci.yml`, run by hand). With `SOZLUK_TEST_DATA` it works in that
-/// folder and leaves the dictionary, the index and the second model there, for the app to be tried.
+/// What a person's copy does, from nothing: the dictionary and then the model are downloaded by the
+/// app's own code, and the model searched with. Uses the network (the `anlamdan` job of `ci.yml`,
+/// run by hand). With `SOZLUK_TEST_DATA` it works in that folder and leaves everything there, for
+/// the app to be tried.
 #[test]
-#[ignore = "downloads the dictionary and both models"]
-fn the_published_models_download_and_search() {
+#[ignore = "downloads the dictionary and the model"]
+fn the_published_model_downloads_and_searches() {
     use std::sync::atomic::AtomicBool;
     let keep = std::env::var_os("SOZLUK_TEST_DATA").map(PathBuf::from);
     let data = keep.clone().unwrap_or_else(|| temp("published"));
@@ -430,22 +430,21 @@ fn the_published_models_download_and_search() {
     let out = data.join(FILE);
     let n = build(&data.join("gtsy.sqlite"), &out).unwrap();
     println!("{n} meanings");
-    for (size, s) in files::SIZES.iter().enumerate() {
-        let last = std::cell::RefCell::new(None);
-        let t = std::time::Instant::now();
-        files::run(&data, size, &AtomicBool::new(true), &|e| {
-            *last.borrow_mut() = Some(e);
-            true
-        });
-        assert_eq!(*last.borrow(), Some(files::Event::Done), "{}", s.key);
-        println!("{} downloaded in {:?}", s.key, t.elapsed());
-        files::clean(&data);
-        let with = files::installed(&data).expect("the model just downloaded");
-        assert_eq!(with.size, size);
-        bench_model(&out, with);
-        let kept = std::fs::read_dir(files::dir(&data)).unwrap().count();
-        assert!((4..=5).contains(&kept), "{kept} files");
-    }
+    let last = std::cell::RefCell::new(None);
+    let t = std::time::Instant::now();
+    files::run(&data, &AtomicBool::new(true), &|e| {
+        *last.borrow_mut() = Some(e);
+        true
+    });
+    assert_eq!(*last.borrow(), Some(files::Event::Done));
+    println!("downloaded in {:?}", t.elapsed());
+    files::clean(&data);
+    bench_model(
+        &out,
+        files::installed(&data).expect("the model just downloaded"),
+    );
+    let kept = std::fs::read_dir(files::dir(&data)).unwrap().count();
+    assert!((4..=5).contains(&kept), "{kept} files");
     if keep.is_some() {
         return;
     }
@@ -454,10 +453,21 @@ fn the_published_models_download_and_search() {
     let _ = std::fs::remove_dir_all(&data);
 }
 
+/// This process's memory, in MB, where the system says it in a file.
+fn memory() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|l| l.starts_with("VmRSS:"))?;
+    line.split_whitespace()
+        .nth(1)?
+        .parse::<u64>()
+        .ok()
+        .map(|kb| kb / 1024)
+}
+
 fn bench_model(index: &Path, with: files::Installed) {
     use std::time::{Duration, Instant};
-    let size = with.size;
     let e = Engine::open(index).unwrap();
+    let before = memory();
     let t = Instant::now();
     let (tx, rx) = std::sync::mpsc::channel();
     let brain = worker::Brain::start(index.to_path_buf(), with, move |s| {
@@ -495,8 +505,12 @@ fn bench_model(index: &Path, with: files::Installed) {
         println!("{q}\t{}\t{took:?}", first.join(" | "));
     }
     println!("{hits} of {} in the first ten", queries.len());
-    // 32 (small) and 36 (medium) when the files were made.
-    assert!(hits >= [30, 34][size], "{hits}");
+    println!(
+        "memory: {before:?} MB without the model, {:?} with",
+        memory()
+    );
+    // 36 when the files were made.
+    assert!(hits >= 34, "{hits}");
     // Kept to verbs, which TDK does not call so.
     assert!(brain.ask(1000, "üzülüp gözyaşı dökmek", kind("fiil"), 30));
     let ids = loop {

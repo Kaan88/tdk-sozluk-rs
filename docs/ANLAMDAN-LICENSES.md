@@ -1,8 +1,8 @@
 # Anlam modelinin lisansları / Licences of the meaning model
 
-The files of the release `anlamdan-1`, which Sözlük downloads when a meaning model is chosen in Settings:
+The files of the release `anlamdan-1`, which Sözlük downloads when the meaning model is downloaded in Settings:
 
-- `anlamdan-small`, `anlamdan-medium`: made by `tools/build-reverse-model.py` from
+- `anlamdan-medium`, and `anlamdan-small`, which no version of Sözlük uses: made by `tools/build-reverse-model.py` from
   [intfloat/multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) and
   [intfloat/multilingual-e5-base](https://huggingface.co/intfloat/multilingual-e5-base) (MIT), with fewer word pieces
   and weights as signed bytes. The packs also hold vectors computed from the meanings of TDK's dictionary.

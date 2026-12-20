@@ -1,5 +1,5 @@
-//! The downloads of the search by meaning: a model with its pack (two sizes to choose from, one kept
-//! at a time) and the ONNX Runtime library that runs it. They are files of a GitHub release of their
+//! The downloads of the search by meaning: a model with its pack and the ONNX Runtime library that
+//! runs it. They are files of a GitHub release of their
 //! own ([`BASE`]), made by `tools/build-reverse-model.py`; the program holds each one's size and
 //! SHA-256, so nothing but those bytes is ever kept or loaded.
 //!
@@ -18,7 +18,7 @@ use crate::download::{Counting, partial_in_use, status_of, stream_unpack, user_a
 const BASE: &str = "https://github.com/Kaan88/tdk-sozluk-rs/releases/download/anlamdan-1";
 /// The whole of one download: the largest is about 90 MB, time for it at 13 KB/s.
 const DEADLINE: Duration = Duration::from_secs(2 * 60 * 60);
-/// Names the model in use, in [`dir`].
+/// There once the whole of a download is, and gone first when it is deleted; in [`dir`].
 const CHOSEN: &str = "model";
 
 /// One file: gzip'd in the release (`<name>.gz`, `gz` bytes), `size` bytes unpacked.
@@ -30,10 +30,9 @@ pub struct File {
     pub sha256: &'static str,
 }
 
-/// A model to choose.
+/// A model.
 #[derive(Debug)]
-pub struct Size {
-    pub key: &'static str,
+pub struct Model {
     pub onnx: File,
     pub pack: File,
 }
@@ -60,7 +59,7 @@ impl File {
     }
 }
 
-impl Size {
+impl Model {
     fn files(&self) -> [&File; 2] {
         [&self.onnx, &self.pack]
     }
@@ -77,8 +76,6 @@ impl Size {
 /// The model in use and where its files are.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Installed {
-    /// Its place in [`SIZES`].
-    pub size: usize,
     pub library: PathBuf,
     pub onnx: PathBuf,
     pub pack: PathBuf,
@@ -88,19 +85,18 @@ pub struct Installed {
 
 /// The model in use, when all of its files are in place.
 pub fn installed(data: &Path) -> Option<Installed> {
-    installed_of(&dir(data), RUNTIME.as_ref()?, &SIZES)
+    installed_of(&dir(data), RUNTIME.as_ref()?, &MODEL)
 }
 
-fn installed_of(dir: &Path, runtime: &File, sizes: &[Size]) -> Option<Installed> {
-    let key = std::fs::read_to_string(dir.join(CHOSEN)).ok()?;
-    let size = sizes.iter().position(|s| s.key == key.trim())?;
-    let s = &sizes[size];
-    (runtime.there(dir) && s.files().iter().all(|f| f.there(dir))).then(|| Installed {
-        size,
+fn installed_of(dir: &Path, runtime: &File, model: &Model) -> Option<Installed> {
+    let whole = dir.join(CHOSEN).is_file()
+        && runtime.there(dir)
+        && model.files().iter().all(|f| f.there(dir));
+    whole.then(|| Installed {
         library: runtime.path(dir),
-        onnx: s.onnx.path(dir),
-        pack: s.pack.path(dir),
-        extra: s.pack.path(dir).with_extension("extra"),
+        onnx: model.onnx.path(dir),
+        pack: model.pack.path(dir),
+        extra: model.pack.path(dir).with_extension("extra"),
     })
 }
 
@@ -139,10 +135,10 @@ pub enum Event {
     Failed(String),
 }
 
-/// Downloads a model (and the library, when it is not there yet), checks it and makes it the
-/// one in use. Blocking; `wanted` turning false stops it.
-pub fn run(data: &Path, size: usize, wanted: &AtomicBool, say: &dyn Fn(Event) -> bool) {
-    let (Some(runtime), Some(_)) = (&RUNTIME, SIZES.get(size)) else {
+/// Downloads the model and the library (what is there already is kept), checks them and puts them
+/// in use. Blocking; `wanted` turning false stops it.
+pub fn run(data: &Path, wanted: &AtomicBool, say: &dyn Fn(Event) -> bool) {
+    let Some(runtime) = &RUNTIME else {
         return;
     };
     // GitHub sends a release's file on to its file server. The checksum is what is trusted.
@@ -160,28 +156,24 @@ pub fn run(data: &Path, size: usize, wanted: &AtomicBool, say: &dyn Fn(Event) ->
             .map(ureq::Response::into_reader)
             .map_err(status_of)
     };
-    say(
-        match fetch(&dir(data), runtime, &SIZES, size, wanted, say, get) {
-            Ok(true) => Event::Done,
-            Ok(false) => Event::Cancelled,
-            Err(_) if !wanted.load(Ordering::Relaxed) => Event::Cancelled,
-            Err(why) => Event::Failed(why),
-        },
-    );
+    say(match fetch(&dir(data), runtime, &MODEL, wanted, say, get) {
+        Ok(true) => Event::Done,
+        Ok(false) => Event::Cancelled,
+        Err(_) if !wanted.load(Ordering::Relaxed) => Event::Cancelled,
+        Err(why) => Event::Failed(why),
+    });
 }
 
 fn fetch<R: Read>(
     dir: &Path,
     runtime: &File,
-    sizes: &[Size],
-    size: usize,
+    model: &Model,
     wanted: &AtomicBool,
     say: &dyn Fn(Event) -> bool,
     get: impl Fn(&File) -> Result<R, String>,
 ) -> Result<bool, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let s = &sizes[size];
-    let missing: Vec<&File> = [runtime, &s.onnx, &s.pack]
+    let missing: Vec<&File> = [runtime, &model.onnx, &model.pack]
         .into_iter()
         // What is there already is read through: a damaged file is downloaded again.
         .filter(|f| !f.there(dir) || !has_sha256(&f.path(dir), f.sha256))
@@ -216,7 +208,8 @@ fn fetch<R: Read>(
         }
         before += f.gz;
     }
-    mdshared_app::settings::write_atomic(&dir.join(CHOSEN), s.key).map_err(|e| e.to_string())?;
+    mdshared_app::settings::write_atomic(&dir.join(CHOSEN), model.onnx.name)
+        .map_err(|e| e.to_string())?;
     Ok(true)
 }
 
@@ -231,7 +224,7 @@ pub fn remove(data: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Deletes what the model in use does not need: another model, an older version's files, what a
+/// Deletes what the model in use does not need: another version's files, what a
 /// stopped download left. All of it without a model in use.
 pub fn clean(data: &Path) {
     clean_of(&dir(data), installed(data).as_ref());
@@ -289,34 +282,28 @@ mod tests {
         }
     }
 
-    fn sizes() -> [Size; 2] {
-        [
-            ("small", "a.onnx", "a.pack"),
-            ("medium", "b.onnx", "b.pack"),
-        ]
-        .map(|(key, o, p)| Size {
-            key,
-            onnx: file(o),
-            pack: file(p),
-        })
+    fn model(onnx: &'static str, pack: &'static str) -> Model {
+        Model {
+            onnx: file(onnx),
+            pack: file(pack),
+        }
     }
 
     #[test]
     fn the_published_table_is_sound() {
-        for s in &SIZES {
-            assert!(s.download() > 0 && s.disk() > s.download());
-            for f in s.files().into_iter().chain(&RUNTIME) {
-                assert_eq!(f.sha256.len(), 64, "{}", f.name);
-                assert!(f.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
-                assert!(f.gz > 0 && f.gz < f.size);
-            }
+        assert!(MODEL.disk() > MODEL.download());
+        for f in MODEL.files().into_iter().chain(&RUNTIME) {
+            assert_eq!(f.sha256.len(), 64, "{}", f.name);
+            assert!(f.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
+            assert!(f.gz > 0 && f.gz < f.size);
         }
     }
 
     #[test]
     fn a_model_is_downloaded_checked_changed_and_removed() {
         let d = temp("fetch");
-        let (runtime, sizes) = (file("runtime.dll"), sizes());
+        let runtime = file("runtime.dll");
+        let (a, b) = (model("a.onnx", "a.pack"), model("b.onnx", "b.pack"));
         let on = AtomicBool::new(true);
         let asked = RefCell::new(Vec::new());
         let said = RefCell::new(Vec::new());
@@ -328,29 +315,32 @@ mod tests {
             asked.borrow_mut().push(f.name);
             Ok(std::io::Cursor::new(gz(f.name.as_bytes())))
         };
-        assert!(installed_of(&d, &runtime, &sizes).is_none());
-        assert_eq!(fetch(&d, &runtime, &sizes, 0, &on, &say, get), Ok(true));
+        assert!(installed_of(&d, &runtime, &a).is_none());
+        assert_eq!(fetch(&d, &runtime, &a, &on, &say, get), Ok(true));
         assert_eq!(*asked.borrow(), ["runtime.dll", "a.onnx", "a.pack"]);
-        let total = runtime.gz + sizes[0].onnx.gz + sizes[0].pack.gz;
+        let total = runtime.gz + a.onnx.gz + a.pack.gz;
         assert_eq!(said.borrow()[0], Event::Progress(0, total));
         assert_eq!(said.borrow()[1], Event::Progress(runtime.gz, total));
-        let first = installed_of(&d, &runtime, &sizes).unwrap();
-        assert_eq!(first.size, 0);
+        let first = installed_of(&d, &runtime, &a).unwrap();
         assert_eq!(std::fs::read(&first.onnx).unwrap(), b"a.onnx");
 
-        // The other size: the library is there already; the first model goes.
+        // A later version's model: the library is there already; the first model goes.
+        assert!(installed_of(&d, &runtime, &b).is_none());
         asked.borrow_mut().clear();
-        assert_eq!(fetch(&d, &runtime, &sizes, 1, &on, &say, get), Ok(true));
+        assert_eq!(fetch(&d, &runtime, &b, &on, &say, get), Ok(true));
         assert_eq!(*asked.borrow(), ["b.onnx", "b.pack"]);
-        let second = installed_of(&d, &runtime, &sizes).unwrap();
-        assert_eq!(second.size, 1);
+        let second = installed_of(&d, &runtime, &b).unwrap();
         std::fs::write(&second.extra, "x").unwrap();
         clean_of(&d, Some(&second));
         assert!(!first.onnx.exists() && first.library.exists() && second.extra.exists());
 
-        // A damaged file is as good as none.
+        // Being deleted, with files that could not go yet, and a damaged file: as good as none.
+        std::fs::remove_file(d.join(CHOSEN)).unwrap();
+        assert!(installed_of(&d, &runtime, &b).is_none());
+        std::fs::write(d.join(CHOSEN), "").unwrap();
+        assert!(installed_of(&d, &runtime, &b).is_some());
         std::fs::write(&second.pack, "").unwrap();
-        assert!(installed_of(&d, &runtime, &sizes).is_none());
+        assert!(installed_of(&d, &runtime, &b).is_none());
         clean_of(&d, None);
         assert!(!d.exists());
     }
@@ -358,24 +348,21 @@ mod tests {
     #[test]
     fn a_wrong_or_stopped_download_leaves_nothing_in_use() {
         let d = temp("stopped");
-        let (runtime, sizes) = (file("runtime.dll"), sizes());
+        let (runtime, model) = (file("runtime.dll"), model("a.onnx", "a.pack"));
         let on = AtomicBool::new(true);
         let wrong = |_: &File| Ok(std::io::Cursor::new(gz(b"other bytes")));
-        assert!(fetch(&d, &runtime, &sizes, 0, &on, &|_| true, wrong).is_err());
+        assert!(fetch(&d, &runtime, &model, &on, &|_| true, wrong).is_err());
         assert!(
-            fetch(&d, &runtime, &sizes, 0, &on, &|_| true, |_| {
+            fetch(&d, &runtime, &model, &on, &|_| true, |_| {
                 Err::<&[u8], _>("HTTP 404".into())
             })
             .is_err()
         );
         let off = AtomicBool::new(false);
         let get = |f: &File| Ok(std::io::Cursor::new(gz(f.name.as_bytes())));
-        assert_eq!(
-            fetch(&d, &runtime, &sizes, 0, &off, &|_| true, get),
-            Ok(false)
-        );
+        assert_eq!(fetch(&d, &runtime, &model, &off, &|_| true, get), Ok(false));
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
-        assert!(installed_of(&d, &runtime, &sizes).is_none());
+        assert!(installed_of(&d, &runtime, &model).is_none());
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -393,17 +380,14 @@ mod tests {
     #[test]
     fn a_download_stopped_in_the_middle_of_a_file_leaves_nothing() {
         let d = temp("middle");
-        let (runtime, sizes) = (file("runtime.dll"), sizes());
+        let (runtime, model) = (file("runtime.dll"), model("a.onnx", "a.pack"));
         let on = AtomicBool::new(true);
         let asked = std::cell::Cell::new(0);
         let get = |f: &File| {
             asked.set(asked.get() + 1);
             Ok(Stopped(&on, std::io::Cursor::new(gz(f.name.as_bytes()))))
         };
-        assert_eq!(
-            fetch(&d, &runtime, &sizes, 0, &on, &|_| true, get),
-            Ok(false)
-        );
+        assert_eq!(fetch(&d, &runtime, &model, &on, &|_| true, get), Ok(false));
         // It had begun, and no other file was asked for.
         assert_eq!(asked.get(), 1);
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);

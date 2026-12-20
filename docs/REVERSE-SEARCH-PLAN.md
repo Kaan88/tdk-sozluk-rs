@@ -95,7 +95,8 @@ As shipped (word pieces cut, signed bytes per channel, vectors of 256 numbers as
 
 | Model | Top 5 | Top 10 | Model file | All of it, gzip'd, on Windows |
 |---|---|---|---|---|
-| small | 28 | 32 | 33 MB | 53 MB |
-| medium | 33 | 37 | 106 MB | 110 MB |
+| small | 29 | 32 | 33 MB | 53 MB |
+| medium | 31 | 36 | 106 MB | 110 MB |
 
-The 55 descriptions also chose the models and their settings, so expect somewhat less of others.
+The descriptions and their answers are in `tests/fixtures/anlamdan.tsv`; the ignored test `bench_reverse` runs them in the
+app's own code. They also chose the models and their settings, so expect somewhat less of others.

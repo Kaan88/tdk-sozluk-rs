@@ -251,7 +251,7 @@ on sonuçta şu kadar kez çıktı (ayrıntılar:
 |---|---|---|---|
 | Sözcüklerle | 20 / 55 | yok | yok |
 | Küçük model | 32 / 55 | 53 MB | 80 MB |
-| Orta model | 37 / 55 | 110 MB | 154 MB |
+| Orta model | 36 / 55 | 110 MB | 154 MB |
 
 Linux ve macOS'ta indirme yaklaşık 6 MB daha büyüktür. Intel işlemcili Mac'lerde model çalışmaz.
 Windows'ta Microsoft Visual C++ 2015-2022 x64 çalışma zamanının güncel bir sürümü gerekir; yoksa

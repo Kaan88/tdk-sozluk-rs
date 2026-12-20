@@ -245,7 +245,7 @@ fn the_models_answer_is_read_back_in_its_order() {
 #[test]
 #[ignore = "needs the dictionary and a downloaded model"]
 fn bench_reverse() {
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
     let gtsy = std::env::var("SOZLUK_BENCH_GTSY").expect("SOZLUK_BENCH_GTSY");
     let models = std::env::var_os("SOZLUK_BENCH_MODEL").expect("SOZLUK_BENCH_MODEL");
     let dir = temp("bench");
@@ -272,23 +272,14 @@ fn bench_model(index: &Path, with: files::Installed) {
     let wait = Duration::from_secs(300);
     assert!(matches!(rx.recv_timeout(wait), Ok(worker::Said::Ready)));
     println!("model ready in {:?}", t.elapsed());
-    // Descriptions in words of their own, not the dictionary's, and a word that fits.
-    let queries = [
-        ("açık yerde duyulan korku", "alan korkusu"),
-        ("kemik içindeki yumuşak doku", "ilik"),
-        ("denizde yaşayan büyük memeli hayvan", "balina"),
-        ("kitap okumayı çok seven kişi", "kitap kurdu"),
-        ("yağmurdan sonra gökyüzünde çıkan renkli kuşak", "gökkuşağı"),
-        ("uyuyamama hastalığı", "uykusuzluk"),
-        ("parasını harcamayı sevmeyen kimse", "cimri"),
-        ("yıldızları inceleyen bilim insanı", "gök bilimci"),
-        ("eşi ölmüş kadın", "dul"),
-        ("aynı anlama gelen sözcük", "eş anlamlı"),
-        ("gece uyurken gezen", "uyurgezer"),
-        ("iki ülke arasındaki çizgi", "sınır"),
-    ];
+    // Descriptions in words of their own, not the dictionary's, and the words that fit.
+    let queries: Vec<(&str, Vec<&str>)> = include_str!("../../tests/fixtures/anlamdan.tsv")
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(q, a)| (q, a.split('|').collect()))
+        .collect();
     let mut hits = 0;
-    for (id, (q, want)) in (1..).zip(queries) {
+    for (id, (q, want)) in (1..).zip(&queries) {
         let t = Instant::now();
         assert!(brain.ask(id, q, None, 30));
         let Ok(worker::Said::Found(got, ids)) = rx.recv_timeout(wait) else {
@@ -298,9 +289,10 @@ fn bench_model(index: &Path, with: files::Installed) {
         assert_eq!(got, id);
         let found = e.found(&ids);
         let first = words_of(&found[..found.len().min(10)]);
-        hits += usize::from(first.contains(&want));
-        println!("{q:?} in {took:?}: {}", first.join(" | "));
+        hits += usize::from(first.iter().any(|w| want.contains(w)));
+        println!("{q}\t{}\t{took:?}", first.join(" | "));
     }
     println!("{hits} of {} in the first ten", queries.len());
-    assert!(hits >= 7, "{hits}");
+    // 32 (small) and 36 (medium) when the files were made.
+    assert!(hits >= 30, "{hits}");
 }

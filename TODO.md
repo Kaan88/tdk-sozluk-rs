@@ -48,12 +48,11 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
 
 - Windows'ta ve Linux AppImage'ında da Sözlük kendini günceller (`sozluk-update.txt`); bu
   dosyayı yayımlayan ilk sürüme kadar bu kopyalara hiçbir şey önerilmez. 0.10.0'dan beri paket iş
-  akışı kurulum paketini (`Sozluk-Setup-<sürüm>.exe`) ve `hub.txt`'yi de kendisi derleyip sürüme
-  ekler; `hub.txt`'nin notu sürüm metnindeki `hub-notes: …` satırıdır. / Windows and the Linux
+  akışı kurulum paketini (`Sozluk-Setup-<sürüm>.exe`) de kendisi derleyip sürüme ekler. /
+  Windows and the Linux
   AppImage now update themselves too (`sozluk-update.txt`); until a release publishes that file,
   those copies are offered nothing. Since 0.10.0 the package workflow also builds the setup
-  (`Sozluk-Setup-<version>.exe`) and `hub.txt` on a Windows runner and attaches them; hub.txt's
-  note is the release body's `hub-notes: …` line. Sahibi kendini güncellemenin Windows'ta ve macOS'ta gerçek kullanımda çalıştığını
+  (`Sozluk-Setup-<version>.exe`) on a Windows runner and attaches it. Sahibi kendini güncellemenin Windows'ta ve macOS'ta gerçek kullanımda çalıştığını
   gördü. / The owner has seen self-update work on Windows and macOS in real use.
 - Linux: `tests/linux-update.sh` güncellemeyi CI koşucusunda dener (extract-and-run ile; FUSE
   yok); bir masaüstünde FUSE ile bağlanmış bir AppImage'ın güncellenmesi denenmedi. / Linux:
@@ -95,8 +94,6 @@ Things that cannot be fixed or checked right now. Each is a fact about today, no
 
 - The `.dmg` is not notarised or signed with a Developer ID (that needs a paid Apple developer
   account); the AppImage is not signed either.
-- mdhub (`hub.txt`) has no entries for the AppImage and the `.dmg`. macOS does not need one:
-  the application updates itself.
 
 ## Windows
 
